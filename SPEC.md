@@ -21,12 +21,14 @@ Ladybird fork: per-tab containers = named, colored, persistent isolated Browsing
 - sync dropped: Ladybird has no account/sync system (rg Libraries/LibWebView UI Services, 2026-12-17).
 - private windows: containers off (= Firefox).
 - style: Documentation/CodingStyle.md, AK types, `NB:` comments. strings: CONTRIBUTING.md human language policy (American English, no contractions).
-- build/test cmds (untested until T1 green; first build compiles vcpkg deps, slow):
+- build/test cmds (T1 + T2 green; first build compiles vcpkg deps, slow):
   - build: `Meta/ladybird.py build`
   - LibWebView tests: `Meta/ladybird.py test TestLibWebView`
   - Qt UI tests: `Meta/ladybird.py test TestUIQt`
-  - rust: `Meta/ladybird.py test libwebview_rust` ?(name confirm in T2)
+  - rust: `Meta/ladybird.py test RustWorkspace` (ctest names RustWorkspace + RustWasmEngine; ⊥ libwebview_rust)
   - full: `Meta/ladybird.py test`
+  - ! run tests via `Meta/ladybird.py test`, ⊥ raw ctest: raw ctest lacks `LADYBIRD_SOURCE_DIR` → Wasm fails. LibWebAccessibilityBridgeMacLayer1 skips w/o PyObjC.
+  - baseline (T2): 122 pass, 1 skip, 0 fail (.planning/baseline.md).
 - test templates: `Tests/LibWebView/TestRequestServerClientSessions.cpp` (HeadlessApplication), `TestCookieJar.cpp`, `TestStorageJar.cpp`, `TestRequestServerDiskCaches.cpp`, `Tests/UI/Qt/TestNewPrivateWindow.cpp`, `TestSessionStore.cpp`, `TestTabBar.cpp`.
 - test names cite invariant: `TEST_CASE(v2_cookie_isolated_between_containers)`.
 
@@ -85,7 +87,7 @@ V26: `session_for(ContainerId)` w/ unknown or pending_delete id → error. ⊥ c
 
 id|status|task|cites
 T1|x|baseline build `Meta/ladybird.py build` green on branch `containers`. record wall time in .planning/baseline.md|-
-T2|.|baseline tests: TestLibWebView, TestUIQt, rust suites. confirm rust ctest name → spec amend §C. record pre-existing failures|V13
+T2|x|baseline tests: TestLibWebView, TestUIQt, rust suites. confirm rust ctest name → spec amend §C. record pre-existing failures|V13
 
 ### P1 domain model
 
