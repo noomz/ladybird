@@ -84,7 +84,7 @@ V26: `session_for(ContainerId)` w/ unknown or pending_delete id → error. ⊥ c
 ### P0 baseline
 
 id|status|task|cites
-T1|.|baseline build `Meta/ladybird.py build` green on branch `containers`. record wall time in .planning/baseline.md|-
+T1|x|baseline build `Meta/ladybird.py build` green on branch `containers`. record wall time in .planning/baseline.md|-
 T2|.|baseline tests: TestLibWebView, TestUIQt, rust suites. confirm rust ctest name → spec amend §C. record pre-existing failures|V13
 
 ### P1 domain model
