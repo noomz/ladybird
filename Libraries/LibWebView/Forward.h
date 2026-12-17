@@ -42,6 +42,7 @@ class CanonicalWindow;
 class CaptureAuthorizer;
 class CompositorClient;
 class CompositorPresentationClient;
+class ContainerId;
 class CookieJar;
 class DefaultBrowser;
 class DisplayCaptureManager;
@@ -106,6 +107,7 @@ class WebDriverBrowserConnection;
 class WebWorkerClient;
 class WebUI;
 
+struct Container;
 struct BrowserOptions;
 struct NavigationFrame;
 struct NavigationParams;

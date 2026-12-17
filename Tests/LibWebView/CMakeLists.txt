@@ -101,6 +101,7 @@ set(TEST_SOURCES
     TestAutocompleteMuxer.cpp
     TestAutocompleteRanker.cpp
     TestCanonicalBrowsingContextGroup.cpp
+    TestContainerModel.cpp
     TestCookieJar.cpp
     TestDownloadStore.cpp
     TestExtension.cpp
