@@ -86,6 +86,7 @@ set(SOURCES
     PictureInPictureWindow.cpp
     Passkeys.cpp
     PermissionManager.cpp
+    PersistentSession.cpp
     PlatformAuthenticatorBackend.cpp
     PlatformFeatureDecisions.cpp
     Process.cpp
