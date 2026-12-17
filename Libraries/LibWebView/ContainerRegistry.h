@@ -9,13 +9,14 @@
 #include <AK/ByteString.h>
 #include <AK/Error.h>
 #include <AK/Function.h>
-#include <AK/JsonArray.h>
 #include <AK/Optional.h>
 #include <AK/String.h>
 #include <AK/Time.h>
 #include <AK/Vector.h>
+#include <LibURL/Forward.h>
 #include <LibWebView/Container.h>
 #include <LibWebView/Forward.h>
+#include <LibWebView/SiteAssignment.h>
 
 namespace WebView {
 
@@ -38,8 +39,8 @@ public:
 
     struct State {
         Vector<Container> containers;
-        // NB: Site assignments and pending deletes belong to later work. They are kept as they are on every write.
-        JsonArray assignments;
+        Vector<SiteAssignment> assignments;
+        // NB: Pending deletes belong to later work. They are kept as they are on every write.
         Vector<ContainerId> pending_delete;
     };
 
@@ -54,9 +55,13 @@ public:
     ByteString lock_path() const;
 
     Vector<Container> const& containers() const { return m_state.containers; }
-    JsonArray const& assignments() const { return m_state.assignments; }
+    Vector<SiteAssignment> const& assignments() const { return m_state.assignments; }
     Vector<ContainerId> const& pending_delete() const { return m_state.pending_delete; }
     Optional<Container const&> find(ContainerId const&) const;
+
+    // NB: A site matches only by its exact host key, so a subdomain or another port does not match.
+    Optional<SiteAssignment const&> assignment_for(URL::URL const&) const;
+    Optional<SiteAssignment const&> assignment_for_host_key(StringView) const;
 
     // Each change takes the lock, reads the file again, changes what it read, and writes it back, so that another
     // browser that shares the profile does not lose its changes.
@@ -64,6 +69,10 @@ public:
     ErrorOr<void> update_container(Container const&);
     ErrorOr<void> remove_container(ContainerId const&);
     ErrorOr<void> move_container(ContainerId const&, size_t index);
+
+    // A host has at most one assignment. Assigning it again replaces the assignment where it is in the list.
+    ErrorOr<void> set_assignment(StringView host_key, ContainerId const&, bool never_ask);
+    ErrorOr<void> remove_assignment(StringView host_key);
 
     // Reads the file again. A file that has been fixed makes a read-only registry writable again.
     ErrorOr<void> reload();

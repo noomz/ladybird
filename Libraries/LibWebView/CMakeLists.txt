@@ -118,6 +118,7 @@ set(SOURCES
     SessionHistoryTraversalQueue.cpp
     Settings.cpp
     SharedWorkerScriptFetch.cpp
+    SiteAssignment.cpp
     SiteCompatibility.cpp
     IndexedDBRegistry.cpp
     IndexedDBStore.cpp

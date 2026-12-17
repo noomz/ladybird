@@ -39,7 +39,6 @@ static ErrorOr<ContainerRegistry::State> parse_state(StringView contents)
         return Error::from_string_literal("Containers file has no pending deletes");
 
     ContainerRegistry::State state;
-    state.assignments = *assignments;
 
     HashTable<ContainerId> seen_ids;
     for (auto const& value : containers->values()) {
@@ -51,6 +50,20 @@ static ErrorOr<ContainerRegistry::State> parse_state(StringView contents)
         if (seen_ids.set(container.id) != HashSetResult::InsertedNewEntry)
             return Error::from_string_literal("Container ID is used more than once");
         state.containers.append(move(container));
+    }
+
+    HashTable<String> seen_host_keys;
+    for (auto const& value : assignments->values()) {
+        if (!value.is_object())
+            return Error::from_string_literal("Site assignment is not a JSON object");
+        auto assignment = TRY(SiteAssignment::from_json(value.as_object()));
+
+        // NB: A host opens in one container only, so it may be assigned only once.
+        if (seen_host_keys.set(assignment.host_key) != HashSetResult::InsertedNewEntry)
+            return Error::from_string_literal("Site assignment host key is used more than once");
+        if (!seen_ids.contains(assignment.container))
+            return Error::from_string_literal("Site assignment container does not exist");
+        state.assignments.append(move(assignment));
     }
 
     for (auto const& value : pending_delete->values()) {
@@ -71,6 +84,10 @@ static String serialize_state(ContainerRegistry::State const& state)
     for (auto const& container : state.containers)
         containers.must_append(container.to_json());
 
+    JsonArray assignments;
+    for (auto const& assignment : state.assignments)
+        assignments.must_append(assignment.to_json());
+
     JsonArray pending_delete;
     for (auto const& id : state.pending_delete)
         pending_delete.must_append(id.to_string());
@@ -78,7 +95,7 @@ static String serialize_state(ContainerRegistry::State const& state)
     JsonObject object;
     object.set("version"sv, ContainerRegistry::version);
     object.set("containers"sv, move(containers));
-    object.set("assignments"sv, state.assignments);
+    object.set("assignments"sv, move(assignments));
     object.set("pending_delete"sv, move(pending_delete));
     return object.serialized();
 }
@@ -172,6 +189,19 @@ ByteString ContainerRegistry::lock_path() const
 Optional<Container const&> ContainerRegistry::find(ContainerId const& id) const
 {
     return m_state.containers.first_matching([&](auto const& container) { return container.id == id; });
+}
+
+Optional<SiteAssignment const&> ContainerRegistry::assignment_for(URL::URL const& url) const
+{
+    auto host_key = host_key_for_url(url);
+    if (!host_key.has_value())
+        return {};
+    return assignment_for_host_key(*host_key);
+}
+
+Optional<SiteAssignment const&> ContainerRegistry::assignment_for_host_key(StringView host_key) const
+{
+    return m_state.assignments.first_matching([&](auto const& assignment) { return assignment.host_key == host_key; });
 }
 
 ErrorOr<void> ContainerRegistry::reload()
@@ -289,9 +319,7 @@ ErrorOr<void> ContainerRegistry::remove_container(ContainerId const& id)
 
         state.containers.remove(*index);
         state.pending_delete.remove_all_matching([&](auto const& pending_id) { return pending_id == id; });
-        state.assignments.values().remove_all_matching([&](JsonValue const& assignment) {
-            return assignment.is_object() && assignment.as_object().get_string("container"sv) == id.to_string();
-        });
+        state.assignments.remove_all_matching([&](auto const& assignment) { return assignment.container == id; });
         return {};
     });
 }
@@ -307,6 +335,44 @@ ErrorOr<void> ContainerRegistry::move_container(ContainerId const& id, size_t ne
 
         auto container = state.containers.take(*index);
         state.containers.insert(new_index, move(container));
+        return {};
+    });
+}
+
+ErrorOr<void> ContainerRegistry::set_assignment(StringView host_key, ContainerId const& container, bool never_ask)
+{
+    auto canonical_host_key = parse_host_key(host_key);
+    if (!canonical_host_key.has_value())
+        return Error::from_string_literal("Site assignment host key is not valid");
+
+    return mutate([&](State& state) -> ErrorOr<void> {
+        // NB: A container that is being deleted must not gain sites, or they would outlive it.
+        if (!index_of(state, container).has_value() || state.pending_delete.contains_slow(container))
+            return Error::from_string_literal("Container does not exist");
+
+        SiteAssignment assignment { .host_key = *canonical_host_key, .container = container, .never_ask = never_ask };
+
+        auto index = state.assignments.find_first_index_if([&](auto const& existing) { return existing.host_key == *canonical_host_key; });
+        if (index.has_value())
+            state.assignments[*index] = move(assignment);
+        else
+            state.assignments.append(move(assignment));
+        return {};
+    });
+}
+
+ErrorOr<void> ContainerRegistry::remove_assignment(StringView host_key)
+{
+    auto canonical_host_key = parse_host_key(host_key);
+    if (!canonical_host_key.has_value())
+        return Error::from_string_literal("Site assignment host key is not valid");
+
+    return mutate([&](State& state) -> ErrorOr<void> {
+        auto index = state.assignments.find_first_index_if([&](auto const& assignment) { return assignment.host_key == *canonical_host_key; });
+        if (!index.has_value())
+            return Error::from_string_literal("Site assignment does not exist");
+
+        state.assignments.remove(*index);
         return {};
     });
 }
