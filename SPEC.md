@@ -100,7 +100,7 @@ T5|x|SiteAssignment in registry: host_key normalize (scheme default port, case, 
 
 id|status|task|cites
 T6|x|extract store setup (`Application.cpp:2695` + `:2730-2850`) → `create_persistent_session(paths, extra_migrators)`. DownloadStore create (`:2820-2830`), `m_persists_sessions` (`:2825`), ext cookie hook (`:2834`) stay in caller. DownloadStore migrate (`:2742,2757`) stays in default-DB check/apply/veto via extra_migrators; container DBs pass none. no behavior change. test: newer-version DownloadStore schema still vetoes default DB. TestLibWebView green|V13
-T7|.|factory per-DB migration-veto (`Application.cpp:2746-2778`) + `might_share_profile` guards apply per container DB. test|V13,V23
+T7|x|factory per-DB migration-veto (`Application.cpp:2746-2778`) + `might_share_profile` guards apply per container DB. test|V13,V23
 T8|.|`SessionKey`. Application owns container sessions (map ContainerId→session), `session_for(SessionKey)` creates lazily from container dir|I.session-key,I.container-dir,V1
 T9|.|TestContainerIsolation store-level: cookie, WebStorage, IndexedDB, OPFS, HSTS, permission. positive control, pairwise negative, restart|V2
 T10|.|cache path: `RequestServerManager.cpp:151` both branches, `:165`, `:321`, `:421`, `:471` keyed by SessionKey; container cache in container dir. extend TestRequestServerDiskCaches|V3,V1

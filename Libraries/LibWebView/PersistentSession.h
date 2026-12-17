@@ -43,7 +43,8 @@ struct PersistentSession {
 };
 
 // Creates a non-private session whose stores persist under the given paths. The stores of the session and the extra
-// migrators share one database, so a schema too new for any of them vetoes writes for all of them.
+// migrators share one database, so a schema too new for any of them vetoes writes for all of them. The caller reports a
+// veto, as only it knows which of its data goes unsaved.
 WEBVIEW_API ErrorOr<PersistentSession> create_persistent_session(PersistentSessionPaths const&, PersistentSessionOptions const&, ReadonlySpan<SessionStoreMigrator> extra_migrators = {});
 
 }

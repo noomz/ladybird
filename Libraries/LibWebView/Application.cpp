@@ -3072,6 +3072,8 @@ ErrorOr<void> Application::launch_services()
             .previous_session_cookies = previous_session_cookies,
         },
         default_session_extra_migrators));
+    if (persistent_session.database && !persistent_session.database_is_writable)
+        warnln("Browsing database was created by a newer Ladybird version; cookies, web storage, IndexedDB databases, service worker registrations, caches of the Cache API, HSTS policies and unfinished downloads will not be persisted this session");
     m_default_session = persistent_session.session;
 
     StorageAreaRegistry::the().on_change_for_devtools = [this](StorageJar& jar, WebView::StorageChange const& change) {

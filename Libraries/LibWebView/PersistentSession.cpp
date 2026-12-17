@@ -64,8 +64,6 @@ ErrorOr<PersistentSession> create_persistent_session(PersistentSessionPaths cons
         migrators.append(extra_migrators.data(), extra_migrators.size());
 
         auto is_writable = TRY(migrate_all_or_none(*database, migrators));
-        if (!is_writable)
-            warnln("Browsing database was created by a newer Ladybird version; cookies, web storage, IndexedDB databases, service worker registrations, caches of the Cache API, HSTS policies and unfinished downloads will not be persisted this session");
 
         if (is_writable) {
             session->cookie_jar = TRY(CookieJar::create(database, options.previous_session_cookies));
