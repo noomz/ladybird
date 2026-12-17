@@ -43,6 +43,7 @@ class CaptureAuthorizer;
 class CompositorClient;
 class CompositorPresentationClient;
 class ContainerId;
+class ContainerRegistry;
 class CookieJar;
 class DefaultBrowser;
 class DisplayCaptureManager;

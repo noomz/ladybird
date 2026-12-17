@@ -25,6 +25,7 @@ set(SOURCES
     CompositorClient.cpp
     CompositorPresentationClient.cpp
     Container.cpp
+    ContainerRegistry.cpp
     CookieJar.cpp
     CrashReport.cpp
     CrashReportOutbox.cpp

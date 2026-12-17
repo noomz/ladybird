@@ -93,7 +93,7 @@ T2|x|baseline tests: TestLibWebView, TestUIQt, rust suites. confirm rust ctest n
 
 id|status|task|cites
 T3|x|`ContainerId`, `ContainerColor`, `ContainerIcon`, `Container` + JSON round-trip. TestContainerModel|I.container-model,V8
-T4|.|`ContainerRegistry`: load/save Containers.json, CRUD, reorder, lock + re-read + atomic write, malformed → read-only mode, seed defaults|I.containers-json,V8,V14
+T4|x|`ContainerRegistry`: load/save Containers.json, CRUD, reorder, lock + re-read + atomic write, malformed → read-only mode, seed defaults|I.containers-json,V8,V14
 T5|.|SiteAssignment in registry: host_key normalize (scheme default port, case, IDNA, IPv6), set/remove/lookup, never_ask|I.site-assignment,V12
 
 ### P2 sessions

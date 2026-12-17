@@ -1,0 +1,314 @@
+/*
+ * Copyright (c) 2026-present, the Ladybird developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include <AK/JsonObject.h>
+#include <AK/JsonValue.h>
+#include <AK/LexicalPath.h>
+#include <LibCore/Directory.h>
+#include <LibCore/File.h>
+#include <LibCore/System.h>
+#include <LibWebView/ContainerRegistry.h>
+
+namespace WebView {
+
+static constexpr auto containers_file_name = "Containers.json"sv;
+
+static ErrorOr<ContainerRegistry::State> parse_state(StringView contents)
+{
+    auto json = TRY(JsonValue::from_string(contents));
+    if (!json.is_object())
+        return Error::from_string_literal("Containers file is not a JSON object");
+    auto const& object = json.as_object();
+
+    // NB: A file from a newer version is not understood, so it is not written over.
+    auto version = object.get_integer<i64>("version"sv);
+    if (!version.has_value() || *version != ContainerRegistry::version)
+        return Error::from_string_literal("Containers file version is not supported");
+
+    auto containers = object.get_array("containers"sv);
+    if (!containers.has_value())
+        return Error::from_string_literal("Containers file has no containers");
+    auto assignments = object.get_array("assignments"sv);
+    if (!assignments.has_value())
+        return Error::from_string_literal("Containers file has no assignments");
+    auto pending_delete = object.get_array("pending_delete"sv);
+    if (!pending_delete.has_value())
+        return Error::from_string_literal("Containers file has no pending deletes");
+
+    ContainerRegistry::State state;
+    state.assignments = *assignments;
+
+    HashTable<ContainerId> seen_ids;
+    for (auto const& value : containers->values()) {
+        if (!value.is_object())
+            return Error::from_string_literal("Container is not a JSON object");
+        auto container = TRY(Container::from_json(value.as_object()));
+
+        // NB: Container data lives in a directory named by the ID, so two containers may never share one.
+        if (seen_ids.set(container.id) != HashSetResult::InsertedNewEntry)
+            return Error::from_string_literal("Container ID is used more than once");
+        state.containers.append(move(container));
+    }
+
+    for (auto const& value : pending_delete->values()) {
+        if (!value.is_string())
+            return Error::from_string_literal("Pending delete is not a string");
+        auto id = ContainerId::from_string(value.as_string());
+        if (!id.has_value())
+            return Error::from_string_literal("Pending delete is not a UUID");
+        state.pending_delete.append(id.release_value());
+    }
+
+    return state;
+}
+
+static String serialize_state(ContainerRegistry::State const& state)
+{
+    JsonArray containers;
+    for (auto const& container : state.containers)
+        containers.must_append(container.to_json());
+
+    JsonArray pending_delete;
+    for (auto const& id : state.pending_delete)
+        pending_delete.must_append(id.to_string());
+
+    JsonObject object;
+    object.set("version"sv, ContainerRegistry::version);
+    object.set("containers"sv, move(containers));
+    object.set("assignments"sv, state.assignments);
+    object.set("pending_delete"sv, move(pending_delete));
+    return object.serialized();
+}
+
+// An empty result means there is no file.
+static ErrorOr<Optional<ContainerRegistry::State>> read_state(ByteString const& path)
+{
+    auto file = Core::File::open(path, Core::File::OpenMode::Read);
+    if (file.is_error()) {
+        if (file.error().is_errno() && file.error().code() == ENOENT)
+            return OptionalNone {};
+        return file.release_error();
+    }
+
+    auto contents = TRY(file.value()->read_until_eof());
+    return TRY(parse_state(contents));
+}
+
+static ErrorOr<void> write_state(ByteString const& path, ContainerRegistry::State const& state)
+{
+    // NB: The file is replaced by a rename, so a reader never sees a file that is half written.
+    auto temporary_path = ByteString::formatted("{}.tmp", path);
+
+    auto result = [&]() -> ErrorOr<void> {
+        auto file = TRY(Core::File::open(temporary_path, Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
+        auto contents = serialize_state(state);
+        TRY(file->write_until_depleted(contents.bytes()));
+        return {};
+    }();
+    if (!result.is_error())
+        result = Core::System::rename(temporary_path, path);
+
+    if (result.is_error())
+        (void)Core::System::unlink(temporary_path);
+    return result;
+}
+
+// Holding the returned file holds the lock. The lock is on a file of its own, since a rename replaces Containers.json.
+static ErrorOr<NonnullOwnPtr<Core::File>> take_lock(ByteString const& lock_path, AK::Duration timeout)
+{
+    auto lock_file = TRY(Core::File::open(lock_path, Core::File::OpenMode::ReadWrite));
+    auto deadline = MonotonicTime::now() + timeout;
+
+    for (;;) {
+        if (TRY(lock_file->try_lock_until_closed()))
+            return lock_file;
+        if (MonotonicTime::now() >= deadline)
+            return Error::from_string_literal("Timed out waiting for the containers lock");
+        TRY(Core::System::sleep_ms(10));
+    }
+}
+
+Vector<Container> ContainerRegistry::default_containers()
+{
+    auto container = [](StringView name, ContainerColor color, ContainerIcon icon) {
+        return Container {
+            .id = ContainerId::generate(),
+            .name = MUST(String::from_utf8(name)),
+            .color = color,
+            .icon = icon,
+            .is_isolated = false,
+        };
+    };
+
+    return {
+        container("Personal"sv, ContainerColor::Blue, ContainerIcon::Fingerprint),
+        container("Work"sv, ContainerColor::Orange, ContainerIcon::Briefcase),
+        container("Banking"sv, ContainerColor::Green, ContainerIcon::Dollar),
+        container("Shopping"sv, ContainerColor::Pink, ContainerIcon::Cart),
+    };
+}
+
+ContainerRegistry ContainerRegistry::load(ByteString config_directory, AK::Duration lock_timeout)
+{
+    ContainerRegistry registry { LexicalPath::join(config_directory, containers_file_name).string(), lock_timeout };
+    (void)registry.reload();
+    return registry;
+}
+
+ContainerRegistry::ContainerRegistry(ByteString path, AK::Duration lock_timeout)
+    : m_path(move(path))
+    , m_lock_timeout(lock_timeout)
+{
+}
+
+ByteString ContainerRegistry::lock_path() const
+{
+    return ByteString::formatted("{}.lock", m_path);
+}
+
+Optional<Container const&> ContainerRegistry::find(ContainerId const& id) const
+{
+    return m_state.containers.first_matching([&](auto const& container) { return container.id == id; });
+}
+
+ErrorOr<void> ContainerRegistry::reload()
+{
+    auto result = [&]() -> ErrorOr<LoadResult> {
+        TRY(Core::Directory::create(LexicalPath { m_path }.parent(), Core::Directory::CreateDirectories::Yes));
+        auto lock = TRY(take_lock(lock_path(), m_lock_timeout));
+
+        if (auto state = TRY(read_state(m_path)); state.has_value()) {
+            m_state = state.release_value();
+            return LoadResult::Loaded;
+        }
+
+        // NB: The file is looked for again under the lock, so two browsers that start together do not both seed it.
+        State state { .containers = default_containers(), .assignments = {}, .pending_delete = {} };
+        TRY(write_state(m_path, state));
+        m_state = move(state);
+        return LoadResult::Created;
+    }();
+
+    if (result.is_error()) {
+        warnln("Unable to load {}, so containers cannot be changed until it is fixed: {}", m_path, result.error());
+
+        // NB: The containers are still usable for this run, but nothing is written, so the file stays as it was.
+        m_state = State { .containers = default_containers(), .assignments = {}, .pending_delete = {} };
+        m_load_result = LoadResult::Malformed;
+        m_is_read_only = true;
+    } else {
+        m_load_result = result.value();
+        m_is_read_only = false;
+    }
+
+    if (on_change)
+        on_change();
+
+    if (result.is_error())
+        return result.release_error();
+    return {};
+}
+
+ErrorOr<void> ContainerRegistry::mutate(Function<ErrorOr<void>(State&)> change)
+{
+    if (m_is_read_only)
+        return Error::from_string_literal("Containers are read-only until the containers file is fixed");
+
+    auto lock = TRY(take_lock(lock_path(), m_lock_timeout));
+
+    auto read_result = read_state(m_path);
+    if (read_result.is_error()) {
+        warnln("Unable to read {}, so containers cannot be changed until it is fixed: {}", m_path, read_result.error());
+        m_load_result = LoadResult::Malformed;
+        m_is_read_only = true;
+        return read_result.release_error();
+    }
+
+    // NB: Another browser may have changed the file since it was last read, so the change is made to what is there now.
+    auto state = read_result.value().value_or(m_state);
+    TRY(change(state));
+    TRY(write_state(m_path, state));
+
+    m_state = move(state);
+    if (on_change)
+        on_change();
+    return {};
+}
+
+static Optional<size_t> index_of(ContainerRegistry::State const& state, ContainerId const& id)
+{
+    return state.containers.find_first_index_if([&](auto const& container) { return container.id == id; });
+}
+
+ErrorOr<Container> ContainerRegistry::create_container(String name, ContainerColor color, ContainerIcon icon, bool is_isolated)
+{
+    if (name.is_empty())
+        return Error::from_string_literal("Container has no name");
+
+    Optional<Container> created;
+
+    TRY(mutate([&](State& state) -> ErrorOr<void> {
+        auto id = ContainerId::generate();
+
+        // NB: An ID is never used twice, not even the ID of a container that is being deleted.
+        while (index_of(state, id).has_value() || state.pending_delete.contains_slow(id))
+            id = ContainerId::generate();
+
+        created = Container { .id = move(id), .name = name, .color = color, .icon = icon, .is_isolated = is_isolated };
+        state.containers.append(*created);
+        return {};
+    }));
+
+    return created.release_value();
+}
+
+ErrorOr<void> ContainerRegistry::update_container(Container const& container)
+{
+    if (container.name.is_empty())
+        return Error::from_string_literal("Container has no name");
+
+    return mutate([&](State& state) -> ErrorOr<void> {
+        auto index = index_of(state, container.id);
+        if (!index.has_value())
+            return Error::from_string_literal("Container does not exist");
+
+        state.containers[*index] = container;
+        return {};
+    });
+}
+
+ErrorOr<void> ContainerRegistry::remove_container(ContainerId const& id)
+{
+    return mutate([&](State& state) -> ErrorOr<void> {
+        auto index = index_of(state, id);
+        if (!index.has_value())
+            return Error::from_string_literal("Container does not exist");
+
+        state.containers.remove(*index);
+        state.pending_delete.remove_all_matching([&](auto const& pending_id) { return pending_id == id; });
+        state.assignments.values().remove_all_matching([&](JsonValue const& assignment) {
+            return assignment.is_object() && assignment.as_object().get_string("container"sv) == id.to_string();
+        });
+        return {};
+    });
+}
+
+ErrorOr<void> ContainerRegistry::move_container(ContainerId const& id, size_t new_index)
+{
+    return mutate([&](State& state) -> ErrorOr<void> {
+        auto index = index_of(state, id);
+        if (!index.has_value())
+            return Error::from_string_literal("Container does not exist");
+        if (new_index >= state.containers.size())
+            return Error::from_string_literal("Container index is out of range");
+
+        auto container = state.containers.take(*index);
+        state.containers.insert(new_index, move(container));
+        return {};
+    });
+}
+
+}
