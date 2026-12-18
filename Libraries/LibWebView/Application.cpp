@@ -2244,6 +2244,11 @@ ErrorOr<NonnullRefPtr<BrowsingSession>> Application::session_for(SessionKey cons
         [](ContainerId const& id) { return the().m_container_sessions->session_for(id); });
 }
 
+Vector<Container> const& Application::containers()
+{
+    return the().m_container_sessions->registry().containers();
+}
+
 void Application::did_connect_request_server_client(int client_id, BrowsingSession& session, RequestServer::SiteBinding site_binding)
 {
     m_request_server_client_sessions.set(client_id, session.make_weak_ptr());

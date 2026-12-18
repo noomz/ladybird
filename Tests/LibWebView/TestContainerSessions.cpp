@@ -140,6 +140,27 @@ TEST_CASE(v26_pending_delete_container_fails_without_creating_directory)
     EXPECT(!FileSystem::exists(ContainerSessions::container_directory(data_directory(directory), id(deleted_id))));
 }
 
+TEST_CASE(v26_created_session_fails_once_pending_delete)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    write_containers_file(directory, file_with_pending_delete);
+    auto sessions = sessions_in(directory);
+    EXPECT(!sessions.session_for(id(work_id)).is_error());
+
+    // Another browser on the profile starts removing the container after this one created its session.
+    write_containers_file(directory, R"({
+        "version": 1,
+        "containers": [
+            { "id": "0f8fad5b-d9cb-469f-a165-70867728950e", "name": "Work", "color": "orange", "icon": "briefcase", "is_isolated": false }
+        ],
+        "assignments": [],
+        "pending_delete": ["0f8fad5b-d9cb-469f-a165-70867728950e"]
+    })"sv);
+    TRY_OR_FAIL(sessions.registry().reload());
+
+    EXPECT(sessions.session_for(id(work_id)).is_error());
+}
+
 TEST_CASE(v14_read_only_registry_sessions_touch_no_disk)
 {
     Test::TemporaryDirectory directory { "TestContainerSessions"sv };
