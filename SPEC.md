@@ -67,7 +67,7 @@ V10: private window → ⊥ container menus, ⊥ container sessions, ⊥ assignm
 V11: change container of page = open URL in new view on target session + close old. ⊥ move live page, process, or history across sessions.
 V12: assignment match = exact host_key of top-level navigation URL. reopen only GET/HEAD navigations; POST, 307/308 w/ body → stay in current session, ⊥ body replayed across sessions. ⊥ subframes, ⊥ non-http(s). wildcard ⊥ until T50 amends this.
 V13: default session disk layout + behavior unchanged. existing profile opens, all pre-existing tests green.
-V14: Containers.json mutation = take `Containers.json.lock` → re-read → apply → write temp → rename → release. 2 instances, 1 profile ⊥ lost update. parse at boundary: malformed → log, keep file untouched, run w/ seed in memory read-only (⊥ persist, ⊥ sweep, container CRUD disabled until fixed), ⊥ crash.
+V14: Containers.json mutation = take `Containers.json.lock` → re-read → apply → write temp → rename → release. 2 instances, 1 profile ⊥ lost update. parse at boundary: malformed → log, keep file untouched, run w/ seed in memory read-only (⊥ persist, ⊥ sweep, container CRUD disabled until fixed), ⊥ crash. read-only seed ids fresh each run → their sessions ! memory-only (= private-style stores, ⊥ `<data>/Containers/<id>/` created, ⊥ disk write); else next good start sweeps that data. [test: v14_read_only_registry_sessions_touch_no_disk]
 V15: clear container data → terminate live writers (per V9 step 2) → wipe all stores of that session incl Cache dir. works for dormant container (no session loaded). shared-profile mode → clear deferred to next exclusive start, UI says so. container entry + assignments kept.
 V16: redirect guard keyed by navigation chain id (carried across V11 reopen), ⊥ by view. chain: ≤ 1 reopen per target container, ≤ 5 reopens total; then stay. [test: v16_redirect_loop_bounded]
 V17: ∀ container tab → tab color line + URL-bar label w/ name + icon. default tab → none.
@@ -79,7 +79,7 @@ V22: extensions ⊥ observe container data until T46: `cookies.getAll`, `cookies
 V23: shared-profile mode → container IndexedDB + SW stores memory-only (= default, `Application.cpp:2808,2811`).
 V24: session choice precedence for new top-level load: explicit user pick (menu, shortcut, confirm page) > assignment (never_ask → direct, else confirm page) > isolate mode > opener inheritance (V6) > default. [test: v24_*]
 V25: ∀ cross-client filter or lookup (`client.is_private() ==/!=`, `view.is_private() !=`) compares session identity. `is_private()` kept only for privacy policy (UI, extension gating). enforced by `Meta/check-session-filters.py` allow-list, run in tests. [test: check_session_filters]
-V26: `session_for(ContainerId)` w/ unknown or pending_delete id → error. ⊥ create dir, ⊥ fall back to default session. callers (download retry, restore, IPC) surface error. [test: v26_retry_after_delete_fails_closed]
+V26: `session_for(ContainerId)` w/ unknown or pending_delete id → error. id check ! before any `create_persistent_session` call: factory + `Database::create` + `FileSystemStore::create` mkdir missing dirs. ⊥ create dir, ⊥ fall back to default session. callers (download retry, restore, IPC) surface error. [test: v26_retry_after_delete_fails_closed]
 
 ## §T tasks
 
@@ -101,7 +101,7 @@ T5|x|SiteAssignment in registry: host_key normalize (scheme default port, case, 
 id|status|task|cites
 T6|x|extract store setup (`Application.cpp:2695` + `:2730-2850`) → `create_persistent_session(paths, extra_migrators)`. DownloadStore create (`:2820-2830`), `m_persists_sessions` (`:2825`), ext cookie hook (`:2834`) stay in caller. DownloadStore migrate (`:2742,2757`) stays in default-DB check/apply/veto via extra_migrators; container DBs pass none. no behavior change. test: newer-version DownloadStore schema still vetoes default DB. TestLibWebView green|V13
 T7|x|factory per-DB migration-veto (`Application.cpp:2746-2778`) + `might_share_profile` guards apply per container DB. test|V13,V23
-T8|.|`SessionKey`. Application owns container sessions (map ContainerId→session), `session_for(SessionKey)` creates lazily from container dir|I.session-key,I.container-dir,V1
+T8|.|`SessionKey`. Application owns container sessions (map ContainerId→session), `session_for(SessionKey)` creates lazily from container dir|I.session-key,I.container-dir,V1,V14,V26
 T9|.|TestContainerIsolation store-level: cookie, WebStorage, IndexedDB, OPFS, HSTS, permission. positive control, pairwise negative, restart|V2
 T10|.|cache path: `RequestServerManager.cpp:151` both branches, `:165`, `:321`, `:421`, `:471` keyed by SessionKey; container cache in container dir. extend TestRequestServerDiskCaches|V3,V1
 T11|.|`session_for_new_view` + ViewImplementation ctor (`ViewImplementation.cpp:134`) take SessionKey|I.session-key,V5
