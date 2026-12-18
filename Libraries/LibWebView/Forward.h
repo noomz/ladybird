@@ -44,6 +44,7 @@ class CompositorClient;
 class CompositorPresentationClient;
 class ContainerId;
 class ContainerRegistry;
+class ContainerSessions;
 class CookieJar;
 class DefaultBrowser;
 class DisplayCaptureManager;

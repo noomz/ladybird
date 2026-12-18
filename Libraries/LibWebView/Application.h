@@ -60,6 +60,7 @@
 #include <LibWebView/BlobURLStore.h>
 #include <LibWebView/BrowserProcess.h>
 #include <LibWebView/BrowsingSession.h>
+#include <LibWebView/SessionKey.h>
 #include <LibWebView/DownloadStore.h>
 #include <LibWebView/ExternalURLHandler.h>
 #include <LibWebView/FileDownloader.h>
@@ -361,6 +362,8 @@ public:
     static RefPtr<BrowsingSession> private_session_if_open() { return the().m_private_session.strong_ref(); }
 
     static NonnullRefPtr<BrowsingSession> session_for_new_view(IsPrivate);
+    // NB: A container that does not exist or is being deleted has no session, and is never replaced by another one.
+    static ErrorOr<NonnullRefPtr<BrowsingSession>> session_for(SessionKey const&);
 
     // Whether the windows and tabs of this run are kept for the next one. A headless run, a browser that WebDriver drives,
     // and one that logs process statistics never join a browser already running on their profile, so they keep none.
@@ -1034,6 +1037,7 @@ private:
     OwnPtr<DownloadStore> m_download_store;
     RefPtr<BrowsingSession> m_default_session;
     WeakPtr<BrowsingSession> m_private_session;
+    OwnPtr<ContainerSessions> m_container_sessions;
     HashMap<int, WeakPtr<BrowsingSession>> m_request_server_client_sessions;
 
     // The RequestServer clients of the UI process itself, which may use the cookies of any site.

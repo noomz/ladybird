@@ -75,6 +75,8 @@ public:
 
     static NonnullOwnPtr<PermissionManager> create_for_ordinary_session(ByteString persistence_path);
     static NonnullOwnPtr<PermissionManager> create_for_private_session(PermissionManager& ordinary_session);
+    // NB: Unlike a private session, it does not follow the decisions of any other session.
+    static NonnullOwnPtr<PermissionManager> create_for_memory_only_session();
 
     virtual ~PermissionManager() override;
 

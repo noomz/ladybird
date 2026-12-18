@@ -222,6 +222,11 @@ impl PermissionStore {
         Self::new(None, clock, Vec::new(), Some(Rc::downgrade(ordinary_session)))
     }
 
+    /// Unlike that of a private session, it does not follow the decisions of any other session.
+    pub fn for_memory_only_session() -> Rc<Self> {
+        Self::new(None, Rc::new(UnixDateTime::now), Vec::new(), None)
+    }
+
     fn new(
         persistence_path: Option<PathBuf>,
         clock: Clock,

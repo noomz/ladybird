@@ -31,6 +31,11 @@ NonnullOwnPtr<PermissionManager> PermissionManager::create_for_private_session(P
     return manager;
 }
 
+NonnullOwnPtr<PermissionManager> PermissionManager::create_for_memory_only_session()
+{
+    return adopt_own(*new PermissionManager(FFI::webview_permissions_create_for_memory_only_session(), {}));
+}
+
 PermissionManager::PermissionManager(FFI::PermissionStore const* store, WeakPtr<PermissionManager> ordinary_session)
     : m_store(store)
     , m_ordinary_session(move(ordinary_session))

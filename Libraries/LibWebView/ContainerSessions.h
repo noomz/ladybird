@@ -1,0 +1,50 @@
+/*
+ * Copyright (c) 2026-present, the Ladybird developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <AK/ByteString.h>
+#include <AK/Error.h>
+#include <AK/Function.h>
+#include <AK/HashMap.h>
+#include <AK/NonnullRefPtr.h>
+#include <LibWebView/BrowsingSession.h>
+#include <LibWebView/Container.h>
+#include <LibWebView/ContainerRegistry.h>
+#include <LibWebView/Export.h>
+#include <LibWebView/PersistentSession.h>
+
+namespace WebView {
+
+// The browsing sessions of the containers of a profile. A container keeps its data in <data>/Containers/<id>/, and its
+// session is created the first time it is asked for.
+class WEBVIEW_API ContainerSessions {
+    AK_MAKE_NONCOPYABLE(ContainerSessions);
+    AK_MAKE_NONMOVABLE(ContainerSessions);
+
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    ContainerSessions(ContainerRegistry, ByteString data_directory, PersistentSessionOptions);
+
+    static ByteString container_directory(StringView data_directory, ContainerId const&);
+
+    ContainerRegistry& registry() { return m_registry; }
+    ContainerRegistry const& registry() const { return m_registry; }
+
+    // A container that does not exist, or that is being deleted, is an error, and nothing is written to disk for it.
+    ErrorOr<NonnullRefPtr<BrowsingSession>> session_for(ContainerId const&);
+
+    Function<void(BrowsingSession&)> on_session_created;
+
+private:
+    ContainerRegistry m_registry;
+    ByteString m_data_directory;
+    PersistentSessionOptions m_options;
+    HashMap<ContainerId, NonnullRefPtr<BrowsingSession>> m_sessions;
+};
+
+}

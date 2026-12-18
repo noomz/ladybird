@@ -47,4 +47,7 @@ struct PersistentSession {
 // veto, as only it knows which of its data goes unsaved.
 WEBVIEW_API ErrorOr<PersistentSession> create_persistent_session(PersistentSessionPaths const&, PersistentSessionOptions const&, ReadonlySpan<SessionStoreMigrator> extra_migrators = {});
 
+// Creates a non-private session that keeps all of its data in memory, so that nothing of it outlives the process.
+WEBVIEW_API NonnullRefPtr<BrowsingSession> create_memory_only_session();
+
 }

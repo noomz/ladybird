@@ -1,0 +1,181 @@
+/*
+ * Copyright (c) 2026-present, the Ladybird developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include <AK/LexicalPath.h>
+#include <LibCore/File.h>
+#include <LibFileSystem/FileSystem.h>
+#include <LibTest/TemporaryDirectory.h>
+#include <LibTest/TestCase.h>
+#include <LibURL/Parser.h>
+#include <LibWebView/ContainerSessions.h>
+#include <LibWebView/PermissionManager.h>
+#include <LibWebView/SessionKey.h>
+#include <LibWebView/StorageJar.h>
+
+using WebView::ContainerId;
+using WebView::ContainerRegistry;
+using WebView::ContainerSessions;
+
+static constexpr auto work_id = "0f8fad5b-d9cb-469f-a165-70867728950e"sv;
+static constexpr auto deleted_id = "16fd2706-8baf-433b-82eb-8c7fada847da"sv;
+static constexpr auto unknown_id = "7c9e6679-7425-40de-944b-e07fc1f90ae7"sv;
+
+// NB: The deleted container is still listed, as it is between the steps of a removal.
+static constexpr auto file_with_pending_delete = R"({
+    "version": 1,
+    "containers": [
+        { "id": "0f8fad5b-d9cb-469f-a165-70867728950e", "name": "Work", "color": "orange", "icon": "briefcase", "is_isolated": false },
+        { "id": "16fd2706-8baf-433b-82eb-8c7fada847da", "name": "Old", "color": "red", "icon": "circle", "is_isolated": false }
+    ],
+    "assignments": [],
+    "pending_delete": ["16fd2706-8baf-433b-82eb-8c7fada847da"]
+})"sv;
+
+static ContainerId id(StringView value)
+{
+    return ContainerId::from_string(value).release_value();
+}
+
+static ByteString config_directory(Test::TemporaryDirectory const& directory)
+{
+    return directory.path().string();
+}
+
+// NB: The data directory does not exist until something is written to it.
+static ByteString data_directory(Test::TemporaryDirectory const& directory)
+{
+    return directory.path().append("data"sv).string();
+}
+
+static void write_containers_file(Test::TemporaryDirectory const& directory, StringView contents)
+{
+    auto file = MUST(Core::File::open(directory.path().append("Containers.json"sv).string(), Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
+    MUST(file->write_until_depleted(contents.bytes()));
+}
+
+// NB: A potentially shared profile skips the service worker stores, whose loading needs a running browser.
+static WebView::PersistentSessionOptions test_options()
+{
+    return {
+        .disable_sql_database = WebView::DisableSQLDatabase::No,
+        .might_share_profile = true,
+        .previous_session_cookies = WebView::CookieJar::PreviousSessionCookies::Discard,
+    };
+}
+
+static ContainerSessions sessions_in(Test::TemporaryDirectory const& directory, WebView::PersistentSessionOptions options = test_options())
+{
+    return ContainerSessions { ContainerRegistry::load(config_directory(directory)), data_directory(directory), options };
+}
+
+TEST_CASE(v1_container_state_under_container_dir)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    auto sessions = sessions_in(directory);
+    auto container_id = sessions.registry().containers().first().id;
+    auto container_directory = ContainerSessions::container_directory(data_directory(directory), container_id);
+
+    // A container that no one has asked for yet has nothing on disk.
+    EXPECT(!FileSystem::exists(container_directory));
+
+    auto session = TRY_OR_FAIL(sessions.session_for(container_id));
+
+    EXPECT_EQ(container_directory, LexicalPath::join(data_directory(directory), "Containers"sv, container_id.to_string()).string());
+    EXPECT(FileSystem::exists(LexicalPath::join(container_directory, "Ladybird.db"sv).string()));
+    EXPECT(FileSystem::exists(LexicalPath::join(container_directory, "FileSystem"sv).string()));
+    EXPECT(!FileSystem::exists(LexicalPath::join(data_directory(directory), "Ladybird.db"sv).string()));
+    EXPECT(!FileSystem::exists(LexicalPath::join(data_directory(directory), "FileSystem"sv).string()));
+    EXPECT(session->is_private() == WebView::IsPrivate::No);
+}
+
+TEST_CASE(v1_each_container_has_one_session_of_its_own)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    auto sessions = sessions_in(directory);
+    auto first_id = sessions.registry().containers()[0].id;
+    auto second_id = sessions.registry().containers()[1].id;
+
+    size_t created = 0;
+    sessions.on_session_created = [&](WebView::BrowsingSession&) { ++created; };
+
+    auto first = TRY_OR_FAIL(sessions.session_for(first_id));
+    auto first_again = TRY_OR_FAIL(sessions.session_for(first_id));
+    auto second = TRY_OR_FAIL(sessions.session_for(second_id));
+
+    EXPECT_EQ(first.ptr(), first_again.ptr());
+    EXPECT_NE(first.ptr(), second.ptr());
+    EXPECT_NE(first->id(), second->id());
+    EXPECT_NE(first->cookie_jar.ptr(), second->cookie_jar.ptr());
+    EXPECT_NE(first->permission_manager.ptr(), second->permission_manager.ptr());
+    EXPECT_EQ(created, 2u);
+}
+
+TEST_CASE(v26_unknown_container_fails_without_creating_directory)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    auto sessions = sessions_in(directory);
+
+    EXPECT(sessions.session_for(id(unknown_id)).is_error());
+    EXPECT(!FileSystem::exists(ContainerSessions::container_directory(data_directory(directory), id(unknown_id))));
+    EXPECT(!FileSystem::exists(data_directory(directory)));
+}
+
+TEST_CASE(v26_pending_delete_container_fails_without_creating_directory)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    write_containers_file(directory, file_with_pending_delete);
+    auto sessions = sessions_in(directory);
+    EXPECT(!sessions.registry().is_read_only());
+    EXPECT(sessions.registry().find(id(deleted_id)).has_value());
+
+    EXPECT(sessions.session_for(id(deleted_id)).is_error());
+    EXPECT(!FileSystem::exists(data_directory(directory)));
+
+    // The containers beside it are unaffected.
+    EXPECT(!sessions.session_for(id(work_id)).is_error());
+    EXPECT(FileSystem::exists(ContainerSessions::container_directory(data_directory(directory), id(work_id))));
+    EXPECT(!FileSystem::exists(ContainerSessions::container_directory(data_directory(directory), id(deleted_id))));
+}
+
+TEST_CASE(v14_read_only_registry_sessions_touch_no_disk)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    write_containers_file(directory, "{ not json"sv);
+    auto sessions = sessions_in(directory);
+    EXPECT(sessions.registry().is_read_only());
+    auto container_id = sessions.registry().containers().first().id;
+
+    auto session = TRY_OR_FAIL(sessions.session_for(container_id));
+    session->storage_jar->set_item(WebView::StorageEndpointType::LocalStorage, "https://example.com"_string, "key"_utf16, "value"_utf16);
+    auto origin = URL::Parser::basic_parse("https://example.com"sv)->origin();
+    session->permission_manager->set_decision(Web::Permissions::PermissionName::Geolocation, origin, WebView::PermissionDecision::Block);
+
+    EXPECT_EQ(session->storage_jar->get_item(WebView::StorageEndpointType::LocalStorage, "https://example.com"_string, "key"_utf16), "value"_utf16);
+    EXPECT(session->is_private() == WebView::IsPrivate::No);
+    EXPECT(!FileSystem::exists(data_directory(directory)));
+}
+
+TEST_CASE(v14_disabled_database_keeps_container_sessions_in_memory)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    auto options = test_options();
+    options.disable_sql_database = WebView::DisableSQLDatabase::Yes;
+    auto sessions = sessions_in(directory, options);
+
+    auto session = TRY_OR_FAIL(sessions.session_for(sessions.registry().containers().first().id));
+
+    EXPECT(session->cookie_jar);
+    EXPECT(!FileSystem::exists(data_directory(directory)));
+}
+
+TEST_CASE(session_key_privacy_is_derived)
+{
+    EXPECT(WebView::is_private(WebView::DefaultSession {}) == WebView::IsPrivate::No);
+    EXPECT(WebView::is_private(WebView::PrivateSession {}) == WebView::IsPrivate::Yes);
+    EXPECT(WebView::is_private(id(work_id)) == WebView::IsPrivate::No);
+    EXPECT(WebView::SessionKey { id(work_id) } == WebView::SessionKey { id(work_id) });
+    EXPECT(WebView::SessionKey { id(work_id) } != WebView::SessionKey { WebView::DefaultSession {} });
+}

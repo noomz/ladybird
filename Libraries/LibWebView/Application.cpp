@@ -61,6 +61,7 @@
 #include <LibWebView/BrowserArguments.h>
 #include <LibWebView/CompositorClient.h>
 #include <LibWebView/CompositorPresentationClient.h>
+#include <LibWebView/ContainerSessions.h>
 #include <LibWebView/CookieJar.h>
 #include <LibWebView/CrashReport.h>
 #include <LibWebView/CrashReportOutbox.h>
@@ -2235,6 +2236,14 @@ NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_pr
     return session;
 }
 
+ErrorOr<NonnullRefPtr<BrowsingSession>> Application::session_for(SessionKey const& key)
+{
+    return key.visit(
+        [](DefaultSession) -> ErrorOr<NonnullRefPtr<BrowsingSession>> { return *the().m_default_session; },
+        [](PrivateSession) -> ErrorOr<NonnullRefPtr<BrowsingSession>> { return session_for_new_view(IsPrivate::Yes); },
+        [](ContainerId const& id) { return the().m_container_sessions->session_for(id); });
+}
+
 void Application::did_connect_request_server_client(int client_id, BrowsingSession& session, RequestServer::SiteBinding site_binding)
 {
     m_request_server_client_sessions.set(client_id, session.make_weak_ptr());
@@ -3087,6 +3096,19 @@ ErrorOr<void> Application::launch_services()
     m_default_session->permission_manager->on_deadlines_changed = [this] { schedule_permission_expiry(); };
     update_permission_defaults();
     schedule_permission_expiry();
+
+    m_container_sessions = make<ContainerSessions>(
+        ContainerRegistry::load(profile().paths().config),
+        profile().paths().data,
+        PersistentSessionOptions {
+            .disable_sql_database = m_browser_options.disable_sql_database,
+            .might_share_profile = might_share_profile,
+            .previous_session_cookies = previous_session_cookies,
+        });
+    m_container_sessions->on_session_created = [this](BrowsingSession& session) {
+        session.permission_manager->register_observer(*m_permission_manager_observer);
+        session.permission_manager->on_deadlines_changed = [this] { schedule_permission_expiry(); };
+    };
 
     m_settings_observer = make<ApplicationSettingsObserver>();
 

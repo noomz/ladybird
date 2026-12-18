@@ -52,6 +52,12 @@ pub unsafe extern "C" fn webview_permissions_create_for_ordinary_session(
     })
 }
 
+/// Follows no other session, and keeps its permissions in memory only.
+#[unsafe(no_mangle)]
+pub extern "C" fn webview_permissions_create_for_memory_only_session() -> *const PermissionStore {
+    abort_on_panic(|| Rc::into_raw(PermissionStore::for_memory_only_session()))
+}
+
 /// # Safety
 /// `ordinary_session` must be the store of an ordinary session, which was not destroyed.
 #[unsafe(no_mangle)]

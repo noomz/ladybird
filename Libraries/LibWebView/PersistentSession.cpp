@@ -111,4 +111,21 @@ ErrorOr<PersistentSession> create_persistent_session(PersistentSessionPaths cons
     return result;
 }
 
+NonnullRefPtr<BrowsingSession> create_memory_only_session()
+{
+    auto session = BrowsingSession::create(IsPrivate::No);
+    session->permission_manager = PermissionManager::create_for_memory_only_session();
+    session->cookie_jar = CookieJar::create();
+    session->hsts_store = HSTSStore::create();
+    session->storage_jar = StorageJar::create();
+    session->blob_url_store = make<BlobURLStore>();
+
+    if (auto store = FileSystemStore::create_temporary(); store.is_error())
+        warnln("Unable to create the file system store, so pages get no origin private file system: {}", store.error());
+    else
+        session->file_system_store = store.release_value();
+
+    return session;
+}
+
 }

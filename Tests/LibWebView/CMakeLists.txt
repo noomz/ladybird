@@ -103,6 +103,7 @@ set(TEST_SOURCES
     TestCanonicalBrowsingContextGroup.cpp
     TestContainerModel.cpp
     TestContainerRegistry.cpp
+    TestContainerSessions.cpp
     TestCookieJar.cpp
     TestDownloadStore.cpp
     TestExtension.cpp
