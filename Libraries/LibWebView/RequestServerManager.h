@@ -178,6 +178,7 @@ private:
     // The directory a session's RequestServers are given. A session that keeps no disk cache names one that its
     // RequestServers never write to.
     static ByteString cache_root(BrowsingSession const&);
+    ByteBuffer const& site_cache_key(BrowsingSession const&, ByteString const& cache_root);
     static Vector<ByteString> cache_roots();
     static ByteString sites_directory(StringView cache_root);
     ByteString cache_path_for_site(BrowsingSession const&, Utf16String const& site);
@@ -204,6 +205,8 @@ private:
     // Only the UI process has these. Each names the cache directories of sites under its cache root, see
     // cache_path_for_site().
     HashMap<ByteString, ByteBuffer> m_site_cache_keys;
+    // Names the caches of sessions that keep nothing on disk besides private ones. It is never stored.
+    ByteBuffer m_memory_only_site_cache_key;
 
     Optional<HashMap<ByteString, DormantSiteCache>> m_dormant_site_caches;
     // Time out evictions if a RequestServer disappears before answering.

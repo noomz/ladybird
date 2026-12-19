@@ -167,8 +167,13 @@ TEST_CASE(v3_memory_only_container_keeps_no_disk_cache)
     auto work_session = TRY_OR_FAIL(sessions.session_for(container_id(work_id)));
     EXPECT(!work_session->cache_directory.has_value());
 
-    auto site_server = TRY_OR_FAIL(manager.instance_for_site(*work_session, "https://memory-only.example"_utf16));
+    // A RequestServer can ask whether a path exists, so the path must not be that of the default session's cache.
+    auto site = "https://visited-by-default.example"_utf16;
+    auto default_site_server = TRY_OR_FAIL(manager.instance_for_site(WebView::Application::default_session(), site));
+    auto site_server = TRY_OR_FAIL(manager.instance_for_site(*work_session, site));
     EXPECT(!FileSystem::exists(site_server->cache_path()));
+    EXPECT_NE(site_server->cache_path(), default_site_server->cache_path());
+    EXPECT_NE(LexicalPath { site_server->cache_path() }.basename(), LexicalPath { default_site_server->cache_path() }.basename());
     (void)TRY_OR_FAIL(manager.browser_instance(*work_session));
     EXPECT(!FileSystem::exists(WebView::ContainerSessions::container_directory(data_directory(), container_id(work_id))));
 }

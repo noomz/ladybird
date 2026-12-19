@@ -94,6 +94,8 @@ RequestServerManager::RequestServerManager()
 
     auto const& default_cache_root = Application::request_server_options().cache_path;
     m_site_cache_keys.set(default_cache_root, load_or_create_site_cache_key(default_cache_root));
+    m_memory_only_site_cache_key = MUST(ByteBuffer::create_uninitialized(site_cache_key_size));
+    fill_with_random(m_memory_only_site_cache_key.bytes());
 }
 
 RequestServerManager::~RequestServerManager() = default;
@@ -452,7 +454,23 @@ void RequestServerManager::dns_settings_changed()
 
 ByteString RequestServerManager::cache_root(BrowsingSession const& session)
 {
-    return session.cache_directory.value_or(Application::request_server_options().cache_path);
+    if (session.cache_directory.has_value())
+        return *session.cache_directory;
+
+    auto const& default_cache_root = Application::request_server_options().cache_path;
+    if (session.is_private() == IsPrivate::Yes)
+        return default_cache_root;
+
+    // NB: A RequestServer of any other session that keeps nothing on disk must not be able to ask whether the default
+    //     session cached a site, so it is given a path of its own, which is never created.
+    return LexicalPath::join(default_cache_root, "RequestServer"sv, "MemoryOnly"sv, ByteString::number(session.id())).string();
+}
+
+ByteBuffer const& RequestServerManager::site_cache_key(BrowsingSession const& session, ByteString const& cache_root)
+{
+    if (!session.cache_directory.has_value() && session.is_private() == IsPrivate::No)
+        return m_memory_only_site_cache_key;
+    return m_site_cache_keys.ensure(cache_root, [&] { return load_or_create_site_cache_key(cache_root); });
 }
 
 // The caches of containers that were removed stay until the removal is finished, and still count against the limit.
@@ -474,7 +492,7 @@ ByteString RequestServerManager::sites_directory(StringView cache_root)
 ByteString RequestServerManager::cache_path_for_site(BrowsingSession const& session, Utf16String const& site)
 {
     auto root = cache_root(session);
-    auto const& key = m_site_cache_keys.ensure(root, [&] { return load_or_create_site_cache_key(root); });
+    auto const& key = site_cache_key(session, root);
     auto site_bytes = site.to_byte_string();
     auto digest = MUST(Crypto::Authentication::hmac(Crypto::Hash::HashKind::SHA256, key, site_bytes.bytes()));
     return LexicalPath::join(sites_directory(root), encode_hex(digest.bytes())).string();
