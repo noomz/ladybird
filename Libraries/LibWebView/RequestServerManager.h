@@ -156,8 +156,8 @@ public:
 
     NonnullRefPtr<Core::Promise<Requests::CacheSizes>> estimate_cache_size_accessed_since(UnixDateTime since);
     NonnullRefPtr<Core::Promise<Empty>> clear_cache(UnixDateTime since);
-    // Clears what the disk cache keeps of the documents whose top-level site is the one given.
-    void clear_cache_of_site(Utf16String const& site);
+    // Clears what the disk cache of the session keeps of the documents whose top-level site is the one given.
+    void clear_cache_of_site(BrowsingSession&, Utf16String const& site);
 
     bool uses_site_request_servers() const { return m_maximum_site_instances > 0; }
 
@@ -175,9 +175,13 @@ private:
     void retire(RequestServerInstance&);
     void retire_idle_instances();
 
-    ByteString sites_directory() const;
-    ByteString cache_path_for_site(Utf16String const& site) const;
-    ByteBuffer load_or_create_site_cache_key() const;
+    // The directory a session's RequestServers are given. A session that keeps no disk cache names one that its
+    // RequestServers never write to.
+    static ByteString cache_root(BrowsingSession const&);
+    static Vector<ByteString> cache_roots();
+    static ByteString sites_directory(StringView cache_root);
+    ByteString cache_path_for_site(BrowsingSession const&, Utf16String const& site);
+    static ByteBuffer load_or_create_site_cache_key(StringView cache_root);
     bool is_live_cache_path(ByteString const&) const;
     Vector<ByteString> dormant_site_cache_paths();
 
@@ -197,8 +201,9 @@ private:
     Vector<NonnullRefPtr<RequestServerInstance>> m_instances;
     size_t m_maximum_site_instances { 0 };
 
-    // Only the UI process has this. It names the cache directories of sites, see cache_path_for_site().
-    ByteBuffer m_site_cache_key;
+    // Only the UI process has these. Each names the cache directories of sites under its cache root, see
+    // cache_path_for_site().
+    HashMap<ByteString, ByteBuffer> m_site_cache_keys;
 
     Optional<HashMap<ByteString, DormantSiteCache>> m_dormant_site_caches;
     // Time out evictions if a RequestServer disappears before answering.

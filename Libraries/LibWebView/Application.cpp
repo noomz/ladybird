@@ -1669,7 +1669,7 @@ void Application::clear_site_data_of_forgotten_extensions()
         if (auto private_session = m_private_session.strong_ref())
             clear_session(*private_session);
         if (auto site = URL::Site::serialize_for_partitioning(url->origin()); site.has_value())
-            m_request_server_manager->clear_cache_of_site(*site);
+            m_request_server_manager->clear_cache_of_site(*m_default_session, *site);
 
         ViewImplementation::for_each_view([&](ViewImplementation& view) {
             if (view.has_traversable())
@@ -3089,6 +3089,7 @@ ErrorOr<void> Application::launch_services()
     if (persistent_session.database && !persistent_session.database_is_writable)
         warnln("Browsing database was created by a newer Ladybird version; cookies, web storage, IndexedDB databases, service worker registrations, caches of the Cache API, HSTS policies and unfinished downloads will not be persisted this session");
     m_default_session = persistent_session.session;
+    m_default_session->cache_directory = m_request_server_options.cache_path;
 
     StorageAreaRegistry::the().on_change_for_devtools = [this](StorageJar& jar, WebView::StorageChange const& change) {
         // Only an attached DevTools has anyone to tell, and the lookup below isn't free on a page's write path.

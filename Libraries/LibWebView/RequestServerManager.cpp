@@ -17,6 +17,7 @@
 #include <LibHTTP/Cache/Utilities.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
+#include <LibWebView/ContainerSessions.h>
 #include <LibWebView/ExtensionWebRequests.h>
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HelperProcess.h>
@@ -91,7 +92,8 @@ RequestServerManager::RequestServerManager()
     if (!uses_site_request_servers())
         return;
 
-    m_site_cache_key = load_or_create_site_cache_key();
+    auto const& default_cache_root = Application::request_server_options().cache_path;
+    m_site_cache_keys.set(default_cache_root, load_or_create_site_cache_key(default_cache_root));
 }
 
 RequestServerManager::~RequestServerManager() = default;
@@ -153,7 +155,7 @@ void RequestServerManager::for_each_instance(Function<IterationDecision(RequestS
 
 ErrorOr<NonnullRefPtr<RequestServerInstance>> RequestServerManager::launch(NonnullRefPtr<BrowsingSession> session, Optional<Utf16String> site)
 {
-    auto cache_path = site.has_value() ? cache_path_for_site(*site) : Application::request_server_options().cache_path;
+    auto cache_path = site.has_value() ? cache_path_for_site(session, *site) : cache_root(session);
     auto instance = adopt_ref(*new RequestServerInstance(session, move(site), move(cache_path)));
     TRY(launch_process(*instance));
     m_instances.append(instance);
@@ -164,10 +166,11 @@ ErrorOr<NonnullRefPtr<RequestServerInstance>> RequestServerManager::launch(Nonnu
 
 ErrorOr<void> RequestServerManager::launch_process(RequestServerInstance& instance)
 {
-    // Private sessions keep nothing on disk. Every RequestServer of a session would open the same cache otherwise.
-    // A site's responses only pass through the RequestServer with no site on their way to the site's own.
+    // A session without a cache directory keeps nothing on disk. Every RequestServer of such a session would open the
+    // same cache otherwise. A site's responses only pass through the RequestServer with no site on their way to the
+    // site's own.
     auto is_private = instance.session()->is_private();
-    auto keeps_disk_cache = is_private == IsPrivate::No && (instance.site().has_value() || !uses_site_request_servers());
+    auto keeps_disk_cache = instance.session()->cache_directory.has_value() && (instance.site().has_value() || !uses_site_request_servers());
     auto disk_cache_mode = keeps_disk_cache ? Application::request_server_options().http_disk_cache_mode : HTTPDiskCacheMode::Disabled;
     auto control_client = TRY(launch_request_server_process(instance.cache_path(), instance.site(), is_private, disk_cache_mode));
 
@@ -336,7 +339,7 @@ void RequestServerManager::retire(RequestServerInstance& instance)
     instance.revoke_weak_ptrs();
     m_instances.remove_first_matching([&](auto const& candidate) { return candidate.ptr() == &instance; });
 
-    if (m_dormant_site_caches.has_value() && instance.site().has_value() && instance.session()->is_private() == IsPrivate::No && !is_live_cache_path(instance.cache_path()))
+    if (m_dormant_site_caches.has_value() && instance.site().has_value() && instance.session()->cache_directory.has_value() && !is_live_cache_path(instance.cache_path()))
         m_dormant_site_caches->set(instance.cache_path(), { .last_use = UnixDateTime::now(), .size = instance.m_disk_cache_size });
 
     // Reject outstanding control requests even if a navigation still holds the retired instance.
@@ -447,23 +450,39 @@ void RequestServerManager::dns_settings_changed()
         apply_dns_settings(instance->control_client());
 }
 
-ByteString RequestServerManager::sites_directory() const
+ByteString RequestServerManager::cache_root(BrowsingSession const& session)
 {
-    return LexicalPath::join(Application::request_server_options().cache_path, "RequestServer"sv, "Sites"sv).string();
+    return session.cache_directory.value_or(Application::request_server_options().cache_path);
+}
+
+// The caches of containers that were removed stay until the removal is finished, and still count against the limit.
+Vector<ByteString> RequestServerManager::cache_roots()
+{
+    Vector<ByteString> roots { Application::request_server_options().cache_path };
+    roots.extend(ContainerSessions::cache_directories(Application::profile().paths().data));
+    return roots;
+}
+
+ByteString RequestServerManager::sites_directory(StringView cache_root)
+{
+    return LexicalPath::join(cache_root, "RequestServer"sv, "Sites"sv).string();
 }
 
 // The sandbox of a RequestServer does not stop it from asking whether a path exists, so a name that it could work out
-// itself would tell it which other sites the user has visited.
-ByteString RequestServerManager::cache_path_for_site(Utf16String const& site) const
+// itself would tell it which other sites the user has visited. Each cache root has a key of its own, so neither can a
+// RequestServer of one session tell from the names of its own caches which sites another session visited.
+ByteString RequestServerManager::cache_path_for_site(BrowsingSession const& session, Utf16String const& site)
 {
+    auto root = cache_root(session);
+    auto const& key = m_site_cache_keys.ensure(root, [&] { return load_or_create_site_cache_key(root); });
     auto site_bytes = site.to_byte_string();
-    auto digest = MUST(Crypto::Authentication::hmac(Crypto::Hash::HashKind::SHA256, m_site_cache_key, site_bytes.bytes()));
-    return LexicalPath::join(sites_directory(), encode_hex(digest.bytes())).string();
+    auto digest = MUST(Crypto::Authentication::hmac(Crypto::Hash::HashKind::SHA256, key, site_bytes.bytes()));
+    return LexicalPath::join(sites_directory(root), encode_hex(digest.bytes())).string();
 }
 
-ByteBuffer RequestServerManager::load_or_create_site_cache_key() const
+ByteBuffer RequestServerManager::load_or_create_site_cache_key(StringView cache_root)
 {
-    auto path = LexicalPath::join(Application::request_server_options().cache_path, "RequestServer"sv, "SiteCacheKey"sv);
+    auto path = LexicalPath::join(cache_root, "RequestServer"sv, "SiteCacheKey"sv);
 
     // NB: Only a regular file of the key's size is read, so a link or a special file such as a FIFO is never followed or
     //     waited on.
@@ -485,7 +504,7 @@ ByteBuffer RequestServerManager::load_or_create_site_cache_key() const
         return key.release_value();
 
     // Nothing can find the caches of sites that were named with another key.
-    (void)FileSystem::remove(sites_directory(), FileSystem::RecursionMode::Allowed);
+    (void)FileSystem::remove(sites_directory(cache_root), FileSystem::RecursionMode::Allowed);
 
     auto key = MUST(ByteBuffer::create_uninitialized(site_cache_key_size));
     fill_with_random(key.bytes());
@@ -503,22 +522,24 @@ ByteBuffer RequestServerManager::load_or_create_site_cache_key() const
     return key;
 }
 
-// Private sessions keep nothing in the cache directories of their RequestServers.
+// Sessions without a cache directory keep nothing in the cache directories of their RequestServers.
 bool RequestServerManager::is_live_cache_path(ByteString const& path) const
 {
     return any_of(m_instances, [&](auto const& instance) {
-        return instance->session()->is_private() == IsPrivate::No && instance->cache_path() == path;
+        return instance->session()->cache_directory.has_value() && instance->cache_path() == path;
     });
 }
 
 Vector<ByteString> RequestServerManager::dormant_site_cache_paths()
 {
     Vector<ByteString> paths;
-    Core::DirIterator iterator(sites_directory(), Core::DirIterator::SkipParentAndBaseDir);
-    while (iterator.has_next()) {
-        auto path = iterator.next_full_path();
-        if (!is_live_cache_path(path))
-            paths.append(move(path));
+    for (auto const& root : cache_roots()) {
+        Core::DirIterator iterator(sites_directory(root), Core::DirIterator::SkipParentAndBaseDir);
+        while (iterator.has_next()) {
+            auto path = iterator.next_full_path();
+            if (!is_live_cache_path(path))
+                paths.append(move(path));
+        }
     }
     return paths;
 }
@@ -639,13 +660,13 @@ NonnullRefPtr<Core::Promise<Empty>> RequestServerManager::clear_cache(UnixDateTi
     return clearing->promise;
 }
 
-void RequestServerManager::clear_cache_of_site(Utf16String const& site)
+void RequestServerManager::clear_cache_of_site(BrowsingSession& session, Utf16String const& site)
 {
     // FIXME: Without site RequestServers, the responses of all sites share one cache, which cannot tell them apart.
-    if (!uses_site_request_servers())
+    if (!uses_site_request_servers() || !session.cache_directory.has_value())
         return;
 
-    auto path = cache_path_for_site(site);
+    auto path = cache_path_for_site(session, site);
     if (!is_live_cache_path(path)) {
         auto result = FileSystem::remove(path, FileSystem::RecursionMode::Allowed);
         if (!m_dormant_site_caches.has_value())

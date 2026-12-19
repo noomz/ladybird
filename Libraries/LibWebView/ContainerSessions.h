@@ -32,6 +32,10 @@ public:
 
     static ByteString container_directory(StringView data_directory, ContainerId const&);
 
+    // The directories that containers keep their disk caches in, including those of containers that are gone but whose
+    // directories are still on disk.
+    static Vector<ByteString> cache_directories(StringView data_directory);
+
     ContainerRegistry& registry() { return m_registry; }
     ContainerRegistry const& registry() const { return m_registry; }
 

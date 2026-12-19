@@ -9,6 +9,7 @@
 #include <AK/ByteString.h>
 #include <AK/HashMap.h>
 #include <AK/NonnullOwnPtr.h>
+#include <AK/Optional.h>
 #include <AK/OwnPtr.h>
 #include <AK/RefCounted.h>
 #include <AK/RefPtr.h>
@@ -66,6 +67,8 @@ public:
     OwnPtr<ServiceWorkerCacheStore> service_worker_cache_store;
     OwnPtr<PermissionManager> permission_manager;
     RefPtr<Web::Fetch::Engine::FetchExecutor> fetch_executor;
+    // Where the RequestServers of the session keep their disk caches, or nothing for a session that keeps none on disk.
+    Optional<ByteString> cache_directory;
 
     struct CertificateException {
         ByteString host;

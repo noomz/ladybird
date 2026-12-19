@@ -5,6 +5,7 @@
  */
 
 #include <AK/LexicalPath.h>
+#include <LibCore/DirIterator.h>
 #include <LibDatabase/Database.h>
 #include <LibWebView/ContainerSessions.h>
 
@@ -20,6 +21,20 @@ ContainerSessions::ContainerSessions(ContainerRegistry registry, ByteString data
 ByteString ContainerSessions::container_directory(StringView data_directory, ContainerId const& id)
 {
     return LexicalPath::join(data_directory, "Containers"sv, id.to_string()).string();
+}
+
+static ByteString cache_directory_in(StringView container_directory)
+{
+    return LexicalPath::join(container_directory, "Cache"sv).string();
+}
+
+Vector<ByteString> ContainerSessions::cache_directories(StringView data_directory)
+{
+    Vector<ByteString> directories;
+    Core::DirIterator iterator(LexicalPath::join(data_directory, "Containers"sv).string(), Core::DirIterator::SkipParentAndBaseDir);
+    while (iterator.has_next())
+        directories.append(cache_directory_in(iterator.next_full_path()));
+    return directories;
 }
 
 ErrorOr<NonnullRefPtr<BrowsingSession>> ContainerSessions::session_for(ContainerId const& id)
@@ -43,12 +58,14 @@ ErrorOr<NonnullRefPtr<BrowsingSession>> ContainerSessions::session_for(Container
         session = create_memory_only_session();
     } else {
         auto directory = container_directory(m_data_directory, id);
+        auto cache_directory = cache_directory_in(directory);
         auto permissions_file = LexicalPath::join(directory, "Permissions.json"sv).string();
 
         auto persistent_session = TRY(create_persistent_session({ .data_directory = move(directory), .permissions_file = move(permissions_file) }, m_options));
         if (persistent_session.database && !persistent_session.database_is_writable)
             warnln("Browsing database of container \"{}\" was created by a newer Ladybird version; its cookies, web storage, IndexedDB databases, service worker registrations, caches of the Cache API and HSTS policies will not be persisted this session", container->name);
         session = move(persistent_session.session);
+        session->cache_directory = move(cache_directory);
     }
 
     auto result = session.release_nonnull();
