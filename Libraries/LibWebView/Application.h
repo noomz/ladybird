@@ -360,6 +360,9 @@ public:
     static BrowsingSession& default_session() { return *the().m_default_session; }
     // The private session, while a view or a process keeps it.
     static RefPtr<BrowsingSession> private_session_if_open() { return the().m_private_session.strong_ref(); }
+    // Whether the session is that of a container, of which no extension sees anything until they learn of containers
+    // (SPEC V22).
+    static bool is_container_session(BrowsingSession const& session) { return session.is_private() == IsPrivate::No && &session != the().m_default_session.ptr(); }
 
     static ErrorOr<ViewSession> session_for_new_view(SessionKey const&);
     // NB: A container that does not exist or is being deleted has no session, and is never replaced by another one.

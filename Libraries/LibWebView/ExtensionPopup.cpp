@@ -311,8 +311,8 @@ ErrorOr<URL::URL, String> Application::extension_popup_url(ViewImplementation co
     // Only the user's click on the toolbar of a tab opens a popup, which is part of that tab.
     if (!owner_view.is_exposed_to_webdriver())
         return "Only a tab has the toolbar buttons of extensions"_string;
-    if (!extension->may_run_in(owner_view.is_private()))
-        return "The extension does not run in private browsing"_string;
+    if (!extension->may_run_in(owner_view.session()))
+        return "The extension does not run in private browsing or in containers"_string;
 
     return extension->popup_url(owner_view.view_id());
 }

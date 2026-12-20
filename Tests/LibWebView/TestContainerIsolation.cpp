@@ -9,8 +9,12 @@
 #include <AK/Array.h>
 #include <AK/ByteBuffer.h>
 #include <AK/Function.h>
+#include <AK/JsonArray.h>
+#include <AK/JsonObject.h>
+#include <AK/JsonValue.h>
 #include <AK/LexicalPath.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/File.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibHTTP/Cookie/Cookie.h>
 #include <LibHTTP/Cookie/ParsedCookie.h>
@@ -26,6 +30,8 @@
 #include <LibWebView/ContainerSessions.h>
 #include <LibWebView/CookieJar.h>
 #include <LibWebView/DownloadStore.h>
+#include <LibWebView/Extension.h>
+#include <LibWebView/ExtensionBackgroundPage.h>
 #include <LibWebView/FileSystemStore.h>
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
@@ -416,6 +422,59 @@ void set_marker_cookie(WebView::HeadlessWebView const& tab, URL::URL const& url,
     tab.session().cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
 }
 
+// An extension that tells the server of the pages it sees what it saw: the requests for the page /v22, the changes of its
+// cookie, and the cookies that cookies.getAll() gives. Its content script marks the page, which shows in the page's title.
+// NB: A content script's messages reach only the extension's documents of its own session, so the content script of a
+//     container would not reach the background page; the mark shows it ran at all.
+constexpr auto observing_extension_manifest = R"json({
+    "manifest_version": 2,
+    "name": "Observes every session it may",
+    "version": "1.0",
+    "permissions": ["cookies", "webRequest", "<all_urls>"],
+    "background": { "scripts": ["background.js"] },
+    "content_scripts": [{ "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_start" }]
+})json"sv;
+
+constexpr auto observing_extension_background = R"js(const seen = { requests: [], changed: [] };
+browser.webRequest.onBeforeRequest.addListener(details => {
+    const url = new URL(details.url);
+    if (url.pathname === "/v22")
+        seen.requests.push(url.searchParams.get("marker"));
+}, { urls: ["<all_urls>"] });
+browser.cookies.onChanged.addListener(change => {
+    if (change.cookie.name === "v22" && !change.removed)
+        seen.changed.push(change.cookie.value);
+});
+let reportURL = null;
+const report = async () => {
+    const cookies = await browser.cookies.getAll({ name: "v22" });
+    const seenSoFar = { ...seen, all: cookies.map(cookie => cookie.value) };
+    fetch(reportURL + "?" + encodeURIComponent(JSON.stringify(seenSoFar)));
+};
+browser.runtime.onMessage.addListener((message, sender) => {
+    if (!reportURL) {
+        reportURL = new URL("/report", sender.url).href;
+        setInterval(report, 50);
+    }
+});
+)js"sv;
+
+constexpr auto observing_extension_content_script = R"js(document.addEventListener("DOMContentLoaded", () => (document.documentElement.dataset.extension = "marked"));
+browser.runtime.sendMessage("loaded");
+)js"sv;
+
+// The page that the tab of each session loads, which sets a cookie named after that session, and says whether a content
+// script marked it.
+constexpr auto observed_page = R"html(<!DOCTYPE html><script>
+addEventListener("load", () => (document.title = "ready " + (document.documentElement.dataset.extension ?? "unmarked")));
+</script>)html"sv;
+
+void write_file(LexicalPath const& path, StringView contents)
+{
+    auto file = MUST(Core::File::open(path.string(), Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
+    MUST(file->write_until_depleted(contents.bytes()));
+}
+
 // The pid of the spare WebContent process, once the browser has one.
 pid_t wait_for_spare_web_content_process()
 {
@@ -533,5 +592,73 @@ TEST_CASE(v7_worker_limit_counts_the_workers_of_each_session_apart)
     for (size_t index = 1; index < keys.size(); ++index) {
         auto tab = open_tab(theme, keys[index], server.url("127.0.0.1"sv, "/workers?count=1"sv));
         EXPECT_EQ(title_of(*tab), "ready 1 0"sv);
+    }
+}
+
+TEST_CASE(v22_container_cookie_hidden_from_extensions)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme = load_test_theme();
+
+    // What the extension saw, as it last told.
+    Optional<JsonObject> seen;
+    ByteString set_cookie;
+    Test::PageServer server { [&](StringView path) -> Test::PageResponse {
+        auto query = path.find('?').map([&](size_t index) { return path.substring_view(index + 1); }).value_or({});
+        if (path.starts_with("/report?"sv)) {
+            if (auto report = JsonValue::from_string(URL::percent_decode(query)); !report.is_error() && report.value().is_object())
+                seen = report.value().as_object();
+            return {};
+        }
+        set_cookie = ByteString::formatted("Set-Cookie: v22={}\r\n", query.substring_view("marker="sv.length()));
+        return { .headers = set_cookie, .body = observed_page };
+    } };
+
+    Test::TemporaryDirectory directory { "TestContainerIsolation"sv };
+    write_file(directory.path().append("manifest.json"sv), observing_extension_manifest);
+    write_file(directory.path().append("background.js"sv), observing_extension_background);
+    write_file(directory.path().append("content.js"sv), observing_extension_content_script);
+    auto extension = app->load_extension_with_new_id_for_testing(directory.path().string());
+    if (extension.is_error())
+        FAIL(ByteString::formatted("Unable to load the extension: {}", extension.error()));
+    Core::EventLoop::current().spin_until([&] {
+        auto* background_page = extension.value()->background_page();
+        return background_page && background_page->has_finished_loading();
+    });
+
+    // The tab of the default session loads last, so that what the extension would see of the others reaches it first.
+    struct Visit {
+        StringView marker;
+        WebView::SessionKey key;
+    };
+    Array visits {
+        Visit { "container"sv, WebView::Application::containers()[0].id },
+        Visit { "private"sv, WebView::PrivateSession {} },
+        Visit { "default"sv, WebView::DefaultSession {} },
+    };
+    Vector<HeadlessTab> tabs;
+    for (auto const& visit : visits)
+        tabs.append(open_tab(theme, visit.key, server.url("127.0.0.1"sv, ByteString::formatted("/v22?marker={}", visit.marker))));
+
+    // Content scripts run in the page of the default session only.
+    for (size_t index = 0; index < visits.size(); ++index)
+        EXPECT_EQ(title_of(*tabs[index]), visits[index].marker == "default"sv ? "ready marked"sv : "ready unmarked"sv);
+
+    constexpr Array channels { "requests"sv, "changed"sv, "all"sv };
+    auto saw = [&](StringView channel, StringView marker) {
+        auto markers = seen->get_array(channel);
+        return markers.has_value() && any_of(markers->values(), [&](JsonValue const& value) { return value.is_string() && value.as_string() == marker; });
+    };
+
+    // The extension sees the default session on every channel, so the checks below can fail.
+    Core::EventLoop::current().spin_until([&] {
+        return seen.has_value() && all_of(channels, [&](auto channel) { return saw(channel, "default"sv); });
+    });
+    for (auto channel : channels) {
+        for (auto marker : { "container"sv, "private"sv }) {
+            if (saw(channel, marker))
+                FAIL(ByteString::formatted("The extension saw the {} tab through {}", marker, channel));
+        }
     }
 }

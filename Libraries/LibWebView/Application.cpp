@@ -2176,7 +2176,7 @@ ErrorOr<NonnullRefPtr<WebContentClient>> Application::create_web_content_client(
 
     if (m_content_blocker_list_buffer.has_value())
         send_content_blockers(*client);
-    if (auto observed_urls = ExtensionWebRequests::urls_that_extensions_observe(client->is_private()); !observed_urls.is_empty())
+    if (auto observed_urls = ExtensionWebRequests::urls_that_extensions_observe(client->session()); !observed_urls.is_empty())
         client->async_set_urls_that_extensions_observe(Vector<String> { observed_urls });
 
     m_web_content_clients.set(client);

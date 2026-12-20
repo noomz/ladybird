@@ -735,8 +735,9 @@ static Vector<ByteString> files_that_requests_are_answered_from(StringView resou
     return files;
 }
 
-ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_process(ByteString const& cache_path, Optional<Utf16String> const& site, IsPrivate is_private, HTTPDiskCacheMode http_disk_cache_mode)
+ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_process(ByteString const& cache_path, Optional<Utf16String> const& site, BrowsingSession const& session, HTTPDiskCacheMode http_disk_cache_mode)
 {
+    auto is_private = session.is_private();
     auto const& request_server_options = Application::request_server_options();
 
     Vector<ByteString> arguments;
@@ -789,7 +790,7 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
     if (site.has_value())
         client->async_set_top_level_site(*site);
     client->async_set_disk_cache_settings(Application::settings().disk_cache_settings());
-    auto observed_events = ExtensionWebRequests::observed_events(is_private);
+    auto observed_events = ExtensionWebRequests::observed_events(session);
     // NB: This is the first answer that the process gives. One that ends before it has to fail to launch, as it would
     //     otherwise be replaced over and over.
     auto response = send_sync_to_helper<Messages::RequestServerControl::SetWebRequestInterception>(*client, observed_events.before_request, observed_events.before_send_headers, observed_events.headers_received, observed_events.finished, observed_events.request_body_url_patterns, observed_events.observed_url_patterns);

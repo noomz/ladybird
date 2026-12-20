@@ -171,10 +171,9 @@ ErrorOr<void> RequestServerManager::launch_process(RequestServerInstance& instan
     // A session without a cache directory keeps nothing on disk. Every RequestServer of such a session would open the
     // same cache otherwise. A site's responses only pass through the RequestServer with no site on their way to the
     // site's own.
-    auto is_private = instance.session()->is_private();
     auto keeps_disk_cache = instance.session()->cache_directory.has_value() && (instance.site().has_value() || !uses_site_request_servers());
     auto disk_cache_mode = keeps_disk_cache ? Application::request_server_options().http_disk_cache_mode : HTTPDiskCacheMode::Disabled;
-    auto control_client = TRY(launch_request_server_process(instance.cache_path(), instance.site(), is_private, disk_cache_mode));
+    auto control_client = TRY(launch_request_server_process(instance.cache_path(), instance.site(), *instance.session(), disk_cache_mode));
 
     auto weak_instance = instance.make_weak_ptr();
     control_client->on_client_disconnected = [weak_instance](int client_id) {
@@ -440,7 +439,7 @@ void RequestServerManager::disk_cache_settings_changed()
 void RequestServerManager::web_request_interception_changed()
 {
     for (auto& instance : m_instances) {
-        auto events = ExtensionWebRequests::observed_events(instance->session()->is_private());
+        auto events = ExtensionWebRequests::observed_events(*instance->session());
         // Requests arrive on other connections, so the filter must be in place before the Hub answers the extension.
         (void)send_sync_to_helper<Messages::RequestServerControl::SetWebRequestInterception>(instance->control_client(), events.before_request, events.before_send_headers, events.headers_received, events.finished, events.request_body_url_patterns, events.observed_url_patterns);
     }

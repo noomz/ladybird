@@ -112,7 +112,7 @@ T14|x|fix filters in `pending_T14` to session identity, empty that section: `Wor
 T15|x|spare process: only default-session tab takes spare (`Application.cpp:2556,2615`). test|V4
 T16|x|downloads: `Download` carries SessionKey; FileDownloader start/retry/resume via session; deleted container → retry fails closed. test|I.download,V21
 T17|x|default+private loops → ∀ live sessions per V19 list; clear site data + size estimate also load dormant on-disk containers. tests clear_browsing_data (live + dormant container) + permission expiry + global defaults in container|V19,V2
-T18|.|extension policy: container cookies/requests/docs hidden from extensions. test|V22
+T18|x|extension policy: container cookies/requests/docs hidden from extensions. test|V22
 T19|.|clear container data incl dormant container; terminate writers first; keep entry + assignments. test|V15
 T20|.|remove container session side per V9 (terminate procs, IndexedDB remove, delete dir, drop assignments, pending_delete in shared-profile) + guarded startup sweep. test w/ no open tabs (UI close lands T25), crash between steps, malformed registry|V9,V14,I.app-api
 

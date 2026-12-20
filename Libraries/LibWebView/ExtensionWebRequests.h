@@ -46,8 +46,8 @@ struct ObservedEvents {
 
     bool operator==(ObservedEvents const&) const = default;
 };
-WEBVIEW_API ObservedEvents observed_events(IsPrivate);
-WEBVIEW_API ReadonlySpan<String> urls_that_extensions_observe(IsPrivate);
+WEBVIEW_API ObservedEvents observed_events(BrowsingSession const&);
+WEBVIEW_API ReadonlySpan<String> urls_that_extensions_observe(BrowsingSession const&);
 // A page of an extension may have added or removed a webRequest listener, or registered or unregistered content scripts
 // with contentScripts, or gone away.
 void listeners_may_have_changed();

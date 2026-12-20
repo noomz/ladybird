@@ -1719,7 +1719,7 @@ void WebContentPage::did_request_extension_resource(URL::URL url, ByteString met
 {
     auto extension = Application::extension_registry().extension_for_url(url);
     // NB: A page of a private session loads only the files of extensions that run in private sessions.
-    if (!extension || !HTTP::is_method(method) || !extension->may_run_in(client().is_private()))
+    if (!extension || !HTTP::is_method(method) || !extension->may_run_in(client().session()))
         return;
     auto access = client().hosted_extension() == extension ? ExtensionResourceAccess::All : ExtensionResourceAccess::WebAccessibleOnly;
     // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/Content_scripts#xhr_and_fetch
@@ -1869,7 +1869,7 @@ void WebContentPage::did_send_extension_api_request(Web::HTML::CrossProcessId do
 
     // NB: The process of a page of an extension in a private session is private only for one that runs there. A page
     //     that claims otherwise speaks for no such extension.
-    if (!extension->may_run_in(client().is_private())) {
+    if (!extension->may_run_in(client().session())) {
         reply("The extension does not run in private browsing"_string, {});
         return;
     }
@@ -3831,6 +3831,8 @@ Optional<WebContentPage::NavigationFromPage> WebContentPage::take_held_navigatio
 static ExtensionNavigationAccess extension_navigation_access(WebContentClient const& requesting_client, WebContentPage::NavigationInitiator const& initiator, Optional<String> const& held_extension_uuid)
 {
     using Scope = ExtensionNavigationAccess::Scope;
+    if (Application::is_container_session(requesting_client.session()))
+        return { Scope::None, {}, {}, {}, {} };
     // NB: A navigation in a private session loads the files only of the extensions that run in private sessions.
     auto is_private = requesting_client.is_private();
     if (initiator.has<WebContentPage::BrowserUI>())

@@ -402,7 +402,7 @@ ErrorOr<void, String> click(ViewImplementation& tab, StringView extension_id)
         return "No extension has this ID"_string;
     if (!ExtensionTabs::is_tab(tab))
         return "Only a tab has the toolbar buttons of extensions"_string;
-    if (!extension->may_run_in(tab.is_private()))
+    if (!extension->may_run_in(tab.session()))
         return "The extension does not run in private browsing"_string;
     if (!ExtensionTabs::tab_json(*extension, tab).has_value())
         return "The tab is in no window yet"_string;

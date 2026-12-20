@@ -291,7 +291,7 @@ bool hold_parser_start(Web::HTML::CrossProcessId operation_id, CanonicalNavigabl
         return false;
     auto principal_url = ExtensionContentScripts::principal_url_of(navigable, document.origin());
     auto holds = any_of(Application::extension_registry().extensions(), [&](auto const& extension) {
-        if (!extension->uses_web_navigation() || !extension->may_run_in(page.client().is_private()))
+        if (!extension->uses_web_navigation() || !extension->may_run_in(page.client().session()))
             return false;
         Vector<Web::HTML::CrossProcessId> documents;
         WebContentPage::for_each_extension_document(*extension, [&](WebContentPage&, Web::HTML::CrossProcessId document_id) { documents.append(document_id); }, WebContentPage::IncludeDocumentsToCommit::Yes);

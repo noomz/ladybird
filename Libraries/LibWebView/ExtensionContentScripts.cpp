@@ -47,7 +47,7 @@ Optional<URL::URL> principal_url_of(CanonicalNavigable const& navigable, URL::Or
 // own.
 static bool may_put_content_into(Extension const& extension, WebContentPage const& page, CanonicalDocument const& document)
 {
-    return extension.may_run_in(page.client().is_private()) && !document.is_the_browsers_own();
+    return extension.may_run_in(page.client().session()) && !document.is_the_browsers_own();
 }
 
 static String fallback_origin(NavigationLoader const& loader, Web::HTML::DocumentInitialization const& document)

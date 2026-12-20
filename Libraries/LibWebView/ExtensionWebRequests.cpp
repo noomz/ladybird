@@ -156,9 +156,11 @@ static ObservedEvents& current_listened_events(IsPrivate is_private)
 // Whether any extension keeps something for its documents, which it forgets as they go away.
 static bool s_extensions_keep_state_of_documents = false;
 
-ObservedEvents observed_events(IsPrivate is_private)
+ObservedEvents observed_events(BrowsingSession const& session)
 {
-    return current_listened_events(is_private);
+    if (Application::is_container_session(session))
+        return {};
+    return current_listened_events(session.is_private());
 }
 
 static Vector<String>& observed_urls(IsPrivate is_private)
@@ -168,9 +170,11 @@ static Vector<String>& observed_urls(IsPrivate is_private)
     return is_private == IsPrivate::Yes ? *private_urls : *urls;
 }
 
-ReadonlySpan<String> urls_that_extensions_observe(IsPrivate is_private)
+ReadonlySpan<String> urls_that_extensions_observe(BrowsingSession const& session)
 {
-    return observed_urls(is_private);
+    if (Application::is_container_session(session))
+        return {};
+    return observed_urls(session.is_private());
 }
 
 static void observed_urls_may_have_changed(IsPrivate is_private)
@@ -190,7 +194,7 @@ static void observed_urls_may_have_changed(IsPrivate is_private)
         return;
     observed_urls(is_private) = move(unique_urls);
     WebContentClient::for_each_client([&](WebContentClient& client) {
-        if (client.is_private() == is_private)
+        if (client.is_private() == is_private && !Application::is_container_session(client.session()))
             client.async_set_urls_that_extensions_observe(observed_urls(is_private));
         return IterationDecision::Continue;
     });
@@ -898,7 +902,7 @@ static RequestChains& request_chains()
 
 void will_start_request(RefPtr<BrowsingSession> const& session, int client_id, DecisionID web_request_id, u64 web_request_chain_id, ExtensionWebRequest request, Requests::RequestControlClient::DecideWebRequest decide_request)
 {
-    if (!session || !observed_events(session->is_private()).before_request) {
+    if (!session || !observed_events(*session).before_request) {
         decide_request({});
         return;
     }
@@ -929,7 +933,8 @@ void will_start_request(RefPtr<BrowsingSession> const& session, int client_id, D
 //        request fails, as the listener did not want the file to load.
 void will_load_extension_resource(ExtensionWebRequest request, ResourceRequesterID requester, Function<void(bool may_load)> on_decided)
 {
-    if (!observed_events(request.is_private ? IsPrivate::Yes : IsPrivate::No).before_request) {
+    // NB: No process of a container gets here, as it loads no file of an extension.
+    if (!current_listened_events(request.is_private ? IsPrivate::Yes : IsPrivate::No).before_request) {
         on_decided(true);
         return;
     }
@@ -963,7 +968,7 @@ void requester_did_close(ResourceRequesterID requester)
 // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/webRequest/onSendHeaders
 void will_send_headers(RefPtr<BrowsingSession> const& session, DecisionID web_request_id, ExtensionWebRequest request, Requests::RequestControlClient::DecideWebRequest decide_request)
 {
-    if (!session || !observed_events(session->is_private()).before_send_headers) {
+    if (!session || !observed_events(*session).before_send_headers) {
         decide_request({});
         return;
     }
@@ -981,7 +986,7 @@ void will_send_headers(RefPtr<BrowsingSession> const& session, DecisionID web_re
 // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/webRequest/onResponseStarted
 void headers_received(RefPtr<BrowsingSession> const& session, DecisionID web_request_id, ExtensionWebRequest request, bool takes_supplied_credentials, Requests::RequestControlClient::DecideWebRequest decide_request)
 {
-    if (!session || !observed_events(session->is_private()).headers_received) {
+    if (!session || !observed_events(*session).headers_received) {
         decide_request({});
         return;
     }
@@ -1065,7 +1070,7 @@ void request_did_finish(RefPtr<BrowsingSession> const& session, ExtensionWebRequ
         for (auto token : tokens)
             decide(token);
     }
-    if (!session || !observed_events(session->is_private()).finished)
+    if (!session || !observed_events(*session).finished)
         return;
     request.is_private = session->is_private() == IsPrivate::Yes;
     if (request.id == 0)

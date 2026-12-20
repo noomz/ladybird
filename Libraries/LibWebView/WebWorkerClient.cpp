@@ -301,7 +301,8 @@ void WebWorkerClient::did_request_extension_resource(URL::URL url, ByteString me
 
     auto extension = Application::extension_registry().extension_for_url(url);
     // NB: A worker of a private session loads only the files of extensions that run in private sessions.
-    if (!extension || !HTTP::is_method(method) || !extension->may_run_in(is_private()))
+    auto session = this->session();
+    if (!extension || !HTTP::is_method(method) || !session || !extension->may_run_in(*session))
         return;
     auto access = m_host && m_host->hosted_extension() == extension ? ExtensionResourceAccess::All : ExtensionResourceAccess::WebAccessibleOnly;
     ExtensionResourceRequester requester { .origin = m_inside_settings->origin() };

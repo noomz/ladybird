@@ -183,12 +183,12 @@ static HashMap<Web::HTML::CrossProcessId, u16>& listening_documents()
 
 bool is_tab(ViewImplementation const& view)
 {
-    return view.is_exposed_to_webdriver();
+    return view.is_exposed_to_webdriver() && !Application::is_container_session(view.session());
 }
 
 bool is_tab_of(Extension const& extension, ViewImplementation const& view)
 {
-    return is_tab(view) && extension.may_run_in(view.is_private());
+    return is_tab(view) && extension.may_run_in(view.session());
 }
 
 static ExtensionTabSharingState sharing_state_of(ViewImplementation const& view)
@@ -1384,7 +1384,7 @@ Vector<u64> tab_ids_of(Extension const& extension)
 {
     Vector<u64> ids;
     for (auto const& placed : placed_tab_views()) {
-        if (extension.may_run_in(placed.view->is_private()))
+        if (extension.may_run_in(placed.view->session()))
             ids.append(placed.view->view_id());
     }
     return ids;

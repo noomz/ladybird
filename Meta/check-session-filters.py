@@ -37,38 +37,6 @@ POLICY = {
         1,
         "a private session is created with memory-only stores",
     ),
-    ("Libraries/LibWebView/ExtensionContentScripts.cpp", "page.client().is_private() == IsPrivate::No"): (
-        1,
-        "extensions do not run in private sessions",
-    ),
-    ("Libraries/LibWebView/ExtensionContentScripts.cpp", "client.is_private() == IsPrivate::Yes"): (
-        1,
-        "extensions do not run in private sessions",
-    ),
-    ("Libraries/LibWebView/ExtensionMenus.cpp", "view.is_private() == IsPrivate::No"): (
-        1,
-        "extensions do not see private views",
-    ),
-    ("Libraries/LibWebView/ExtensionPopup.cpp", "owner_view.is_private() == IsPrivate::Yes"): (
-        1,
-        "extensions do not see private views",
-    ),
-    ("Libraries/LibWebView/ExtensionTabs.cpp", "view.is_private() == IsPrivate::No"): (
-        1,
-        "extensions do not see private views",
-    ),
-    ("Libraries/LibWebView/ExtensionWebNavigation.cpp", "page.client().is_private() == IsPrivate::Yes"): (
-        1,
-        "extensions do not see private sessions",
-    ),
-    ("Libraries/LibWebView/ExtensionWebRequests.cpp", "if (is_private == IsPrivate::Yes)"): (
-        2,
-        "extensions do not see requests of private sessions",
-    ),
-    ("Libraries/LibWebView/ExtensionWebRequests.cpp", "client.is_private() == IsPrivate::No"): (
-        1,
-        "extensions do not see requests of private sessions",
-    ),
     ("Libraries/LibWebView/FileDownloader.cpp", "is_private == IsPrivate::No && mark_as_web_download"): (
         1,
         "a private download is not marked with its origin",
@@ -126,20 +94,8 @@ POLICY = {
         "the system media controls show nothing of a private page",
     ),
     ("Libraries/LibWebView/WebContentPage.cpp", "client().is_private() == IsPrivate::Yes"): (
-        8,
-        "extensions do not run in private sessions",
-    ),
-    ("Libraries/LibWebView/WebContentPage.cpp", "if (session.is_private() == IsPrivate::Yes)"): (
-        1,
-        "content scripts do not run in private sessions",
-    ),
-    ("Libraries/LibWebView/WebContentPage.cpp", "requesting_client.is_private() == IsPrivate::Yes"): (
-        1,
-        "extensions do not run in private sessions",
-    ),
-    ("Libraries/LibWebView/WebWorkerClient.cpp", "|| is_private() == IsPrivate::Yes"): (
-        1,
-        "extensions do not see requests of private sessions",
+        7,
+        "the API of extensions is narrower in private sessions; no extension document runs in a container (V22)",
     ),
     ("Libraries/LibWebView/WorkerAgentManager.cpp", "entry.value.client->is_private() == IsPrivate::Yes"): (
         1,

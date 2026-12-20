@@ -216,7 +216,7 @@ static Vector<ExtensionMenu> build(ViewImplementation& view, JsonObject const& c
     ShownMenu shown { .request_id = request_id, .subject_view_id = subject.view_id(), .notified_extensions = {}, .context_json = context_json, .items = {}, .menus = {} };
     Vector<ExtensionMenu> menus;
     for (auto const& extension : Application::extension_registry().extensions()) {
-        if (!extension->is_loaded() || !extension->may_run_in(view.is_private()) || (only_extension_id.has_value() && extension->id() != *only_extension_id))
+        if (!extension->is_loaded() || !extension->may_run_in(view.session()) || (only_extension_id.has_value() && extension->id() != *only_extension_id))
             continue;
         auto contents = extension->menu_items(context_json);
         if (contents.on_shown_json.has_value()) {
@@ -424,7 +424,7 @@ static ErrorOr<void, String> click_item(ViewImplementation& view, u64 item_id, u
         return "The menu has no such item"_string;
     auto extension = loaded_extension(item->extension_load_serial);
     // NB: The user may have let the extension out of private windows since the menu was made.
-    if (!extension || !extension->may_run_in(view.is_private()))
+    if (!extension || !extension->may_run_in(view.session()))
         return "The extension of the item is gone"_string;
     auto subject = ViewImplementation::find_view_by_id(shown->subject_view_id);
     if (!subject.has_value() || subject->is_private() != view.is_private())
