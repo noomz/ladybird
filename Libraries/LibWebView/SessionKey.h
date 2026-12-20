@@ -30,4 +30,17 @@ inline IsPrivate is_private(SessionKey const& key)
     return key.has<PrivateSession>() ? IsPrivate::Yes : IsPrivate::No;
 }
 
+inline SessionKey session_key_for(IsPrivate is_private)
+{
+    if (is_private == IsPrivate::Yes)
+        return PrivateSession {};
+    return DefaultSession {};
+}
+
+// The session a view browses in, together with the key that names it.
+struct ViewSession {
+    SessionKey key;
+    NonnullRefPtr<BrowsingSession> session;
+};
+
 }

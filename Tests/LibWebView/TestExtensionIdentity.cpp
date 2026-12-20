@@ -58,7 +58,7 @@ TEST_CASE(interactive_sign_in_rejects_a_private_tab)
     auto view = open_options(*extension);
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     auto theme = TRY_OR_FAIL(Gfx::load_system_theme(theme_path.string()));
-    app->private_tab = WebView::HeadlessWebView::create(move(theme), { 800, 600 }, WebView::IsPrivate::Yes);
+    app->private_tab = WebView::HeadlessWebView::create(move(theme), { 800, 600 }, WebView::PrivateSession {});
 
     bool contacted = false;
     Test::PageServer server { [&](StringView) {

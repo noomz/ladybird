@@ -110,7 +110,7 @@ TEST_CASE(the_same_site_in_two_sessions_gets_two_navigation_clients)
     Test::HeadlessTestEnvironment environment { "TestNavigationClientSessions"sv };
     auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
     auto& regular_session = WebView::Application::default_session();
-    auto private_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    auto private_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
 
     auto regular_client = connect(regular_session, sites_of("https://a.example"sv));
     auto private_client = connect(*private_session, sites_of("https://a.example"sv));

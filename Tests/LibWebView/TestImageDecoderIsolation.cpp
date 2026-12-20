@@ -235,8 +235,8 @@ TEST_CASE(image_decoder_sharing_rules)
     auto site_b = "https://b.example"_utf16;
 
     Vector<IPC::ChannelEnd<ImageDecoderClientEndpoint>> ends;
-    RefPtr<WebView::BrowsingSession> ordinary_session = WebView::Application::session_for_new_view(WebView::IsPrivate::No);
-    RefPtr<WebView::BrowsingSession> private_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    RefPtr<WebView::BrowsingSession> ordinary_session = MUST(WebView::Application::session_for(WebView::DefaultSession {}));
+    RefPtr<WebView::BrowsingSession> private_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
     auto connect = [&](u64 child_id, RefPtr<WebView::BrowsingSession> const& session, Optional<Utf16String> site) {
         ends.append(connect_new_client(child_id, session, move(site)));
     };
@@ -271,7 +271,7 @@ TEST_CASE(image_decoder_sharing_rules)
 
     // A session that has ended shares nothing with the next, nor does a worker that outlived its session.
     private_session = nullptr;
-    connect(1'000'009, WebView::Application::session_for_new_view(WebView::IsPrivate::Yes), site_a);
+    connect(1'000'009, MUST(WebView::Application::session_for(WebView::PrivateSession {})), site_a);
     VERIFY(decoder_count() == 6);
     connect(1'000'010, nullptr, site_a);
     VERIFY(decoder_count() == 7);
@@ -315,7 +315,7 @@ TEST_CASE(image_decoders_end_once_released)
     auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
 
     auto& manager = WebView::ImageDecoderManager::the();
-    RefPtr<WebView::BrowsingSession> session = WebView::Application::session_for_new_view(WebView::IsPrivate::No);
+    RefPtr<WebView::BrowsingSession> session = MUST(WebView::Application::session_for(WebView::DefaultSession {}));
     auto site = "https://c.example"_utf16;
     auto decoder_count = [] { return processes_of_type(WebView::ProcessType::ImageDecoder).size(); };
 

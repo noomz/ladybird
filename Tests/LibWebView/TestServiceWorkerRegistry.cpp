@@ -263,7 +263,7 @@ public:
 private:
     Tab open(StringView path)
     {
-        auto tab = WebView::HeadlessWebView::create(m_theme, { 800, 600 }, WebView::IsPrivate::Yes);
+        auto tab = WebView::HeadlessWebView::create(m_theme, { 800, 600 }, WebView::PrivateSession {});
         tab->load_from_browser_ui(m_server.url(path));
         return tab;
     }

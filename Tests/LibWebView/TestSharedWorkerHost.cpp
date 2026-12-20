@@ -112,7 +112,7 @@ public:
 
     Tab open(URL::URL const& url, WebView::IsPrivate is_private = WebView::IsPrivate::No)
     {
-        auto tab = WebView::HeadlessWebView::create(m_theme, { 800, 600 }, is_private);
+        auto tab = WebView::HeadlessWebView::create(m_theme, { 800, 600 }, WebView::session_key_for(is_private));
         tab->load_from_browser_ui(url);
         (void)worker_status_of(*tab);
         return tab;
@@ -120,7 +120,7 @@ public:
 
     Tab open_while_the_worker_script_is_held(URL::URL const& url)
     {
-        auto tab = WebView::HeadlessWebView::create(m_theme, { 800, 600 }, WebView::IsPrivate::No);
+        auto tab = WebView::HeadlessWebView::create(m_theme, { 800, 600 }, WebView::SessionKey { WebView::DefaultSession {} });
         tab->load_from_browser_ui(url);
         Core::EventLoop::current().spin_until([&] { return m_server.holds_a_response() && tab->title() == "waiting"sv; });
         return tab;

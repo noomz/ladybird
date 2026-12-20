@@ -166,13 +166,13 @@ void ViewImplementation::did_leave_owners_tab(Badge<PictureInPictureWindow>)
     });
 }
 
-ViewImplementation::ViewImplementation(IsPrivate is_private)
-    : m_is_private(is_private)
-    , m_session(Application::session_for_new_view(is_private))
+ViewImplementation::ViewImplementation(ViewSession session)
+    : m_session_key(move(session.key))
+    , m_session(move(session.session))
     , m_document_cookie_version_buffer(Core::create_shared_version_buffer())
     , m_view_id(s_view_count++)
 {
-    session().add_browsing_owner();
+    this->session().add_browsing_owner();
     all_views().set(m_view_id, this);
     // NB: A view starts out hidden.
     TabDiscarder::did_hide_a_tab();
@@ -1425,7 +1425,7 @@ Optional<ViewImplementation&> ViewImplementation::open_blank_new_tab_for_extensi
 {
     // NB: A background page is in no window, so the tabs it opens go to the active one, unless that is private. A tab
     //     opens next to this view only if it is as private, and a private tab opens only next to a private view.
-    auto const* related_view = is_extension_background_page() || is_private != m_is_private ? nullptr : this;
+    auto const* related_view = is_extension_background_page() || is_private != this->is_private() ? nullptr : this;
     if (related_view || is_private == IsPrivate::No) {
         if (auto view = Application::the().open_blank_new_tab(activate_tab, related_view, related_view ? Application::MayBePrivate::Yes : Application::MayBePrivate::No); view.has_value())
             return view;
@@ -1823,7 +1823,7 @@ void ViewImplementation::set_zoom_and_update_settings(double zoom_level)
 {
     set_zoom(zoom_level);
     if (!m_zoom_is_per_tab)
-        Application::settings().set_zoom_for_host(current_host_for_settings(), m_zoom_level, m_is_private);
+        Application::settings().set_zoom_for_host(current_host_for_settings(), m_zoom_level, is_private());
 }
 
 void ViewImplementation::set_zoom_is_per_tab(bool per_tab)
@@ -4849,7 +4849,7 @@ void ViewImplementation::apply_zoom_for_current_host()
     if (is_extension_popup() || m_zoom_is_per_tab)
         return;
 
-    auto zoom_level = Application::settings().zoom_for_host(current_host_for_settings(), m_is_private);
+    auto zoom_level = Application::settings().zoom_for_host(current_host_for_settings(), is_private());
     m_zoom_level_of_host = zoom_level;
     if (zoom_level == m_zoom_level)
         return;
@@ -4906,13 +4906,13 @@ void ViewImplementation::handle_resize()
 ErrorOr<void> ViewImplementation::initialize_tab(Web::HTML::VisibilityState system_visibility_state, Optional<CanonicalTraversable&> traversable)
 {
     if (!traversable.has_value()) {
-        auto page = TRY(Application::the().open_page_for_new_tab(m_is_private));
+        auto page = TRY(Application::the().open_page_for_new_tab(is_private()));
         traversable = page->traversable();
     }
     display_traversable(*traversable, system_visibility_state);
     // The launched process's initial page, or the page the opener's process opened for the tab, displays it.
     VERIFY(page().is_open());
-    VERIFY(page().client().is_private() == m_is_private);
+    VERIFY(page().client().is_private() == is_private());
 
     if (m_window_handle.is_empty()) {
         m_window_handle = generate_random_uuid();
@@ -6488,7 +6488,7 @@ Optional<String> ViewImplementation::crash_report_website() const
 
 bool ViewImplementation::force_dark_enabled() const
 {
-    return Application::settings().force_dark_for_host(current_host_for_settings(), m_is_private);
+    return Application::settings().force_dark_for_host(current_host_for_settings(), is_private());
 }
 
 bool ViewImplementation::can_set_force_dark() const
@@ -6499,7 +6499,7 @@ bool ViewImplementation::can_set_force_dark() const
 void ViewImplementation::set_force_dark_enabled(bool enabled)
 {
     if (can_set_force_dark())
-        Application::settings().set_force_dark_for_host(current_host_for_settings(), enabled, m_is_private);
+        Application::settings().set_force_dark_for_host(current_host_for_settings(), enabled, is_private());
 }
 
 String ViewImplementation::current_host_for_settings() const
@@ -6517,7 +6517,7 @@ void ViewImplementation::languages_changed()
 
 void ViewImplementation::content_settings_changed()
 {
-    if (Application::settings().zoom_for_host(current_host_for_settings(), m_is_private) != m_zoom_level_of_host)
+    if (Application::settings().zoom_for_host(current_host_for_settings(), is_private()) != m_zoom_level_of_host)
         apply_zoom_for_current_host();
     did_change_state();
 
@@ -6532,7 +6532,7 @@ void ViewImplementation::content_settings_changed()
 // tab's own: what applies to the host of the tab's top-level document.
 void ViewImplementation::send_force_dark_to_embedded_page(WebContentPage& page) const
 {
-    page.async_set_force_dark_for_local_roots(Application::settings().force_dark_for_host(current_host_for_settings(), m_is_private));
+    page.async_set_force_dark_for_local_roots(Application::settings().force_dark_for_host(current_host_for_settings(), is_private()));
 }
 
 void ViewImplementation::send_force_dark_to_embedded_pages() const

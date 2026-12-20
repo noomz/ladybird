@@ -55,22 +55,24 @@ NonnullOwnPtr<PictureInPictureWindow> HeadlessWebView::create_picture_in_picture
     return make<HeadlessPictureInPictureWindow>(size, move(view));
 }
 
-ErrorOr<NonnullOwnPtr<HeadlessWebView>> HeadlessWebView::try_create(Core::AnonymousBuffer theme, Web::DevicePixelSize window_size, IsPrivate is_private)
+ErrorOr<NonnullOwnPtr<HeadlessWebView>> HeadlessWebView::try_create(Core::AnonymousBuffer theme, Web::DevicePixelSize window_size, SessionKey const& session_key)
 {
-    auto view = adopt_own(*new HeadlessWebView(move(theme), window_size, is_private));
+    auto session = TRY(Application::session_for_new_view(session_key));
+    auto view = adopt_own(*new HeadlessWebView(move(theme), window_size, move(session)));
     TRY(view->initialize_tab(Web::HTML::VisibilityState::Visible));
 
     return view;
 }
 
-NonnullOwnPtr<HeadlessWebView> HeadlessWebView::create(Core::AnonymousBuffer theme, Web::DevicePixelSize window_size, IsPrivate is_private)
+NonnullOwnPtr<HeadlessWebView> HeadlessWebView::create(Core::AnonymousBuffer theme, Web::DevicePixelSize window_size, SessionKey const& session_key)
 {
-    return MUST(try_create(move(theme), window_size, is_private));
+    return MUST(try_create(move(theme), window_size, session_key));
 }
 
 NonnullOwnPtr<HeadlessWebView> HeadlessWebView::create_child(HeadlessWebView& parent, CanonicalTraversable& traversable, IsOwnedByParent is_owned_by_parent)
 {
-    auto view = adopt_own(*new HeadlessWebView(parent.m_theme, parent.m_viewport_size, parent.is_private()));
+    // NB: A child browses in the session of its parent, which is not looked up by key again, as that could fail.
+    auto view = adopt_own(*new HeadlessWebView(parent.m_theme, parent.m_viewport_size, ViewSession { .key = parent.session_key(), .session = parent.session() }));
     view->set_echo_server_hostname(parent.echo_server_hostname());
     if (is_owned_by_parent == IsOwnedByParent::Yes)
         view->set_owner_view(parent);
@@ -80,8 +82,13 @@ NonnullOwnPtr<HeadlessWebView> HeadlessWebView::create_child(HeadlessWebView& pa
     return view;
 }
 
-HeadlessWebView::HeadlessWebView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, IsPrivate is_private)
-    : ViewImplementation(is_private)
+HeadlessWebView::HeadlessWebView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size)
+    : HeadlessWebView(move(theme), viewport_size, ViewSession { .key = DefaultSession {}, .session = Application::default_session() })
+{
+}
+
+HeadlessWebView::HeadlessWebView(Core::AnonymousBuffer theme, Web::DevicePixelSize viewport_size, ViewSession session)
+    : ViewImplementation(move(session))
     , m_theme(move(theme))
     , m_viewport_size(viewport_size)
 {
@@ -254,7 +261,7 @@ HeadlessWebView& HeadlessWebView::adopt_child_web_view(NonnullOwnPtr<HeadlessWeb
 // A headless browser has no tabs or windows, so what the browser UI would open in a new one gets a view of its own.
 ViewImplementation* HeadlessWebView::create_view_for_new_tab_or_window(IsPrivate is_private)
 {
-    auto view = HeadlessWebView::try_create(m_theme, m_viewport_size, is_private);
+    auto view = HeadlessWebView::try_create(m_theme, m_viewport_size, session_key_for(is_private));
     if (view.is_error()) {
         dbgln("Failed to create a view for a new tab or window: {}", view.error());
         return nullptr;

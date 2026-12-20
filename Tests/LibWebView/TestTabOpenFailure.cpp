@@ -63,11 +63,11 @@ TEST_CASE(a_tab_whose_process_cannot_be_launched_fails_to_open)
     // A private tab always launches a process of its own, rather than taking the spare one.
     app->clear_helper_executables_for_testing();
     WebView::set_helper_process_directory_for_testing("/nonexistent"sv);
-    auto failed_view = WebView::HeadlessWebView::try_create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+    auto failed_view = WebView::HeadlessWebView::try_create(theme, { 800, 600 }, WebView::PrivateSession {});
     WebView::set_helper_process_directory_for_testing({});
     EXPECT(failed_view.is_error());
 
-    auto view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, WebView::IsPrivate::Yes));
+    auto view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, WebView::PrivateSession {}));
     EXPECT(view->page().is_open());
 
     outln("PASS: a tab whose WebContent process cannot be launched fails to open, and the browser keeps running");

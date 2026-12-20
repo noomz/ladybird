@@ -128,7 +128,7 @@ TEST_CASE(extension_commands_use_the_active_tab_and_check_private_access)
     auto theme = TRY_OR_FAIL(Gfx::load_system_theme(theme_path.string()));
     auto first = WebView::HeadlessWebView::create(theme, { 800, 600 });
     auto active = WebView::HeadlessWebView::create(theme, { 800, 600 });
-    auto private_tab = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+    auto private_tab = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
     VERIFY(WebView::ExtensionTabs::window_did_report({ .window_key = 42, .bounds = {}, .view_ids = { first->view_id(), active->view_id() }, .current_index = 1, .moved_view_id = {} }));
     VERIFY(WebView::ExtensionTabs::window_did_report({ .window_key = 43, .bounds = {}, .view_ids = { private_tab->view_id() }, .current_index = 0, .moved_view_id = {}, .is_private = true }));
     Core::EventLoop::current().spin_until([&] { return WebView::ExtensionTabs::window_id_of(*active).has_value() && WebView::ExtensionTabs::window_id_of(*private_tab).has_value(); });
@@ -244,7 +244,7 @@ static void test_pending_command_after_document_replacement(WebView::IsPrivate i
     auto extension = MUST(app->load_extension(path));
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     auto theme = TRY_OR_FAIL(Gfx::load_system_theme(theme_path.string()));
-    auto tab = WebView::HeadlessWebView::create(theme, { 800, 600 }, is_private);
+    auto tab = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::session_key_for(is_private));
     VERIFY(WebView::ExtensionTabs::window_did_report({ .window_key = 42, .bounds = {}, .view_ids = { tab->view_id() }, .current_index = 0, .moved_view_id = {}, .is_private = is_private == WebView::IsPrivate::Yes }));
     Core::EventLoop::current().spin_until([&] { return WebView::ExtensionTabs::window_id_of(*tab).has_value(); });
 

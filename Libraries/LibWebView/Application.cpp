@@ -2212,35 +2212,35 @@ Web::HTML::CrossProcessId Application::allocate_ui_process_cross_process_id()
     return m_ui_process_cross_process_id_allocator.allocate();
 }
 
-NonnullRefPtr<BrowsingSession> Application::session_for_new_view(IsPrivate is_private)
+ErrorOr<ViewSession> Application::session_for_new_view(SessionKey const& key)
 {
-    if (is_private == IsPrivate::No)
-        return *the().m_default_session;
-
-    if (auto session = the().m_private_session.strong_ref())
-        return *session;
-
-    auto session = BrowsingSession::create(IsPrivate::Yes);
-    // NB: Only the extensions that run in private windows hear of these, see ExtensionCookies. A session that a reset
-    //     replaced keeps its views until they are gone, and its cookies are none of the current private session.
-    session->cookie_jar->set_on_cookie_change([jar = session->cookie_jar.ptr()](HTTP::Cookie::Cookie const& cookie, CookieChange change) {
-        auto current = the().m_private_session.ptr();
-        if (!current || current->cookie_jar.ptr() != jar)
-            return;
-        ExtensionCookies::cookie_did_change(cookie, change, IsPrivate::Yes);
-    });
-    session->permission_manager = PermissionManager::create_for_private_session(*the().m_default_session->permission_manager);
-    session->permission_manager->register_observer(*the().m_permission_manager_observer);
-    session->permission_manager->on_deadlines_changed = [] { the().schedule_permission_expiry(); };
-    the().m_private_session = session;
-    return session;
+    return ViewSession { .key = key, .session = TRY(session_for(key)) };
 }
 
 ErrorOr<NonnullRefPtr<BrowsingSession>> Application::session_for(SessionKey const& key)
 {
     return key.visit(
         [](DefaultSession) -> ErrorOr<NonnullRefPtr<BrowsingSession>> { return *the().m_default_session; },
-        [](PrivateSession) -> ErrorOr<NonnullRefPtr<BrowsingSession>> { return session_for_new_view(IsPrivate::Yes); },
+        [](PrivateSession) -> ErrorOr<NonnullRefPtr<BrowsingSession>> {
+            if (auto session = the().m_private_session.strong_ref())
+                return session.release_nonnull();
+
+            auto session = BrowsingSession::create(IsPrivate::Yes);
+            // NB: Only the extensions that run in private windows hear of these, see ExtensionCookies. A session that a
+            //     reset replaced keeps its views until they are gone, and its cookies are none of the current private
+            //     session.
+            session->cookie_jar->set_on_cookie_change([jar = session->cookie_jar.ptr()](HTTP::Cookie::Cookie const& cookie, CookieChange change) {
+                auto current = the().m_private_session.ptr();
+                if (!current || current->cookie_jar.ptr() != jar)
+                    return;
+                ExtensionCookies::cookie_did_change(cookie, change, IsPrivate::Yes);
+            });
+            session->permission_manager = PermissionManager::create_for_private_session(*the().m_default_session->permission_manager);
+            session->permission_manager->register_observer(*the().m_permission_manager_observer);
+            session->permission_manager->on_deadlines_changed = [] { the().schedule_permission_expiry(); };
+            the().m_private_session = session;
+            return session;
+        },
         [](ContainerId const& id) { return the().m_container_sessions->session_for(id); });
 }
 
@@ -2913,7 +2913,7 @@ ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(IsPriv
 
     RefPtr<WebContentClient> web_content_client;
     if (is_private == IsPrivate::Yes) {
-        web_content_client = TRY(create_web_content_client(session_for_new_view(IsPrivate::Yes), allocate_page_id()));
+        web_content_client = TRY(create_web_content_client(TRY(session_for(PrivateSession {})), allocate_page_id()));
     } else if (m_spare_web_content_process) {
         web_content_client = m_spare_web_content_process.release_nonnull();
         launch_spare_web_content_process();
@@ -2946,7 +2946,7 @@ ErrorOr<Application::ChildFrameWebContentProcess> Application::launch_child_fram
 {
     auto page_id = allocate_page_id();
     auto initial_document_state_id = initial_history_entry.document_state.id;
-    auto client = TRY(create_web_content_client(session_for_new_view(is_private), page_id, root_navigable_id, initial_document_state_id, move(remote_navigables), move(initial_history_entry), system_visibility_state));
+    auto client = TRY(create_web_content_client(TRY(session_for(session_key_for(is_private))), page_id, root_navigable_id, initial_document_state_id, move(remote_navigables), move(initial_history_entry), system_visibility_state));
     return ChildFrameWebContentProcess {
         .client = move(client),
         .page_id = page_id,

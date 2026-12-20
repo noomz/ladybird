@@ -72,7 +72,7 @@ static void check_renderer_launch(RendererAtStartup renderer_at_startup)
 
     auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     auto theme = TRY_OR_FAIL(Gfx::load_system_theme(theme_path.string()));
-    auto view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, WebView::IsPrivate::Yes));
+    auto view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, WebView::PrivateSession {}));
     bool loaded = false;
     view->on_load_finish = [&](auto const&) { loaded = true; };
     Core::EventLoop::current().spin_until([&] { return loaded; });

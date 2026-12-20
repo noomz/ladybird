@@ -1331,7 +1331,7 @@ TEST_CASE(private_hyperlink_download_outlives_its_window_before_headers)
     FinishedDownloadRecorder recorder;
     WeakPtr<WebView::BrowsingSession> original;
     {
-        auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+        auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
         original = view->session().make_weak_ptr();
         load_page(*view, server.page_url());
         server.hold_headers(true);
@@ -1340,7 +1340,7 @@ TEST_CASE(private_hyperlink_download_outlives_its_window_before_headers)
     }
     Core::EventLoop::current().spin_until([] { return !WebView::Application::private_session_if_open(); });
     VERIFY(original);
-    auto next = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+    auto next = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
     VERIFY(&next->session() != original.ptr());
     server.hold_headers(false);
     Core::EventLoop::current().spin_until([&] { return !original; });
@@ -1359,7 +1359,7 @@ TEST_CASE(resetting_private_browsing_stops_a_pending_hyperlink_request)
     auto app = TRY_OR_FAIL(environment.create_application());
     auto theme = TRY_OR_FAIL(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
     TestHttpServer server { "Content-Type: application/octet-stream\r\n"sv, make_body(4096), {} };
-    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
     load_page(*view, server.page_url());
     server.hold_headers(true);
     click_download_link(*view, server.url().serialize(), "reset.bin"sv);
@@ -1380,7 +1380,7 @@ TEST_CASE(old_private_views_cannot_start_downloads_after_reset)
     auto app = TRY_OR_FAIL(environment.create_application());
     auto theme = TRY_OR_FAIL(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
     TestHttpServer server { "Content-Disposition: attachment\r\n"sv, make_body(4096), {} };
-    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
     load_page(*view, server.page_url());
     show_link(*view, server.url());
     auto menu = open_context_menu(*view, { 50, 50 });
@@ -1392,7 +1392,7 @@ TEST_CASE(old_private_views_cannot_start_downloads_after_reset)
     Core::EventLoop::current().spin_until([&] { return server.request_count() > 0; });
 
     app->reset_private_browsing_session();
-    auto next = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+    auto next = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
     EXPECT(next->session().may_start_download());
     server.hold_headers(false);
     view->do_context_menu_navigation_action(menu.id, WebView::ContextMenuNavigationTarget::Link, WebView::ContextMenuNavigationAction::Download);

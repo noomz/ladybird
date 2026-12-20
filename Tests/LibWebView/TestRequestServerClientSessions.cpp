@@ -122,11 +122,11 @@ TEST_CASE(accepting_a_save_dialog_after_the_private_session_ends_reports_cancell
     auto app = TRY_OR_FAIL(environment.create_application<DownloadDialogApplication>());
     auto theme = TRY_OR_FAIL(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
     {
-        auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+        auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
         save_link_as(*view);
     }
     Core::EventLoop::current().spin_until([] { return !WebView::Application::private_session_if_open(); });
-    auto next_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    auto next_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
     app->path->resolve(LexicalPath::join(environment.directory(), "file"sv).string());
     EXPECT_EQ(app->error, "The download was canceled because the private browsing session ended."sv);
     EXPECT(app->file_downloader().downloads_of_session(WebView::IsPrivate::Yes).is_empty());
@@ -137,10 +137,10 @@ TEST_CASE(resetting_private_browsing_cancels_a_save_dialog_even_if_its_view_is_s
     Test::HeadlessTestEnvironment environment { "TestResetPrivateDownloadDialog"sv };
     auto app = TRY_OR_FAIL(environment.create_application<DownloadDialogApplication>());
     auto theme = TRY_OR_FAIL(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
-    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+    auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
     save_link_as(*view);
     app->reset_private_browsing_session();
-    auto next_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    auto next_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
     app->path->resolve(LexicalPath::join(environment.directory(), "file"sv).string());
     EXPECT_EQ(app->error, "The download was canceled because the private browsing session ended."sv);
     EXPECT(app->file_downloader().downloads_of_session(WebView::IsPrivate::Yes).is_empty());
@@ -153,7 +153,7 @@ TEST_CASE(request_server_snapshots_report_session_privacy)
 
     auto& manager = WebView::Application::request_server_manager();
     auto& regular_session = WebView::Application::default_session();
-    auto private_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    auto private_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
     auto site = "https://example.com"_utf16;
     (void)TRY_OR_FAIL(manager.instance_for_site(regular_session, site));
     (void)TRY_OR_FAIL(manager.instance_for_site(*private_session, site));
@@ -180,20 +180,20 @@ TEST_CASE(request_servers_retire_when_the_private_session_ends)
     auto& manager = WebView::Application::request_server_manager();
     auto regular = TRY_OR_FAIL(manager.browser_instance(WebView::Application::default_session()));
 
-    RefPtr<WebView::BrowsingSession> session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    RefPtr<WebView::BrowsingSession> session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
     auto session_id = session->id();
     WebView::UIRequestSession ui_request(WebView::IsPrivate::Yes);
     (void)TRY_OR_FAIL(ui_request.client());
     auto browser = TRY_OR_FAIL(manager.browser_instance(*session));
     auto site = TRY_OR_FAIL(manager.instance_for_site(*session, "https://example.com"_utf16));
-    EXPECT_EQ(WebView::Application::session_for_new_view(WebView::IsPrivate::Yes)->id(), session_id);
+    EXPECT_EQ(MUST(WebView::Application::session_for(WebView::PrivateSession {}))->id(), session_id);
 
     session = nullptr;
     EXPECT(!WebView::Application::private_session_if_open());
     EXPECT(browser->is_retired());
     EXPECT(site->is_retired());
     EXPECT(!regular->is_retired());
-    auto next_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    auto next_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
     EXPECT_NE(next_session->id(), session_id);
     EXPECT(ui_request.client().is_error());
 }
@@ -203,7 +203,7 @@ TEST_CASE(retiring_a_private_session_settles_pending_requests)
     Test::HeadlessTestEnvironment environment { "TestPrivateSessionRetirement"sv };
     auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
     auto& manager = WebView::Application::request_server_manager();
-    RefPtr<WebView::BrowsingSession> session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    RefPtr<WebView::BrowsingSession> session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
     auto instance = TRY_OR_FAIL(manager.browser_instance(*session));
 
     bool received = false;
@@ -323,7 +323,7 @@ TEST_CASE(private_views_start_with_fresh_site_data_after_the_last_one_closes)
         return { .body = "<script>document.title = 'result:' + (localStorage.marker || 'empty')</script>"sv };
     });
     auto visit = [&](StringView path) {
-        auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+        auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
         view->load_from_browser_ui(server.url("127.0.0.1"sv, path));
         Core::EventLoop::current().spin_until([&] { return view->title().starts_with("result:"_utf16); });
         return view;
@@ -351,13 +351,13 @@ TEST_CASE(request_server_client_sessions)
     VERIFY(app->session_for_request_server_client(normal_client).ptr() == &WebView::Application::default_session());
 
     // The views of the first private session keep it alive after the user restarts private browsing.
-    auto first_private_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    auto first_private_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
     auto first_private_client = connect_request_server_client(*first_private_session);
     auto first_ui_private_client = client_id_of(*TRY_OR_FAIL(WebView::UIRequestSession(WebView::IsPrivate::Yes).client()));
     VERIFY(app->session_for_request_server_client(first_ui_private_client) == first_private_session);
 
     app->reset_private_browsing_session();
-    auto second_private_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    auto second_private_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
     auto second_private_client = connect_request_server_client(*second_private_session);
 
     // The UI process's own private client is replaced along with the session, so its requests use the new cookies.
@@ -375,10 +375,10 @@ TEST_CASE(request_server_client_sessions)
     // private session must keep using that session's cookies.
     auto theme = TRY_OR_FAIL(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
     app->reset_private_browsing_session();
-    auto old_private_view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+    auto old_private_view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
     auto& old_private_session = old_private_view->page().client().session();
     app->reset_private_browsing_session();
-    auto new_private_view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+    auto new_private_view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
     auto& new_private_session = new_private_view->page().client().session();
     VERIFY(&old_private_session != &new_private_session);
 
@@ -415,7 +415,7 @@ TEST_CASE(request_server_client_sessions)
 
     // A worker uses the cookies of the browsing session of the process it runs in, also one that a page's worker
     // starts after the page's private session was restarted, whether or not the next private session has begun.
-    auto worker_owner_view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+    auto worker_owner_view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
     worker_owner_view->load_from_browser_ui(URL::Parser::basic_parse("data:text/html,<title>workers</title>"sv).release_value());
     Core::EventLoop::current().spin_until([&] { return worker_owner_view->title() == "workers"sv; });
     auto& worker_owner_session = worker_owner_view->page().client().session();
@@ -441,7 +441,7 @@ TEST_CASE(request_server_client_sessions)
     app->reset_private_browsing_session();
     worker_owner_view->run_javascript("worker.postMessage(null);"_string);
     wait_for_nested_workers(1);
-    auto next_private_view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+    auto next_private_view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
     VERIFY(&next_private_view->page().client().session() != &worker_owner_session);
     worker_owner_view->run_javascript("worker.postMessage(null);"_string);
     wait_for_nested_workers(2);
@@ -462,7 +462,7 @@ TEST_CASE(request_server_clients_look_up_known_hsts_hosts_of_their_session)
     auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
 
     auto& normal_session = WebView::Application::default_session();
-    auto private_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    auto private_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
     normal_session.hsts_store->store_policy("normal.test"_string, { AK::Duration::from_seconds(3600), false });
     private_session->hsts_store->store_policy("private.test"_string, { AK::Duration::from_seconds(3600), false });
 

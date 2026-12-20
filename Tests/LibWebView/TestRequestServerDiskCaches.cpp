@@ -71,7 +71,7 @@ TEST_CASE(only_sites_of_normal_sessions_have_disk_caches)
 
     auto& manager = WebView::Application::request_server_manager();
     auto& normal_session = WebView::Application::default_session();
-    auto private_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    auto private_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
 
     auto site_server = TRY_OR_FAIL(manager.instance_for_site(normal_session, "https://normal.example"_utf16));
     EXPECT(FileSystem::is_directory(LexicalPath::join(site_server->cache_path(), "Cache"sv).string()));
@@ -93,7 +93,7 @@ TEST_CASE(site_cache_directories_cannot_be_named_without_the_key)
 
     auto& manager = WebView::Application::request_server_manager();
     auto& normal_session = WebView::Application::default_session();
-    auto private_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+    auto private_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
     auto site = "https://normal.example"_utf16;
 
     auto site_server = TRY_OR_FAIL(manager.instance_for_site(normal_session, site));

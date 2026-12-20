@@ -361,7 +361,7 @@ public:
     // The private session, while a view or a process keeps it.
     static RefPtr<BrowsingSession> private_session_if_open() { return the().m_private_session.strong_ref(); }
 
-    static NonnullRefPtr<BrowsingSession> session_for_new_view(IsPrivate);
+    static ErrorOr<ViewSession> session_for_new_view(SessionKey const&);
     // NB: A container that does not exist or is being deleted has no session, and is never replaced by another one.
     static ErrorOr<NonnullRefPtr<BrowsingSession>> session_for(SessionKey const&);
     static Vector<Container> const& containers();

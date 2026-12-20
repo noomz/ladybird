@@ -107,7 +107,8 @@ static void take_browser_system_theme(View const& view, Core::AnonymousBuffer co
 }
 
 View::View(InitialState initial_state)
-    : ViewImplementation(initial_state.is_private)
+    // NB: The UI names only whether a view is private, so a view of the UI browses in the default or the private session.
+    : ViewImplementation(MUST(WebView::Application::session_for_new_view(WebView::session_key_for(initial_state.is_private))))
     , m_system_theme(move(initial_state.system_theme))
     , m_screen_rects(move(initial_state.screen_rects))
     , m_websites_prefer_dark(initial_state.websites_prefer_dark)

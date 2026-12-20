@@ -66,7 +66,7 @@ struct ProtectedServer {
 
 struct TestView {
     explicit TestView(Core::AnonymousBuffer theme, WebView::IsPrivate is_private = WebView::IsPrivate::No)
-        : view(WebView::HeadlessWebView::create(move(theme), { 800, 600 }, is_private))
+        : view(WebView::HeadlessWebView::create(move(theme), { 800, 600 }, WebView::session_key_for(is_private)))
     {
         view->on_title_change = [this](Utf16String const& new_title) { title = new_title; };
         view->on_request_authentication = [this](auto request_id, URL::URL const& url, auto navigates_top_level_traversable) {
