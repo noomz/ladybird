@@ -312,24 +312,25 @@ void HubConnection::view_request_dictionary_lookup(u64 view_id, WebView::Diction
         view->on_request_dictionary_lookup(lookup, position);
 }
 
-void HubConnection::app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::IsPrivate is_private)
+void HubConnection::app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key)
 {
-    Application::the().open_url_in_new_tab(url, activate_tab, source_view_id, is_private);
+    // NB: The UI picks a window by privacy, and opens no container tabs yet (T23, T26).
+    Application::the().open_url_in_new_tab(url, activate_tab, source_view_id, WebView::is_private(session_key));
 }
 
-void HubConnection::app_open_url_in_new_window(URL::URL url, WebView::IsPrivate is_private)
+void HubConnection::app_open_url_in_new_window(URL::URL url, WebView::SessionKey session_key)
 {
-    Application::the().open_url_in_new_window(move(url), move(is_private));
+    Application::the().open_url_in_new_window(move(url), WebView::is_private(session_key));
 }
 
-void HubConnection::app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::IsPrivate is_private)
+void HubConnection::app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key)
 {
-    Application::the().open_navigation_in_new_tab(move(navigation), activate_tab, source_view_id, is_private);
+    Application::the().open_navigation_in_new_tab(move(navigation), activate_tab, source_view_id, WebView::is_private(session_key));
 }
 
-void HubConnection::app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private)
+void HubConnection::app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::SessionKey session_key)
 {
-    Application::the().open_navigation_in_new_window(move(navigation), move(is_private));
+    Application::the().open_navigation_in_new_window(move(navigation), WebView::is_private(session_key));
 }
 
 void HubConnection::app_set_clipboard_text(String text, WebView::Application::ClipboardType type)
@@ -377,9 +378,9 @@ void HubConnection::app_open_urls_in_new_tabs(Vector<URL::URL> urls)
     Application::the().open_urls_in_new_tabs(urls);
 }
 
-void HubConnection::app_open_view_in_new_tab(u64 view_id, Optional<u64> source_view_id, WebView::IsPrivate is_private, Web::HTML::ActivateTab activate_tab)
+void HubConnection::app_open_view_in_new_tab(u64 view_id, Optional<u64> source_view_id, WebView::SessionKey session_key, Web::HTML::ActivateTab activate_tab)
 {
-    Application::the().open_view_in_new_tab(view_id, source_view_id, is_private, activate_tab);
+    Application::the().open_view_in_new_tab(view_id, source_view_id, WebView::is_private(session_key), activate_tab);
 }
 
 void HubConnection::window_request(WebView::WindowRequest request, IPC::Reply<Optional<String>, Optional<u64>> reply)
@@ -943,9 +944,9 @@ void HubConnection::app_focus_view_from_notification(u64 view_id)
     Application::the().focus_view_from_notification(view_id);
 }
 
-void HubConnection::app_open_url_in_new_tab_from_notification(URL::URL url, Optional<u64> view_id, WebView::IsPrivate is_private)
+void HubConnection::app_open_url_in_new_tab_from_notification(URL::URL url, Optional<u64> view_id, WebView::SessionKey session_key)
 {
-    Application::the().open_url_in_new_tab_from_notification(url, view_id, is_private);
+    Application::the().open_url_in_new_tab_from_notification(url, view_id, WebView::is_private(session_key));
 }
 
 void HubConnection::external_url_resolve_handler(URL::URL url, IPC::Reply<Optional<u64>, String, bool> reply)

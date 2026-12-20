@@ -136,7 +136,7 @@ private:
 
     struct NewTabSource {
         Optional<u64> view_id;
-        WebView::IsPrivate is_private { WebView::IsPrivate::No };
+        WebView::SessionKey session_key { WebView::DefaultSession {} };
     };
     NewTabSource new_tab_source(WebView::ViewImplementation const* source_view) const;
 };

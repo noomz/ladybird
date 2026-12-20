@@ -212,7 +212,7 @@ void hub_create_view(Arguments::CreateView& arguments, void* reply)
 {
     auto& request = arguments.request;
     auto* view = Application::the().create_view_for_new_tab({
-        .is_private = request.is_private,
+        .session_key = move(request.session_key),
         .device_pixel_ratio = request.device_pixel_ratio,
         .maximum_frames_per_second = request.maximum_frames_per_second,
         .display_id = request.display_id,
@@ -230,6 +230,12 @@ void hub_create_view(Arguments::CreateView& arguments, void* reply)
         return respond(reply, static_cast<u64>(0), state);
     }
     return respond(reply, view->view_id(), view->current_state());
+}
+
+// Encodes the fields of AppOpenViewInNewTab that follow the IDs, since the session of a view is known only here.
+void hub_encode_new_tab(View const* view, bool activate, void* output)
+{
+    respond(output, view->session_key(), activate ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No);
 }
 
 void hub_view_description(View* view, void* reply)

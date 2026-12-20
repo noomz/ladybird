@@ -28,14 +28,6 @@ pub enum WebView_IsPrivate {
 }
 
 #[allow(non_camel_case_types)]
-#[repr(i32)]
-#[derive(Clone, Copy, PartialEq, Eq, Encode, Decode)]
-pub enum Web_HTML_ActivateTab {
-    Yes,
-    No,
-}
-
-#[allow(non_camel_case_types)]
 #[derive(Clone, Debug, PartialEq, Encode, Decode)]
 pub struct HTTP_Header {
     pub name: libipc_rust::wire::ByteString,
@@ -212,7 +204,7 @@ pub unsafe extern "C" fn hub_set_reply_fields(
 include!(concat!(env!("OUT_DIR"), "/endpoints.rs"));
 
 impl Native_Fields {
-    fn from_cpp(encode: impl FnOnce(*mut c_void)) -> Self {
+    pub(crate) fn from_cpp(encode: impl FnOnce(*mut c_void)) -> Self {
         let mut fields = Self::default();
         encode(std::ptr::from_mut(&mut fields).cast());
         fields

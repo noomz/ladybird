@@ -34,6 +34,7 @@ set(TEST_SOURCES
     TestDisplaySourcePicker.cpp
     TestDownloadPresentation.cpp
     TestHiddenPageSizing.cpp
+    TestHubSessionKeyIPC.cpp
     TestInputMethodModules.cpp
     TestJavaScriptDialog.cpp
     TestKeyEventModifiers.cpp

@@ -114,7 +114,13 @@ View* Application::create_view_for_new_tab(View::InitialState initial_state)
 
 View* Application::create_view(View::InitialState initial_state, WebView::CanonicalTraversable* traversable)
 {
-    auto* view = new View(move(initial_state));
+    // NB: The UI may name a container that is gone, and gets no view then, rather than one in another session.
+    auto session = WebView::Application::session_for_new_view(initial_state.session_key);
+    if (session.is_error()) {
+        warnln("Failed to find the session for a new view: {}", session.error());
+        return nullptr;
+    }
+    auto* view = new View(session.release_value(), move(initial_state));
     FFI::NativeView native {
         .object = view,
         .destroy = [](View* view) { delete view; },
@@ -381,14 +387,13 @@ Optional<WebView::ViewImplementation&> Application::open_blank_new_tab(Web::HTML
     return *view;
 }
 
-// The Rust endpoint encodes these values in AppOpenViewInNewTab.
-static_assert(to_underlying(WebView::IsPrivate::No) == 0 && to_underlying(WebView::IsPrivate::Yes) == 1);
-static_assert(sizeof(Web::HTML::ActivateTab) == sizeof(i32) && to_underlying(Web::HTML::ActivateTab::Yes) == 0 && to_underlying(Web::HTML::ActivateTab::No) == 1);
-
 u64 FFI::hub_create_blank_view(View const* source, bool is_private)
 {
     auto initial_state = source ? source->initial_state_for_related_view() : View::InitialState {};
-    initial_state.is_private = is_private ? WebView::IsPrivate::Yes : WebView::IsPrivate::No;
+    // NB: The UI puts a tab that is not private in a window that is not private, opening one if it has to. A tab of any
+    //     other session, such as that of a container, keeps the session of its source.
+    if (!is_private && initial_state.session_key.has<WebView::PrivateSession>())
+        initial_state.session_key = WebView::DefaultSession {};
     auto* view = Application::the().create_view_for_new_tab(move(initial_state));
     return view ? view->view_id() : 0;
 }
@@ -403,14 +408,14 @@ Application::NewTabSource Application::new_tab_source(WebView::ViewImplementatio
         source_view = &*active_view;
     if (!source_view)
         return {};
-    return { source_view->view_id(), source_view->is_private() };
+    return { source_view->view_id(), source_view->session_key() };
 }
 
 void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const* source_view) const
 {
     if (auto* ui = ConnectionFromUI::the()) {
         auto source = new_tab_source(source_view);
-        ui->send<Messages::HubClient::AppOpenUrlInNewTab>(url, activate_tab, source.view_id, source.is_private);
+        ui->send<Messages::HubClient::AppOpenUrlInNewTab>(url, activate_tab, source.view_id, source.session_key);
     } else {
         WebView::Application::open_url_in_new_tab(url, activate_tab, source_view);
     }
@@ -431,14 +436,14 @@ void Application::open_urls_in_new_tabs(ReadonlySpan<URL::URL> urls) const
 void Application::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate is_private)
 {
     if (auto* ui = ConnectionFromUI::the())
-        ui->send<Messages::HubClient::AppOpenUrlInNewWindow>(url, is_private);
+        ui->send<Messages::HubClient::AppOpenUrlInNewWindow>(url, WebView::session_key_for(is_private));
 }
 
 void Application::open_navigation_in_new_tab(WebView::WebContentPage::NavigationFromPage navigation, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const* source_view) const
 {
     if (auto* ui = ConnectionFromUI::the()) {
         auto source = new_tab_source(source_view);
-        ui->send<Messages::HubClient::AppOpenNavigationInNewTab>(navigation.descriptor, activate_tab, source.view_id, source.is_private);
+        ui->send<Messages::HubClient::AppOpenNavigationInNewTab>(navigation.descriptor, activate_tab, source.view_id, source.session_key);
         WebView::WebContentPage::hold_navigation(move(navigation));
     } else {
         WebView::Application::open_navigation_in_new_tab(move(navigation), activate_tab, source_view);
@@ -448,7 +453,7 @@ void Application::open_navigation_in_new_tab(WebView::WebContentPage::Navigation
 void Application::open_navigation_in_new_window(WebView::WebContentPage::NavigationFromPage navigation, WebView::IsPrivate is_private)
 {
     if (auto* ui = ConnectionFromUI::the()) {
-        ui->send<Messages::HubClient::AppOpenNavigationInNewWindow>(navigation.descriptor, is_private);
+        ui->send<Messages::HubClient::AppOpenNavigationInNewWindow>(navigation.descriptor, WebView::session_key_for(is_private));
         WebView::WebContentPage::hold_navigation(move(navigation));
     }
 }
@@ -741,6 +746,8 @@ OwnPtr<WebView::ExtensionPopup> Application::create_extension_popup(WebView::Vie
 
     auto& owner = static_cast<View&>(owner_view);
     auto initial_state = owner.initial_state_for_related_view();
+    // NB: Extension pages stay out of containers until extensions can see them (V22).
+    initial_state.session_key = WebView::session_key_for(owner.is_private());
     initial_state.owner_view_id = owner.view_id();
     initial_state.page_host_id = {};
     initial_state.is_tab = false;
@@ -769,7 +776,7 @@ void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Web
             view_id = view->view_id();
     }
     if (auto* ui = ConnectionFromUI::the())
-        ui->send<Messages::HubClient::AppOpenUrlInNewTabFromNotification>(url, view_id, is_private);
+        ui->send<Messages::HubClient::AppOpenUrlInNewTabFromNotification>(url, view_id, WebView::session_key_for(is_private));
 }
 
 void Application::resolve_external_url_handler(URL::URL const& url, WebView::ExternalURLHandlerCallback callback) const

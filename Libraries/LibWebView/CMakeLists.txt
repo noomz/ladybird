@@ -27,6 +27,7 @@ set(SOURCES
     Container.cpp
     ContainerRegistry.cpp
     ContainerSessions.cpp
+    SessionKey.cpp
     CookieJar.cpp
     CrashReport.cpp
     CrashReportOutbox.cpp

@@ -5,18 +5,18 @@
  */
 
 use crate::connection::Service;
-use crate::ipc_types::{
-    Web_HTML_ActivateTab as ActivateTab, WebView_IsPrivate as IsPrivate, hub_client::messages as events,
-};
+use crate::ipc_types::{Native_Fields, hub_client::messages as events};
 use crate::prompts::CaptureAuthorizer;
 use crate::rust_panic::abort_on_panic;
 use crate::view::{CanonicalTraversable, CppView, View};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
+use std::ffi::c_void;
 use std::rc::Rc;
 
 unsafe extern "C" {
     pub fn hub_create_blank_view(source: *const CppView, is_private: bool) -> u64;
+    pub fn hub_encode_new_tab(view: *const CppView, activate: bool, output: *mut c_void);
 }
 
 struct NewTab {
@@ -191,12 +191,8 @@ pub extern "C" fn hub_open_blank_new_tab(
         service.post(events::AppOpenViewInNewTab {
             view_id,
             source_view_id,
-            is_private: if view.is_private() {
-                IsPrivate::Yes
-            } else {
-                IsPrivate::No
-            },
-            activate_tab: if activate { ActivateTab::Yes } else { ActivateTab::No },
+            // SAFETY: The view is registered, and the encoder is lent for this call.
+            fields: Native_Fields::from_cpp(|output| unsafe { hub_encode_new_tab(view.as_ptr(), activate, output) }),
         });
         view.as_ptr()
     })

@@ -121,7 +121,7 @@ private:
     virtual void spell_checker_suggest(i64 document_tag, Utf16String text, u32 caret_offset, IPC::Reply<Optional<Web::WritingSuggestion>> reply) override;
     virtual void spell_checker_find_text_replacement(i64 document_tag, Utf16String text, IPC::Reply<Optional<Web::TextReplacement>> reply) override;
     virtual void app_focus_view_from_notification(u64 view_id) override;
-    virtual void app_open_url_in_new_tab_from_notification(URL::URL url, Optional<u64> view_id, WebView::IsPrivate is_private) override;
+    virtual void app_open_url_in_new_tab_from_notification(URL::URL url, Optional<u64> view_id, WebView::SessionKey session_key) override;
     virtual void external_url_resolve_handler(URL::URL url, IPC::Reply<Optional<u64>, String, bool> reply) override;
     virtual void external_url_launch(u64 handler_id, URL::URL url, IPC::Reply<bool> reply) override;
     virtual void external_url_release_handler(u64 handler_id) override;
@@ -129,10 +129,10 @@ private:
     virtual void download_updated(Hub::DownloadState download) override;
     virtual void detached_downloads_changed(bool) override;
     virtual void download_removed(u64 id, WebView::IsPrivate is_private) override;
-    virtual void app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::IsPrivate is_private) override;
-    virtual void app_open_url_in_new_window(URL::URL url, WebView::IsPrivate is_private) override;
-    virtual void app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::IsPrivate is_private) override;
-    virtual void app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private) override;
+    virtual void app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key) override;
+    virtual void app_open_url_in_new_window(URL::URL url, WebView::SessionKey session_key) override;
+    virtual void app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key) override;
+    virtual void app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::SessionKey session_key) override;
     virtual void app_set_clipboard_text(String text, WebView::Application::ClipboardType type) override;
     virtual void app_insert_clipboard_item(Web::Clipboard::SystemClipboardItem item) override;
     virtual void app_update_tabs_display() override;
@@ -142,7 +142,7 @@ private:
     virtual void app_did_disable_devtools() override;
     virtual void app_gpu_painting_changed(bool gpu_painting_enabled) override;
     virtual void app_open_urls_in_new_tabs(Vector<URL::URL> urls) override;
-    virtual void app_open_view_in_new_tab(u64 view_id, Optional<u64> source_view_id, WebView::IsPrivate is_private, Web::HTML::ActivateTab activate_tab) override;
+    virtual void app_open_view_in_new_tab(u64 view_id, Optional<u64> source_view_id, WebView::SessionKey session_key, Web::HTML::ActivateTab activate_tab) override;
     virtual void window_request(WebView::WindowRequest request, IPC::Reply<Optional<String>, Optional<u64>> reply) override;
     virtual void extension_idle_time(IPC::Reply<u64> reply) override;
     virtual void extension_history_search(WebView::ExtensionHistorySearch search, IPC::Reply<Vector<WebView::ExtensionHistoryPage>> reply) override;

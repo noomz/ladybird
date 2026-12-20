@@ -52,7 +52,6 @@ def bind_outgoing(parameters):
             "Vector<HTTP::Header>",
             "WebView::CaptureDevice",
             "WebView::IsPrivate",
-            "Web::HTML::ActivateTab",
             "Gfx::IntSize",
         }:
             if parameter.type.startswith("Optional<") and index == len(parameters) - 1:

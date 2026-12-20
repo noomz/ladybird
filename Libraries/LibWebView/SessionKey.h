@@ -7,6 +7,7 @@
 #pragma once
 
 #include <AK/Variant.h>
+#include <LibIPC/Forward.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/Container.h>
 
@@ -42,5 +43,27 @@ struct ViewSession {
     SessionKey key;
     NonnullRefPtr<BrowsingSession> session;
 };
+
+}
+
+namespace IPC {
+
+template<>
+WEBVIEW_API ErrorOr<void> encode(Encoder&, WebView::DefaultSession const&);
+
+template<>
+WEBVIEW_API ErrorOr<WebView::DefaultSession> decode(Decoder&);
+
+template<>
+WEBVIEW_API ErrorOr<void> encode(Encoder&, WebView::PrivateSession const&);
+
+template<>
+WEBVIEW_API ErrorOr<WebView::PrivateSession> decode(Decoder&);
+
+template<>
+WEBVIEW_API ErrorOr<void> encode(Encoder&, WebView::ContainerId const&);
+
+template<>
+WEBVIEW_API ErrorOr<WebView::ContainerId> decode(Decoder&);
 
 }

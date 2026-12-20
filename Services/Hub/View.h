@@ -18,7 +18,7 @@ public:
     AK_ALLOC_WITH_KMALLOC;
 
     struct InitialState {
-        WebView::IsPrivate is_private { WebView::IsPrivate::No };
+        WebView::SessionKey session_key { WebView::DefaultSession {} };
         double device_pixel_ratio { 1.0 };
         double maximum_frames_per_second { 60.0 };
         Optional<u64> display_id;
@@ -37,7 +37,8 @@ public:
         Optional<u64> extension_sidebar_window {};
     };
 
-    explicit View(InitialState);
+    // NB: The session is resolved from initial_state.session_key beforehand, as an unknown key fails there.
+    View(WebView::ViewSession, InitialState);
 
     ErrorOr<void> initialize(Optional<WebView::CanonicalTraversable&>);
     InitialState initial_state_for_related_view() const;
