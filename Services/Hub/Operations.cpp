@@ -33,6 +33,7 @@
 #include <LibWebView/PageTranslation.h>
 #include <LibWebView/ProcessSnapshot.h>
 #include <LibWebView/ReportSubmission.h>
+#include <LibWebView/SessionKey.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/TabPerformanceMonitor.h>
 #include <LibWebView/UIRequestSession.h>

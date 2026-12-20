@@ -5,15 +5,22 @@
  */
 
 #include "HeadlessTest.h"
+#include "PageServer.h"
 #include <AK/LexicalPath.h>
+#include <AK/Utf16String.h>
+#include <LibCore/EventLoop.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibRequests/RequestClient.h>
 #include <LibTest/TestCase.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
+#include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/Container.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/SessionKey.h>
 #include <LibWebView/Utilities.h>
+#include <LibWebView/WebContentClient.h>
+#include <LibWebView/WebContentPage.h>
 
 namespace {
 
@@ -114,4 +121,63 @@ TEST_CASE(v26_view_of_unknown_container_fails_without_falling_back)
     auto unknown_id = WebView::ContainerId::from_string("7c9e6679-7425-40de-944b-e07fc1f90ae7"sv).release_value();
     EXPECT(WebView::Application::session_for_new_view(unknown_id).is_error());
     EXPECT(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, unknown_id).is_error());
+}
+
+TEST_CASE(v6_pages_and_child_frames_of_a_tab_stay_in_its_session)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = "<!DOCTYPE html>frame"sv }; } };
+
+    WebView::SessionKey const keys[] = { WebView::Application::containers()[0].id, WebView::PrivateSession {} };
+    for (auto const& key : keys) {
+        auto view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, key));
+        EXPECT_EQ(&view->page().client().session(), &view->session());
+        EXPECT_NE(&view->page().client().session(), &WebView::Application::default_session());
+
+        size_t loads_finished = 0;
+        bool crashed = false;
+        Utf16String title;
+        view->on_load_finish = [&](auto const&) { ++loads_finished; };
+        view->on_web_content_crashed = [&](auto) { crashed = true; };
+        view->on_title_change = [&](Utf16String const& new_title) { title = new_title; };
+        Core::EventLoop::current().spin_until([&] { return loads_finished >= 1; });
+
+        // NB: No process hosts the frame's site yet, so the frame gets a process launched for it.
+        view->run_javascript(MUST(String::formatted(R"js(
+            const frame = document.createElement("iframe");
+            frame.onload = () => (document.title = "loaded");
+            frame.src = "{}";
+            document.body.append(frame);
+        )js",
+            server.url("127.0.0.1"sv, "/frame"sv))));
+        Core::EventLoop::current().spin_until([&] { return crashed || title == "loaded"sv; });
+        EXPECT(!crashed);
+
+        auto& traversable = view->traversable();
+        VERIFY(traversable.children().size() == 1);
+        EXPECT(!view->page().hosts_active_document_of(*traversable.children().first()));
+
+        size_t hosting_pages = 0;
+        traversable.for_each_hosting_page([&](WebView::WebContentPage& page) {
+            ++hosting_pages;
+            EXPECT_EQ(&page.client().session(), &view->session());
+        });
+        EXPECT(hosting_pages >= 2);
+    }
+}
+
+TEST_CASE(v6_request_server_client_of_the_ui_follows_the_session_key)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+
+    auto key = WebView::SessionKey { WebView::Application::containers()[0].id };
+    auto client = TRY_OR_FAIL(WebView::Application::request_server_client(*TRY_OR_FAIL(WebView::Application::session_for(key))));
+    auto client_id = client->send_sync<Messages::RequestServer::GetClientId>()->client_id();
+    EXPECT_EQ(app->session_for_request_server_client(client_id).ptr(), TRY_OR_FAIL(WebView::Application::session_for(key)).ptr());
+
+    auto unknown_id = WebView::ContainerId::from_string("7c9e6679-7425-40de-944b-e07fc1f90ae7"sv).release_value();
+    EXPECT(WebView::Application::session_for(unknown_id).is_error());
 }
