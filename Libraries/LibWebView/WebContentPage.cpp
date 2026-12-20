@@ -2212,7 +2212,7 @@ void WebContentPage::fire_alarm(Extension const& extension, String const& argume
 void WebContentPage::for_each_extension_document(Extension const& extension, Function<void(WebContentPage&, Web::HTML::CrossProcessId)> const& callback, IncludeDocumentsToCommit include_documents_to_commit)
 {
     WebContentClient::for_each_client([&](WebContentClient& client) {
-        if (!client.is_open() || !extension.may_run_in(client.is_private()) || client.hosted_extension().ptr() != &extension)
+        if (!client.is_open() || !extension.may_run_in(client.session()) || client.hosted_extension().ptr() != &extension)
             return IterationDecision::Continue;
         client.for_each_page([&](WebContentPage& page) {
             // NB: A page that is not open never answers.
@@ -2221,7 +2221,7 @@ void WebContentPage::for_each_extension_document(Extension const& extension, Fun
             page.traversable().for_each_in_inclusive_subtree([&](CanonicalNavigable const& navigable) {
                 if (page.hosts_active_document_of(navigable) && navigable.active_document().extension_uuid() == extension.uuid())
                     callback(page, navigable.active_document().id());
-                if (include_documents_to_commit == IncludeDocumentsToCommit::No)
+                if (include_documents_to_commit == WebContentPage::IncludeDocumentsToCommit::No)
                     return IterationDecision::Continue;
                 if (auto document = navigable.document_to_commit(); document && document->host() == &page && document->extension_uuid() == extension.uuid())
                     callback(page, document->id());
@@ -2232,6 +2232,8 @@ void WebContentPage::for_each_extension_document(Extension const& extension, Fun
         return IterationDecision::Continue;
     });
 }
+
+
 
 // A message that an extension page or a content script sent with runtime.sendMessage(), or an extension page with
 // tabs.sendMessage(), which waits for the answer of the documents it went to.
@@ -5046,7 +5048,7 @@ Messages::WebContentClient::DidRequestStorageUsageResponse WebContentPage::did_r
 void WebContentPage::did_post_broadcast_channel_message(Web::HTML::PostedBroadcastChannelMessage message)
 {
     if (auto settings = hosted_environment(message.environment_id); settings.has_value())
-        WorkerAgentManager::the().post_broadcast_channel_message(move(message), *settings, client(), client().is_private());
+        WorkerAgentManager::the().post_broadcast_channel_message(move(message), *settings, client(), client().session());
 }
 
 void WebContentPage::did_schedule_service_worker_job(Web::ServiceWorker::ServiceWorkerJobRequest request, IPC::Reply<Web::ServiceWorker::ServiceWorkerJobResult> reply)

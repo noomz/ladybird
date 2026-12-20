@@ -2931,8 +2931,12 @@ ErrorOr<NonnullRefPtr<WebContentPage>> Application::open_page_for_new_tab(Sessio
 // popup's empty document starts in the extension's process.
 Optional<CanonicalTraversable&> Application::create_traversable_for_extension_popup(ViewImplementation const& owner_view, StringView extension_id)
 {
+    // NB: The popup of a tab in a container is in the ordinary session, as create_extension_popup() has it.
+    auto popup_session = session_for(session_key_for(owner_view.is_private()));
+    if (popup_session.is_error())
+        return {};
     auto extension = extension_registry().find_by_id(extension_id);
-    auto process = extension ? WebContentClient::process_hosting_extension(extension->uuid(), owner_view.is_private()) : nullptr;
+    auto process = extension ? WebContentClient::process_hosting_extension(extension->uuid(), *popup_session.value()) : nullptr;
     if (!process)
         return {};
     return process->open_page_for_fresh_top_level_traversable().traversable();

@@ -133,7 +133,7 @@ POLICY = {
         8,
         "extensions do not run in private sessions",
     ),
-    ("Libraries/LibWebView/WebContentPage.cpp", "if (is_private == IsPrivate::Yes)"): (
+    ("Libraries/LibWebView/WebContentPage.cpp", "if (session.is_private() == IsPrivate::Yes)"): (
         1,
         "content scripts do not run in private sessions",
     ),
@@ -159,39 +159,6 @@ POLICY = {
     ),
 }
 
-# Filters and lookups across sessions that still compare privacy. T14 makes them compare session identity and empties
-# this list.
-PENDING_T14 = {
-    ("Libraries/LibWebView/CookieJar.cpp", "view.is_private() != m_is_private"): (
-        1,
-        "cookie change notice reaches views of other sessions (V2)",
-    ),
-    ("Libraries/LibWebView/NotificationManager.cpp", "is_private == record.is_private"): (
-        3,
-        "a notification replaces or evicts one of another session",
-    ),
-    ("Libraries/LibWebView/WebContentClient.cpp", "client.is_private() == is_private && hosted_extension"): (
-        1,
-        "process hosting an extension is looked up by privacy (V7)",
-    ),
-    ("Libraries/LibWebView/WebContentPage.cpp", "client.is_private() != is_private"): (
-        1,
-        "extension documents are looked up by privacy (V7)",
-    ),
-    ("Libraries/LibWebView/WorkerAgentManager.cpp", "client->is_private() == is_private && worker_top_level_origin"): (
-        1,
-        "a shared worker process is reused across sessions (V7)",
-    ),
-    ("Libraries/LibWebView/WorkerAgentManager.cpp", "client.is_private() != is_private"): (
-        1,
-        "BroadcastChannel messages reach other sessions (V2, V7)",
-    ),
-    ("Libraries/LibWebView/WorkerAgentManager.cpp", "client.is_private() == is_private && obtain_a_storage_key"): (
-        1,
-        "BroadcastChannel messages reach other sessions (V2, V7)",
-    ),
-}
-
 
 def comparisons(root):
     files = subprocess.run(
@@ -209,7 +176,7 @@ def comparisons(root):
 
 def main():
     root = pathlib.Path(__file__).resolve().parent.parent
-    listed = {**POLICY, **PENDING_T14}
+    listed = POLICY
     seen = {key: 0 for key in listed}
     errors = []
 
@@ -232,9 +199,7 @@ def main():
         print(error, file=sys.stderr)
     if errors:
         return 1
-    print(
-        f"{sum(count for count, _ in POLICY.values())} privacy policy comparisons, {sum(count for count, _ in PENDING_T14.values())} pending for T14"
-    )
+    print(f"{sum(count for count, _ in POLICY.values())} privacy policy comparisons")
     return 0
 
 

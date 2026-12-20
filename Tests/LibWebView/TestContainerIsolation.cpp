@@ -4,10 +4,14 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include "HeadlessTest.h"
+#include "PageServer.h"
 #include <AK/Array.h>
 #include <AK/ByteBuffer.h>
 #include <AK/Function.h>
+#include <AK/LexicalPath.h>
 #include <LibCore/EventLoop.h>
+#include <LibGfx/SystemTheme.h>
 #include <LibHTTP/Cookie/Cookie.h>
 #include <LibHTTP/Cookie/ParsedCookie.h>
 #include <LibHTTP/HSTS/ParsedHSTSPolicy.h>
@@ -16,6 +20,7 @@
 #include <LibURL/Parser.h>
 #include <LibWebCommon/FileSystem/FileSystemRequest.h>
 #include <LibWebCommon/HTML/Scripting/EnvironmentId.h>
+#include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/ContainerSessions.h>
@@ -23,10 +28,13 @@
 #include <LibWebView/DownloadStore.h>
 #include <LibWebView/FileSystemStore.h>
 #include <LibWebView/HSTSStore.h>
+#include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/IndexedDBStore.h>
 #include <LibWebView/PermissionManager.h>
 #include <LibWebView/PersistentSession.h>
+#include <LibWebView/SessionKey.h>
 #include <LibWebView/StorageJar.h>
+#include <LibWebView/Utilities.h>
 
 // Each session writes data under a key of its own, and must then find its own data and none of the data of the others.
 // The keys differ only so that each session's data can be looked for in every other session.
@@ -319,4 +327,167 @@ TEST_CASE(v2_private_session_honors_only_the_blocks_of_the_default_session)
     EXPECT(private_session.permission_manager->site_permission(geolocation, origin).decision == WebView::PermissionDecision::Block);
     EXPECT(!container.permission_manager->site_permission(geolocation, origin).decision.has_value());
     EXPECT(container.permission_manager->site_permission(geolocation, origin).effective_state != Web::Permissions::EffectiveState::Denied);
+}
+
+// The tests below run pages in tabs of a whole application, whose sessions hear of each other's changes only through
+// the browser process.
+
+namespace {
+
+using HeadlessTab = NonnullOwnPtr<WebView::HeadlessWebView>;
+
+constexpr auto cookie_change_page = R"html(<!DOCTYPE html><script>
+document.title = "ready";
+cookieStore.addEventListener("change", event => {
+    for (const cookie of event.changed)
+        document.title += " " + cookie.value;
+});
+</script>)html"sv;
+
+constexpr auto broadcast_channel_page = R"html(<!DOCTYPE html><script>
+window.channel = new BroadcastChannel("isolation");
+channel.onmessage = event => (document.title += " " + event.data);
+document.title = "ready";
+</script>)html"sv;
+
+// The page starts as many dedicated workers as it is asked for, and says how many started and how many failed.
+constexpr auto workers_page = R"html(<!DOCTYPE html><script>
+const count = Number(new URLSearchParams(location.search).get("count"));
+let started = 0;
+let failed = 0;
+// NB: The script is a blob, so that no worker waits on the test server.
+const script = URL.createObjectURL(new Blob(["postMessage('started');"], { type: "text/javascript" }));
+const report = () => {
+    if (started + failed === count)
+        document.title = `ready ${started} ${failed}`;
+};
+window.workers = [];
+for (let i = 0; i < count; ++i) {
+    const worker = new Worker(script);
+    worker.onmessage = () => { ++started; report(); };
+    worker.onerror = () => { ++failed; report(); };
+    workers.push(worker);
+}
+</script>)html"sv;
+
+Test::PageResponse respond(StringView path)
+{
+    if (path.starts_with("/cookies"sv))
+        return { .body = cookie_change_page };
+    if (path.starts_with("/broadcast"sv))
+        return { .body = broadcast_channel_page };
+    return { .body = workers_page };
+}
+
+Core::AnonymousBuffer load_test_theme()
+{
+    return MUST(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
+}
+
+ByteString title_of(WebView::HeadlessWebView const& tab)
+{
+    return tab.title().to_byte_string();
+}
+
+void wait_for_title(WebView::HeadlessWebView const& tab, Function<bool(ByteString const&)> const& done)
+{
+    Core::EventLoop::current().spin_until([&] { return done(title_of(tab)); });
+}
+
+HeadlessTab open_tab(Core::AnonymousBuffer const& theme, WebView::SessionKey const& key, URL::URL const& url)
+{
+    auto tab = WebView::HeadlessWebView::create(theme, { 800, 600 }, key);
+    tab->load_from_browser_ui(url);
+    wait_for_title(*tab, [](auto const& title) { return title.starts_with("ready"sv); });
+    return tab;
+}
+
+// The sessions each test compares: two containers, the default session and the private one.
+Vector<WebView::SessionKey> sessions_to_compare()
+{
+    auto const& containers = WebView::Application::containers();
+    return { containers[0].id, containers[1].id, WebView::DefaultSession {}, WebView::PrivateSession {} };
+}
+
+void set_marker_cookie(WebView::HeadlessWebView const& tab, URL::URL const& url, StringView marker)
+{
+    auto cookie = HTTP::Cookie::parse_cookie(url, ByteString::formatted("marker={}", marker)).release_value();
+    tab.session().cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+}
+
+}
+
+TEST_CASE(v2_cookie_change_notice_stays_in_its_session)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme = load_test_theme();
+    Test::PageServer server { respond };
+    auto url = server.url("127.0.0.1"sv, "/cookies"sv);
+
+    auto keys = sessions_to_compare();
+    Vector<HeadlessTab> tabs;
+    for (auto const& key : keys)
+        tabs.append(open_tab(theme, key, url));
+
+    // The first session's tab hears of the cookie set in its session.
+    set_marker_cookie(*tabs[0], url, "first"sv);
+    wait_for_title(*tabs[0], [](auto const& title) { return title == "ready first"sv; });
+
+    // Each other tab hears of the cookie set in its own session, and of nothing before it.
+    for (size_t index = 1; index < tabs.size(); ++index) {
+        auto marker = ByteString::formatted("other{}", index);
+        set_marker_cookie(*tabs[index], url, marker);
+        wait_for_title(*tabs[index], [&](auto const& title) { return title.ends_with(marker); });
+        EXPECT_EQ(title_of(*tabs[index]), ByteString::formatted("ready {}", marker));
+    }
+}
+
+TEST_CASE(v2_broadcast_channel_message_stays_in_its_session)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme = load_test_theme();
+    Test::PageServer server { respond };
+    auto url = server.url("127.0.0.1"sv, "/broadcast"sv);
+
+    // Two tabs of each session, so that each message has a receiver in the session of its sender.
+    auto keys = sessions_to_compare();
+    Vector<HeadlessTab> senders;
+    Vector<HeadlessTab> receivers;
+    for (auto const& key : keys) {
+        senders.append(open_tab(theme, key, url));
+        receivers.append(open_tab(theme, key, url));
+    }
+
+    senders[0]->run_javascript("channel.postMessage('first');"_string);
+    wait_for_title(*receivers[0], [](auto const& title) { return title == "ready first"sv; });
+
+    // The browser process sends each process its messages in order, so a receiver that had the first message would
+    // have it before the one of its own session.
+    for (size_t index = 1; index < receivers.size(); ++index) {
+        auto marker = ByteString::formatted("other{}", index);
+        senders[index]->run_javascript(MUST(String::formatted("channel.postMessage('{}');", marker)));
+        wait_for_title(*receivers[index], [&](auto const& title) { return title.ends_with(marker); });
+        EXPECT_EQ(title_of(*receivers[index]), ByteString::formatted("ready {}", marker));
+    }
+}
+
+TEST_CASE(v7_worker_limit_counts_the_workers_of_each_session_apart)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv, 120 };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme = load_test_theme();
+    Test::PageServer server { respond };
+
+    // The first session fills the limit of the site, and the worker past it fails.
+    auto keys = sessions_to_compare();
+    auto full_tab = open_tab(theme, keys[0], server.url("127.0.0.1"sv, "/workers?count=65"sv));
+    EXPECT_EQ(title_of(*full_tab), "ready 64 1"sv);
+
+    // The same site still starts workers in every other session.
+    for (size_t index = 1; index < keys.size(); ++index) {
+        auto tab = open_tab(theme, keys[index], server.url("127.0.0.1"sv, "/workers?count=1"sv));
+        EXPECT_EQ(title_of(*tab), "ready 1 0"sv);
+    }
 }

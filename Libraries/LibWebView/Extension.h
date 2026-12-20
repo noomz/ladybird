@@ -629,6 +629,8 @@ public:
     // Whether the extension sees and acts in sessions as private as this one. The user decides whether it runs in private
     // sessions, which stays the same while it is loaded.
     bool may_run_in(IsPrivate) const;
+    // Whether the extension sees and acts in the session. No extension does in a container.
+    bool may_run_in(BrowsingSession const&) const;
     // The version that ran before, if the extension was updated since, so that runtime.onInstalled fires.
     Optional<String> const& previous_version() const { return m_previous_version; }
     // Calls the callback for each of the documents whose webNavigation listeners see the event of the navigation, with

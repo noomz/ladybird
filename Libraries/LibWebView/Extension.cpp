@@ -99,6 +99,13 @@ bool Extension::may_run_in(IsPrivate is_private) const
     return is_private == IsPrivate::No || m_private_browsing_allowed;
 }
 
+bool Extension::may_run_in(BrowsingSession const& session) const
+{
+    if (session.is_private() == IsPrivate::Yes)
+        return m_private_browsing_allowed;
+    return &session == &Application::default_session();
+}
+
 void Extension::permissions_did_change(Badge<ExtensionRegistry>)
 {
     read_permission_state();

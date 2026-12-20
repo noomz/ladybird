@@ -17,6 +17,7 @@
 #include <LibWebView/Application.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/ProcessManager.h>
+#include <LibWebView/SessionKey.h>
 #include <LibWebView/Utilities.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WorkerAgentManager.h>
@@ -112,7 +113,12 @@ public:
 
     Tab open(URL::URL const& url, WebView::IsPrivate is_private = WebView::IsPrivate::No)
     {
-        auto tab = WebView::HeadlessWebView::create(m_theme, { 800, 600 }, WebView::session_key_for(is_private));
+        return open(url, WebView::session_key_for(is_private));
+    }
+
+    Tab open(URL::URL const& url, WebView::SessionKey const& key)
+    {
+        auto tab = WebView::HeadlessWebView::create(m_theme, { 800, 600 }, key);
         tab->load_from_browser_ui(url);
         (void)worker_status_of(*tab);
         return tab;
@@ -342,6 +348,24 @@ static void same_url_stays_apart_in_private_and_normal_sessions(Browser& browser
     browser.wait_for_no_workers();
 }
 
+static void v7_same_url_stays_apart_in_two_containers(Browser& browser)
+{
+    auto const& containers = WebView::Application::containers();
+    auto url = browser.server().url("127.0.0.1"sv, "/page?name=containers"sv);
+    auto first_tab = browser.open(url, containers[0].id);
+    auto second_tab = browser.open(url, containers[1].id);
+
+    EXPECT_NE(first_tab->web_content_pid(), second_tab->web_content_pid());
+    EXPECT_NE(browser.worker_status_of(*first_tab).id, browser.worker_status_of(*second_tab).id);
+    EXPECT_EQ(worker_count(), 2u);
+    EXPECT(hosts_shared_worker(*first_tab));
+    EXPECT(hosts_shared_worker(*second_tab));
+
+    browser.close(move(first_tab));
+    browser.close(move(second_tab));
+    browser.wait_for_no_workers();
+}
+
 static void same_url_stays_apart_in_private_sessions_either_side_of_a_restart(Browser& browser)
 {
     auto url = browser.server().url("127.0.0.1"sv, "/page?name=restart"sv);
@@ -508,6 +532,7 @@ TEST_CASE(shared_worker_host)
     owner_in_the_host_navigates_away(browser);
     crash_of_the_host_reaches_every_owner(browser);
     same_url_stays_apart_in_private_and_normal_sessions(browser);
+    v7_same_url_stays_apart_in_two_containers(browser);
     same_url_stays_apart_in_private_sessions_either_side_of_a_restart(browser);
     cross_site_pages_never_share_a_process(browser);
     last_owner_leaves_while_the_script_is_fetched(browser, HeldScript::BeforeHeaders);
