@@ -164,11 +164,17 @@ ErrorOr<ContainerSessions::Removal> ContainerSessions::prepare_to_remove(Contain
 
 ErrorOr<void> ContainerSessions::finish_removal(ContainerId const& id)
 {
-    if (auto session = m_sessions.take(id); session.has_value())
+    auto session = m_sessions.take(id);
+    if (session.has_value())
         IndexedDBRegistry::the().remove_session((*session)->id());
 
     if (defers_deleting_data())
         return {};
+
+    // NB: A session that is still held could go on writing to the files of the container, or create them again. The
+    //     container stays marked as being deleted, so the next start that has the profile to itself deletes them.
+    if (!keeps_data_in_memory_only() && session.has_value() && (*session)->ref_count() > 1)
+        return Error::from_string_literal("Container session is still in use, so its data is deleted on the next start");
 
     auto directory = container_directory(m_data_directory, id);
     if (!keeps_data_in_memory_only() && FileSystem::exists(directory))

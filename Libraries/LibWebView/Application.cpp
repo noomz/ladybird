@@ -4825,9 +4825,8 @@ NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_containe
     // NB: What writes the data of the session is stopped before the session is dropped.
     WorkerAgentManager::the().remove_workers_without_owners_of(*session);
     auto clearing = m_request_server_manager->clear_cache_of_session(*session);
-    // NB: The clearing may already be done, and the session must not outlive its removal here either.
-    session = nullptr;
-    clearing->when_resolved([finish = move(finish)](Empty) { finish(); });
+    // NB: The clearing resolves from the RequestServers' handlers, which still hold the session until they return.
+    clearing->when_resolved([finish = move(finish)](Empty) { Core::deferred_invoke([finish] { finish(); }); });
     return promise;
 }
 

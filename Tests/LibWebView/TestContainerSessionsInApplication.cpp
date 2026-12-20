@@ -640,3 +640,25 @@ TEST_CASE(v9_remove_container_drops_session_that_has_no_request_server)
     EXPECT(TRY_OR_FAIL(remove_container(*app, container_id)) == WebView::RemoveContainerResult::Removed);
     EXPECT(!weak_session.strong_ref());
 }
+
+TEST_CASE(v9_remove_container_frees_session_whose_request_servers_were_running)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto container_directory = WebView::ContainerSessions::container_directory(app->profile().paths().data, container_id);
+
+    // NB: The RequestServer of the session holds it until the removal stops that server.
+    auto client = TRY_OR_FAIL(WebView::Application::request_server_client(*TRY_OR_FAIL(WebView::Application::session_for(container_id))));
+    RefPtr<WebView::BrowsingSession> session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    put_data_in(*session);
+    EXPECT(FileSystem::exists(container_directory));
+    auto weak_session = session->make_weak_ptr();
+    session = nullptr;
+    EXPECT(weak_session.strong_ref());
+
+    EXPECT(TRY_OR_FAIL(remove_container(*app, container_id)) == WebView::RemoveContainerResult::Removed);
+    EXPECT(!weak_session.strong_ref());
+    EXPECT(!FileSystem::exists(container_directory));
+    EXPECT(!WebView::ContainerRegistry::load(app->profile().paths().config).find(container_id).has_value());
+}
