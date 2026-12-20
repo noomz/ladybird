@@ -32,6 +32,7 @@
 #include <LibWebView/IndexedDBStore.h>
 #include <LibWebView/PermissionManager.h>
 #include <LibWebView/PersistentSession.h>
+#include <LibWebView/ProcessManager.h>
 #include <LibWebView/SessionKey.h>
 #include <LibWebView/StorageJar.h>
 #include <LibWebView/Utilities.h>
@@ -415,6 +416,49 @@ void set_marker_cookie(WebView::HeadlessWebView const& tab, URL::URL const& url,
     tab.session().cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
 }
 
+// The pid of the spare WebContent process, once the browser has one.
+pid_t wait_for_spare_web_content_process()
+{
+    Optional<pid_t> spare_pid;
+    Core::EventLoop::current().spin_until([&] {
+        WebView::Application::process_manager().for_each_process([&](WebView::Process& process) {
+            if (process.type() == WebView::ProcessType::WebContent && process.title() == "(spare)"_utf16)
+                spare_pid = process.pid();
+        });
+        return spare_pid.has_value();
+    });
+    return *spare_pid;
+}
+
+}
+
+TEST_CASE(v4_container_tab_skips_spare)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme = load_test_theme();
+
+    // NB: Spare processes are off by default.
+    auto tab_settings = app->settings().tab_settings();
+    tab_settings.keep_spare_web_content_process = true;
+    app->settings().set_tab_settings(tab_settings);
+
+    // A tab of the default session makes the browser launch a spare.
+    auto first_tab = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    auto spare_pid = wait_for_spare_web_content_process();
+
+    // NB: The event loop does not run between creating a tab and reading its pid, so a spare taken by the tab
+    //     would not yet have been replaced.
+    auto const& containers = WebView::Application::containers();
+    for (WebView::SessionKey key : { WebView::SessionKey { containers[0].id }, WebView::SessionKey { WebView::PrivateSession {} } }) {
+        auto tab = WebView::HeadlessWebView::create(theme, { 800, 600 }, key);
+        EXPECT_NE(tab->web_content_pid(), spare_pid);
+        EXPECT_EQ(wait_for_spare_web_content_process(), spare_pid);
+    }
+
+    // The spare was there to take all along: the next tab of the default session takes it.
+    auto second_tab = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    EXPECT_EQ(second_tab->web_content_pid(), spare_pid);
 }
 
 TEST_CASE(v2_cookie_change_notice_stays_in_its_session)
