@@ -20,6 +20,8 @@
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/Container.h>
+#include <LibWebView/ContainerRegistry.h>
+#include <LibWebView/ContainerSessions.h>
 #include <LibWebView/CookieJar.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/PermissionManager.h>
@@ -269,4 +271,72 @@ TEST_CASE(v19_permission_expiry_runs_in_container_sessions)
     timeout->start();
     Core::EventLoop::current().spin_until([&] { return gave_up || !manager.site_permission(geolocation, origin).decision.has_value(); });
     EXPECT(!gave_up);
+}
+
+namespace {
+
+// NB: Unlike a headless run, this one keeps the profile's data on disk, so a container can have data that the
+//     application has not loaded.
+class PersistentTestApplication : public Test::HeadlessApplication {
+    WEB_VIEW_APPLICATION(PersistentTestApplication)
+
+public:
+    explicit PersistentTestApplication(Optional<ByteString> ladybird_binary_path)
+        : Test::HeadlessApplication(move(ladybird_binary_path))
+    {
+    }
+
+private:
+    virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions&, WebView::WebContentOptions& web_content_options) override
+    {
+        browser_options.headless_mode = WebView::HeadlessMode::Test;
+        browser_options.disable_sql_database = WebView::DisableSQLDatabase::No;
+        web_content_options.is_test_mode = WebView::IsTestMode::Yes;
+    }
+};
+
+u64 estimate_site_data_size(WebView::Application& app)
+{
+    Optional<u64> size;
+    app.estimate_browsing_data_size_accessed_since(UnixDateTime::earliest())->when_resolved([&](WebView::Application::BrowsingDataSizes sizes) { size = sizes.total_site_data_size; });
+    Core::EventLoop::current().spin_until([&] { return size.has_value(); });
+    return *size;
+}
+
+}
+
+TEST_CASE(v19_clearing_reaches_container_that_the_application_has_not_loaded)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<PersistentTestApplication>());
+    auto const& paths = app->profile().paths();
+    auto const& containers = WebView::Application::containers();
+    auto url = URL::Parser::basic_parse("https://dormant.example.test/"sv).release_value();
+    auto empty_profile_size = estimate_site_data_size(*app);
+
+    // NB: A test runs on a temporary profile of its own, so the data that an earlier run of the browser left in a
+    //     container is written to the container's directory here, without the application loading the container.
+    auto leave_cookie_in = [&](WebView::ContainerId const& container_id) {
+        WebView::ContainerSessions earlier_run {
+            WebView::ContainerRegistry::load(paths.config),
+            paths.data,
+            { .disable_sql_database = WebView::DisableSQLDatabase::No, .might_share_profile = true, .previous_session_cookies = WebView::CookieJar::PreviousSessionCookies::Discard },
+        };
+        auto session = MUST(earlier_run.session_for(container_id));
+        auto cookie = HTTP::Cookie::parse_cookie(url, "marker=set; Max-Age=3600"sv).release_value();
+        session->cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+    };
+
+    // The estimate counts the data of one container, and the clearing then reaches the data of another, as each
+    // loads the containers it finds on disk.
+    leave_cookie_in(containers[1].id);
+    EXPECT(estimate_site_data_size(*app) > empty_profile_size);
+
+    leave_cookie_in(containers[0].id);
+    auto cleared = false;
+    app->clear_browsing_data({ .delete_site_data = WebView::Application::ClearBrowsingDataOptions::Delete::Yes })->when_resolved([&](Empty) { cleared = true; });
+    Core::EventLoop::current().spin_until([&] { return cleared; });
+
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(containers[0].id));
+    EXPECT(session->cookie_jar->get_all_cookies().is_empty());
 }
