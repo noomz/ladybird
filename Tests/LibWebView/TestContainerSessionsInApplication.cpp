@@ -518,3 +518,125 @@ TEST_CASE(v15_clear_container_data_of_shared_profile_is_deferred)
     auto registry = WebView::ContainerRegistry::load(app->profile().paths().config);
     EXPECT(registry.pending_clear().contains_slow(container_id));
 }
+
+namespace {
+
+ErrorOr<WebView::RemoveContainerResult> remove_container(WebView::Application& app, WebView::ContainerId const& id)
+{
+    Optional<WebView::RemoveContainerResult> result;
+    auto rejected = false;
+    app.remove_container(id)
+        ->when_resolved([&](WebView::RemoveContainerResult removed) { result = removed; })
+        .when_rejected([&](Error&) { rejected = true; });
+    Core::EventLoop::current().spin_until([&] { return rejected || result.has_value(); });
+    if (rejected)
+        return Error::from_string_literal("Removing the container failed");
+    return *result;
+}
+
+bool lists_container(WebView::ContainerId const& id)
+{
+    return WebView::Application::containers().first_matching([&](auto const& container) { return container.id == id; }).has_value();
+}
+
+}
+
+TEST_CASE(v9_remove_container_deletes_its_data_and_drops_its_session)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto const& paths = app->profile().paths();
+    auto containers = WebView::Application::containers();
+    auto removed_id = containers[0].id;
+    auto kept_id = containers[1].id;
+    auto removed_directory = WebView::ContainerSessions::container_directory(paths.data, removed_id);
+
+    RefPtr<WebView::BrowsingSession> removed_session = TRY_OR_FAIL(WebView::Application::session_for(removed_id));
+    auto kept_session = TRY_OR_FAIL(WebView::Application::session_for(kept_id));
+    put_data_in(*removed_session);
+    put_data_in(kept_session);
+    EXPECT(FileSystem::exists(removed_directory));
+    auto weak_session = removed_session->make_weak_ptr();
+    removed_session = nullptr;
+
+    EXPECT(TRY_OR_FAIL(remove_container(*app, removed_id)) == WebView::RemoveContainerResult::Removed);
+
+    // Nothing holds the session any more, so nothing has the files of the container open.
+    EXPECT(!weak_session.strong_ref());
+    EXPECT(!FileSystem::exists(removed_directory));
+    EXPECT(!lists_container(removed_id));
+    EXPECT_EQ(WebView::Application::containers().size(), containers.size() - 1);
+    EXPECT(WebView::Application::session_for(removed_id).is_error());
+
+    auto registry = WebView::ContainerRegistry::load(paths.config);
+    EXPECT(!registry.find(removed_id).has_value());
+    EXPECT(registry.pending_delete().is_empty());
+
+    // The other containers keep their data.
+    EXPECT_EQ(data_left_in(kept_session).size(), DATA_KIND_COUNT);
+    EXPECT(lists_container(kept_id));
+
+    // A container that is gone cannot be removed again.
+    EXPECT(remove_container(*app, removed_id).is_error());
+}
+
+TEST_CASE(v9_remove_container_waits_for_its_tabs_to_close)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto container_id = WebView::Application::containers()[0].id;
+
+    OwnPtr<ViewWithoutPage> view = TRY_OR_FAIL(ViewWithoutPage::create(theme, container_id));
+    EXPECT(remove_container(*app, container_id).is_error());
+    EXPECT(lists_container(container_id));
+    EXPECT(TRY_OR_FAIL(WebView::Application::session_for(container_id))->is_private() == WebView::IsPrivate::No);
+
+    // NB: A headless run keeps the data of containers in memory, where no other browser sees it, so it is removed now.
+    view.clear();
+    EXPECT(TRY_OR_FAIL(remove_container(*app, container_id)) == WebView::RemoveContainerResult::Removed);
+    EXPECT(!lists_container(container_id));
+    EXPECT(WebView::Application::session_for(container_id).is_error());
+}
+
+TEST_CASE(v9_remove_container_of_shared_profile_is_deferred)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<PersistentTestApplication>());
+    auto const& paths = app->profile().paths();
+    auto container_id = WebView::Application::containers()[0].id;
+    auto container_directory = WebView::ContainerSessions::container_directory(paths.data, container_id);
+    put_data_in(*TRY_OR_FAIL(WebView::Application::session_for(container_id)));
+    EXPECT(FileSystem::exists(container_directory));
+
+    EXPECT(TRY_OR_FAIL(remove_container(*app, container_id)) == WebView::RemoveContainerResult::Deferred);
+
+    // The container is gone for this browser, but its data waits for one that has the profile to itself.
+    EXPECT(!lists_container(container_id));
+    EXPECT(WebView::Application::session_for(container_id).is_error());
+    EXPECT(FileSystem::exists(container_directory));
+    EXPECT(WebView::ContainerRegistry::load(paths.config).pending_delete().contains_slow(container_id));
+
+    WebView::ContainerSessions next_exclusive_start {
+        WebView::ContainerRegistry::load(paths.config, paths.data),
+        paths.data,
+        { .disable_sql_database = WebView::DisableSQLDatabase::No, .might_share_profile = false, .previous_session_cookies = WebView::CookieJar::PreviousSessionCookies::Discard },
+    };
+    EXPECT(!FileSystem::exists(container_directory));
+    EXPECT(!next_exclusive_start.registry().find(container_id).has_value());
+}
+
+TEST_CASE(v9_remove_container_drops_session_that_has_no_request_server)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto container_id = WebView::Application::containers()[0].id;
+
+    // NB: No tab has used the session, so it has no RequestServer, and stopping them is done before it is asked.
+    RefPtr<WebView::BrowsingSession> session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    auto weak_session = session->make_weak_ptr();
+    session = nullptr;
+
+    EXPECT(TRY_OR_FAIL(remove_container(*app, container_id)) == WebView::RemoveContainerResult::Removed);
+    EXPECT(!weak_session.strong_ref());
+}

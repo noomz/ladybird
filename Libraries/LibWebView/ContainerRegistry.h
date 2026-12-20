@@ -33,6 +33,8 @@ public:
         // There was no file, so the default containers were written to a new one.
         Created,
         Loaded,
+        // There was no file, but containers had data on disk, so they were listed again in a new file.
+        Recovered,
         // The file could not be read or parsed. It is left alone, and the registry is read-only.
         Malformed,
     };
@@ -47,7 +49,14 @@ public:
         Vector<ContainerId> pending_clear;
     };
 
-    static ContainerRegistry load(ByteString config_directory, AK::Duration lock_timeout = default_lock_timeout);
+    // A profile whose Containers.json is gone, but whose containers left their directories in <data>/Containers/, gets
+    // those containers back, with their IDs, rather than new ones whose start would sweep that data away.
+    static ContainerRegistry load(ByteString config_directory, Optional<ByteString> data_directory = {}, AK::Duration lock_timeout = default_lock_timeout);
+
+    // Where the containers of a profile keep their data, each in a directory named by its ID.
+    static ByteString containers_directory(StringView data_directory);
+    // The IDs of the directories in <data>/Containers/, ordered by ID. A name that is not an ID is no container's.
+    static Vector<ContainerId> container_ids_on_disk(StringView data_directory);
 
     static Vector<Container> default_containers();
 
@@ -71,7 +80,11 @@ public:
     // browser that shares the profile does not lose its changes.
     ErrorOr<Container> create_container(String name, ContainerColor, ContainerIcon, bool is_isolated);
     ErrorOr<void> update_container(Container const&);
+    // The last step of a removal: drops the container, its sites, and what is pending for it.
     ErrorOr<void> remove_container(ContainerId const&);
+    // The first step of a removal. A container that is being deleted gets no session, and a start that has the profile
+    // to itself finishes the removal if this run does not.
+    ErrorOr<void> mark_pending_delete(ContainerId const&);
     ErrorOr<void> move_container(ContainerId const&, size_t index);
 
     // A host has at most one assignment. Assigning it again replaces the assignment where it is in the list.
@@ -84,17 +97,23 @@ public:
     // it succeeded for all of them. A failure leaves the file as it was, so that the next start tries again.
     ErrorOr<void> finish_pending_clears(Function<ErrorOr<void>(ContainerId const&)> const& clear_data);
 
+    // Calls the function, under the lock, with each container directory that is no container's or whose container is
+    // being deleted, then drops the containers that were being deleted. Only a file that is there and parses is swept,
+    // so a lost or broken file never costs a container its data. A failure leaves the file as it was.
+    ErrorOr<void> sweep(StringView data_directory, Function<ErrorOr<void>(ContainerId const&)> const& delete_data);
+
     // Reads the file again. A file that has been fixed makes a read-only registry writable again.
     ErrorOr<void> reload();
 
     Function<void()> on_change;
 
 private:
-    ContainerRegistry(ByteString path, AK::Duration lock_timeout);
+    ContainerRegistry(ByteString path, Optional<ByteString> data_directory, AK::Duration lock_timeout);
 
     ErrorOr<void> mutate(Function<ErrorOr<void>(State&)>);
 
     ByteString m_path;
+    Optional<ByteString> m_data_directory;
     AK::Duration m_lock_timeout;
     State m_state;
     LoadResult m_load_result { LoadResult::Loaded };

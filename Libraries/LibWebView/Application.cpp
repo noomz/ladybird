@@ -2245,9 +2245,15 @@ ErrorOr<NonnullRefPtr<BrowsingSession>> Application::session_for(SessionKey cons
         [](ContainerId const& id) { return the().m_container_sessions->session_for(id); });
 }
 
-Vector<Container> const& Application::containers()
+Vector<Container> Application::containers()
 {
-    return the().m_container_sessions->registry().containers();
+    auto const& registry = the().m_container_sessions->registry();
+    Vector<Container> containers;
+    for (auto const& container : registry.containers()) {
+        if (!registry.pending_delete().contains_slow(container.id))
+            containers.append(container);
+    }
+    return containers;
 }
 
 void Application::did_connect_request_server_client(int client_id, BrowsingSession& session, RequestServer::SiteBinding site_binding)
@@ -3110,7 +3116,7 @@ ErrorOr<void> Application::launch_services()
     schedule_permission_expiry();
 
     m_container_sessions = make<ContainerSessions>(
-        ContainerRegistry::load(profile().paths().config),
+        ContainerRegistry::load(profile().paths().config, profile().paths().data),
         profile().paths().data,
         PersistentSessionOptions {
             .disable_sql_database = m_browser_options.disable_sql_database,
@@ -4742,21 +4748,24 @@ void Application::apply_permission_defaults(PermissionManager& manager)
     }
 }
 
+static bool has_view_of(BrowsingSession const& session)
+{
+    auto has_view = false;
+    ViewImplementation::for_each_view([&](ViewImplementation& view) {
+        has_view = &view.session() == &session;
+        return has_view ? IterationDecision::Break : IterationDecision::Continue;
+    });
+    return has_view;
+}
+
 NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_container_data(ContainerId const& id)
 {
     auto promise = Core::Promise<ClearContainerDataResult>::construct();
 
     // NB: A tab of the container would go on writing what is cleared, so the UI closes them first.
-    if (auto session = m_container_sessions->loaded_session(id)) {
-        auto has_view = false;
-        ViewImplementation::for_each_view([&](ViewImplementation& view) {
-            has_view = &view.session() == session.ptr();
-            return has_view ? IterationDecision::Break : IterationDecision::Continue;
-        });
-        if (has_view) {
-            promise->reject(Error::from_string_literal("Container has open tabs"));
-            return promise;
-        }
+    if (auto session = m_container_sessions->loaded_session(id); session && has_view_of(*session)) {
+        promise->reject(Error::from_string_literal("Container has open tabs"));
+        return promise;
     }
 
     auto data = m_container_sessions->prepare_to_clear_data(id);
@@ -4776,6 +4785,49 @@ NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_contai
         ContainerSessions::wipe_stores(*session);
         promise->resolve(ClearContainerDataResult::Cleared);
     });
+    return promise;
+}
+
+NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_container(ContainerId const& id)
+{
+    auto promise = Core::Promise<RemoveContainerResult>::construct();
+
+    // NB: A tab of the container would go on writing what is deleted, so the UI closes them first.
+    if (auto session = m_container_sessions->loaded_session(id); session && has_view_of(*session)) {
+        promise->reject(Error::from_string_literal("Container has open tabs"));
+        return promise;
+    }
+
+    auto removal = m_container_sessions->prepare_to_remove(id);
+    if (removal.is_error()) {
+        promise->reject(removal.release_error());
+        return promise;
+    }
+    auto [result, session] = removal.release_value();
+
+    // NB: Nothing may hold the session once it is dropped, or it would keep the files of the container open, so what
+    //     follows holds the ID alone.
+    auto finish = [this, promise, id, result] {
+        if (auto finished = m_container_sessions->finish_removal(id); finished.is_error()) {
+            promise->reject(finished.release_error());
+            return;
+        }
+        if (result == RemoveContainerResult::Removed)
+            m_request_server_manager->forget_dormant_caches_in(ContainerSessions::container_directory(profile().paths().data, id));
+        promise->resolve(result);
+    };
+
+    if (!session) {
+        finish();
+        return promise;
+    }
+
+    // NB: What writes the data of the session is stopped before the session is dropped.
+    WorkerAgentManager::the().remove_workers_without_owners_of(*session);
+    auto clearing = m_request_server_manager->clear_cache_of_session(*session);
+    // NB: The clearing may already be done, and the session must not outlive its removal here either.
+    session = nullptr;
+    clearing->when_resolved([finish = move(finish)](Empty) { finish(); });
     return promise;
 }
 

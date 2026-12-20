@@ -88,6 +88,13 @@ enum class ClearContainerDataResult : u8 {
     Deferred,
 };
 
+enum class RemoveContainerResult : u8 {
+    Removed,
+    // The profile may be in use by another browser, so the next browser that has it to itself deletes the data and the
+    // container. The container is gone from the list until then.
+    Deferred,
+};
+
 struct WEBVIEW_API Container {
     // NB: A member that is missing or of the wrong type, or a value that is not known, is an error, not a default.
     static ErrorOr<Container> from_json(JsonObject const&);

@@ -17,6 +17,7 @@
 #include <LibCore/Directory.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/File.h>
+#include <LibCore/Promise.h>
 #include <LibCore/StandardPaths.h>
 #include <LibCore/System.h>
 #include <LibCore/Timer.h>
@@ -1553,9 +1554,12 @@ TEST_CASE(v26_retry_after_delete_fails_closed)
     auto url = URL::Parser::basic_parse(ByteString::formatted("http://127.0.0.1:{}/file", server.port()));
     VERIFY(url.has_value());
 
-    // NB: A deleted container is one that the registry no longer has. The running application cannot delete one yet,
-    //     so the download is of a container that the registry never had, which it treats the same way.
-    auto deleted_container = WebView::ContainerId::generate();
+    // NB: A headless run keeps the data of containers in memory, so the container is gone as soon as it is removed.
+    auto deleted_container = WebView::Application::containers()[0].id;
+    Optional<WebView::RemoveContainerResult> removed;
+    app->remove_container(deleted_container)->when_resolved([&](WebView::RemoveContainerResult result) { removed = result; });
+    Core::EventLoop::current().spin_until([&] { return removed.has_value(); });
+    EXPECT(*removed == WebView::RemoveContainerResult::Removed);
     auto destination = LexicalPath::join(test_directory, "deleted.bin"sv);
     auto id = downloader.download_file(WebView::SessionKey { deleted_container }, *url, destination);
 

@@ -6,6 +6,8 @@
 
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
+#include <AK/LexicalPath.h>
+#include <LibCore/Directory.h>
 #include <LibCore/File.h>
 #include <LibCore/System.h>
 #include <LibTest/TemporaryDirectory.h>
@@ -45,6 +47,19 @@ static void write_file(ByteString const& path, StringView contents)
 {
     auto file = MUST(Core::File::open(path, Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
     MUST(file->write_until_depleted(contents.bytes()));
+}
+
+// NB: The data directory does not exist until something is written to it.
+static ByteString data_directory(Test::TemporaryDirectory const& directory)
+{
+    return directory.path().append("data"sv).string();
+}
+
+static ByteString make_data_directory(Test::TemporaryDirectory const& directory, StringView name)
+{
+    auto path = LexicalPath::join(ContainerRegistry::containers_directory(data_directory(directory)), name).string();
+    MUST(Core::Directory::create(path, Core::Directory::CreateDirectories::Yes));
+    return path;
 }
 
 static bool file_exists(ByteString const& path)
@@ -309,7 +324,7 @@ TEST_CASE(v14_file_broken_by_another_instance_makes_changes_read_only)
 TEST_CASE(v14_held_lock_blocks_changes)
 {
     Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
-    auto registry = ContainerRegistry::load(config_directory(directory), short_lock_timeout);
+    auto registry = ContainerRegistry::load(config_directory(directory), {}, short_lock_timeout);
     auto before = read_file(containers_path(directory));
 
     {
@@ -331,7 +346,7 @@ TEST_CASE(v14_held_lock_keeps_missing_file_unseeded)
     auto lock = MUST(Core::File::open(lock_path, Core::File::OpenMode::ReadWrite));
     EXPECT(MUST(lock->try_lock_until_closed()));
 
-    auto registry = ContainerRegistry::load(config_directory(directory), short_lock_timeout);
+    auto registry = ContainerRegistry::load(config_directory(directory), {}, short_lock_timeout);
     EXPECT(registry.is_read_only());
     EXPECT(!file_exists(containers_path(directory)));
 }
@@ -507,4 +522,155 @@ TEST_CASE(v14_assignment_to_unknown_container_is_read_only)
 TEST_CASE(v14_assignment_that_is_not_an_object_is_read_only)
 {
     expect_malformed_file_is_left_alone(R"({ "version": 1, "containers": [], "assignments": ["example.com"], "pending_delete": [] })"sv);
+}
+
+TEST_CASE(v9_missing_file_recovers_containers_from_their_directories)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    // NB: Out of order, so that the recovered list is seen to be ordered by ID.
+    make_data_directory(directory, "7c9e6679-7425-40de-944b-e07fc1f90ae7"sv);
+    make_data_directory(directory, "0f8fad5b-d9cb-469f-a165-70867728950e"sv);
+    auto notes = make_data_directory(directory, "notes"sv);
+
+    auto registry = ContainerRegistry::load(config_directory(directory), data_directory(directory));
+
+    EXPECT_EQ(registry.load_result(), ContainerRegistry::LoadResult::Recovered);
+    EXPECT(!registry.is_read_only());
+    auto const& containers = registry.containers();
+    EXPECT_EQ(containers.size(), 2u);
+    EXPECT_EQ(containers[0].id.to_string(), "0f8fad5b-d9cb-469f-a165-70867728950e"sv);
+    EXPECT_EQ(containers[0].name, "Recovered 1"sv);
+    EXPECT_EQ(containers[1].id.to_string(), "7c9e6679-7425-40de-944b-e07fc1f90ae7"sv);
+    EXPECT_EQ(containers[1].name, "Recovered 2"sv);
+
+    // The recovered containers are written down, so the next start loads them as they are.
+    auto reloaded = ContainerRegistry::load(config_directory(directory), data_directory(directory));
+    EXPECT_EQ(reloaded.load_result(), ContainerRegistry::LoadResult::Loaded);
+    EXPECT(reloaded.containers() == containers);
+    EXPECT(file_exists(notes));
+}
+
+TEST_CASE(v9_missing_file_without_container_directories_seeds_defaults)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    make_data_directory(directory, "notes"sv);
+
+    auto registry = ContainerRegistry::load(config_directory(directory), data_directory(directory));
+
+    EXPECT_EQ(registry.load_result(), ContainerRegistry::LoadResult::Created);
+    EXPECT_EQ(registry.containers().size(), 4u);
+    EXPECT_EQ(registry.containers()[0].name, "Personal"sv);
+}
+
+TEST_CASE(v9_mark_pending_delete_is_persisted_and_blocks_new_sites)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    auto removed = registry.containers()[0].id;
+
+    EXPECT(registry.mark_pending_delete(WebView::ContainerId::generate()).is_error());
+    TRY_OR_FAIL(registry.mark_pending_delete(removed));
+    TRY_OR_FAIL(registry.mark_pending_delete(removed));
+    EXPECT_EQ(registry.pending_delete().size(), 1u);
+    EXPECT(registry.set_assignment("example.com"sv, removed, true).is_error());
+
+    // The container stays listed until its removal is done, so that a later start can finish it.
+    auto reloaded = ContainerRegistry::load(config_directory(directory));
+    EXPECT_EQ(reloaded.pending_delete(), Vector { removed });
+    EXPECT(reloaded.find(removed).has_value());
+}
+
+static constexpr auto file_for_sweep = R"({
+    "version": 1,
+    "containers": [
+        { "id": "0f8fad5b-d9cb-469f-a165-70867728950e", "name": "Work", "color": "orange", "icon": "briefcase", "is_isolated": false },
+        { "id": "16fd2706-8baf-433b-82eb-8c7fada847da", "name": "Old", "color": "red", "icon": "circle", "is_isolated": false }
+    ],
+    "assignments": [
+        { "host_key": "work.example", "container": "0f8fad5b-d9cb-469f-a165-70867728950e", "never_ask": true },
+        { "host_key": "old.example", "container": "16fd2706-8baf-433b-82eb-8c7fada847da", "never_ask": true }
+    ],
+    "pending_delete": ["16fd2706-8baf-433b-82eb-8c7fada847da"],
+    "pending_clear": ["16fd2706-8baf-433b-82eb-8c7fada847da"]
+})"sv;
+
+static Vector<ByteString> sweep_ids(ContainerRegistry& registry, Test::TemporaryDirectory const& directory, ErrorOr<void>* result = nullptr)
+{
+    Vector<ByteString> deleted;
+    auto sweep_result = registry.sweep(data_directory(directory), [&](WebView::ContainerId const& id) -> ErrorOr<void> {
+        deleted.append(id.to_string().to_byte_string());
+        return {};
+    });
+    if (result)
+        *result = move(sweep_result);
+    return deleted;
+}
+
+TEST_CASE(v9_sweep_deletes_data_of_containers_gone_or_being_deleted)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), file_for_sweep);
+    make_data_directory(directory, "0f8fad5b-d9cb-469f-a165-70867728950e"sv);
+    make_data_directory(directory, "16fd2706-8baf-433b-82eb-8c7fada847da"sv);
+    make_data_directory(directory, "7c9e6679-7425-40de-944b-e07fc1f90ae7"sv);
+    make_data_directory(directory, "notes"sv);
+    auto registry = ContainerRegistry::load(config_directory(directory), data_directory(directory));
+
+    ErrorOr<void> result;
+    auto deleted = sweep_ids(registry, directory, &result);
+    EXPECT(!result.is_error());
+
+    // The container being deleted and the directory that no container has; never a live container or another name.
+    EXPECT_EQ(deleted, (Vector<ByteString> { "16fd2706-8baf-433b-82eb-8c7fada847da", "7c9e6679-7425-40de-944b-e07fc1f90ae7" }));
+
+    auto reloaded = ContainerRegistry::load(config_directory(directory));
+    EXPECT_EQ(reloaded.containers().size(), 1u);
+    EXPECT_EQ(reloaded.containers()[0].name, "Work"sv);
+    EXPECT_EQ(reloaded.assignments().size(), 1u);
+    EXPECT_EQ(reloaded.assignments()[0].host_key, "work.example"sv);
+    EXPECT(reloaded.pending_delete().is_empty());
+    EXPECT(reloaded.pending_clear().is_empty());
+}
+
+TEST_CASE(v9_sweep_failure_keeps_removal_pending)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), file_for_sweep);
+    make_data_directory(directory, "16fd2706-8baf-433b-82eb-8c7fada847da"sv);
+    auto registry = ContainerRegistry::load(config_directory(directory), data_directory(directory));
+    auto before = read_text(containers_path(directory));
+
+    auto result = registry.sweep(data_directory(directory), [](auto const&) -> ErrorOr<void> { return Error::from_string_literal("disk"); });
+
+    EXPECT(result.is_error());
+    EXPECT_EQ(read_text(containers_path(directory)), before);
+}
+
+TEST_CASE(v9_malformed_registry_never_sweeps)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), "{"sv);
+    make_data_directory(directory, "16fd2706-8baf-433b-82eb-8c7fada847da"sv);
+    auto registry = ContainerRegistry::load(config_directory(directory), data_directory(directory));
+    EXPECT(registry.is_read_only());
+
+    ErrorOr<void> result;
+    EXPECT(sweep_ids(registry, directory, &result).is_empty());
+    EXPECT(result.is_error());
+    EXPECT_EQ(read_text(containers_path(directory)), "{"sv);
+}
+
+TEST_CASE(v9_sweep_never_runs_on_a_file_that_is_gone)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), file_for_sweep);
+    make_data_directory(directory, "0f8fad5b-d9cb-469f-a165-70867728950e"sv);
+    auto registry = ContainerRegistry::load(config_directory(directory), data_directory(directory));
+    MUST(Core::System::unlink(containers_path(directory)));
+
+    // NB: What was read before still lists Work, but the sweep goes by the file alone.
+    ErrorOr<void> result;
+    EXPECT(sweep_ids(registry, directory, &result).is_empty());
+    EXPECT(result.is_error());
+    EXPECT(!file_exists(containers_path(directory)));
 }

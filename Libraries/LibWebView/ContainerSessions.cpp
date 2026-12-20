@@ -25,13 +25,32 @@ ContainerSessions::ContainerSessions(ContainerRegistry registry, ByteString data
     , m_options(options)
 {
     // NB: No session exists yet, so nothing has the files of a container open.
-    if (!m_options.might_share_profile && !keeps_data_in_memory_only() && !m_registry.pending_clear().is_empty())
-        finish_pending_clears();
+    if (!defers_deleting_data() && !keeps_data_in_memory_only()) {
+        sweep();
+        if (!m_registry.pending_clear().is_empty())
+            finish_pending_clears();
+    }
 }
 
 bool ContainerSessions::keeps_data_in_memory_only() const
 {
     return m_registry.is_read_only() || m_options.disable_sql_database == DisableSQLDatabase::Yes;
+}
+
+// NB: Another browser may have the files of a container open, so they are left for one that has the profile to itself.
+//     A session that keeps nothing on disk has nothing to leave.
+bool ContainerSessions::defers_deleting_data() const
+{
+    return m_options.might_share_profile && !keeps_data_in_memory_only();
+}
+
+void ContainerSessions::sweep()
+{
+    auto result = m_registry.sweep(m_data_directory, [&](ContainerId const& id) {
+        return FileSystem::remove(container_directory(m_data_directory, id), FileSystem::RecursionMode::Allowed);
+    });
+    if (result.is_error())
+        warnln("Unable to delete the data of containers that are gone: {}", result.error());
 }
 
 void ContainerSessions::finish_pending_clears()
@@ -48,7 +67,7 @@ void ContainerSessions::finish_pending_clears()
 
 ByteString ContainerSessions::container_directory(StringView data_directory, ContainerId const& id)
 {
-    return LexicalPath::join(data_directory, "Containers"sv, id.to_string()).string();
+    return LexicalPath::join(ContainerRegistry::containers_directory(data_directory), id.to_string()).string();
 }
 
 static ByteString cache_directory_in(StringView container_directory)
@@ -59,7 +78,7 @@ static ByteString cache_directory_in(StringView container_directory)
 Vector<ByteString> ContainerSessions::cache_directories(StringView data_directory)
 {
     Vector<ByteString> directories;
-    Core::DirIterator iterator(LexicalPath::join(data_directory, "Containers"sv).string(), Core::DirIterator::SkipParentAndBaseDir);
+    Core::DirIterator iterator(ContainerRegistry::containers_directory(data_directory), Core::DirIterator::SkipParentAndBaseDir);
     while (iterator.has_next())
         directories.append(cache_directory_in(iterator.next_full_path()));
     return directories;
@@ -117,9 +136,7 @@ ErrorOr<ContainerSessions::DataToClear> ContainerSessions::prepare_to_clear_data
     if (m_registry.pending_delete().contains_slow(id))
         return Error::from_string_literal("Container is being deleted");
 
-    // NB: Another browser may have the files of the container open, so they are left for one that has the profile to
-    //     itself. A session that keeps nothing on disk is cleared right away, as no other browser can see it.
-    if (m_options.might_share_profile && !keeps_data_in_memory_only()) {
+    if (defers_deleting_data()) {
         TRY(m_registry.mark_pending_clear(id));
         return DataToClear { .result = ClearContainerDataResult::Deferred, .session = nullptr };
     }
@@ -133,6 +150,30 @@ ErrorOr<ContainerSessions::DataToClear> ContainerSessions::prepare_to_clear_data
 
     auto session = TRY(session_for(id));
     return DataToClear { .result = ClearContainerDataResult::Cleared, .session = move(session) };
+}
+
+ErrorOr<ContainerSessions::Removal> ContainerSessions::prepare_to_remove(ContainerId const& id)
+{
+    if (!m_registry.find(id).has_value())
+        return Error::from_string_literal("Container does not exist");
+
+    TRY(m_registry.mark_pending_delete(id));
+    auto result = defers_deleting_data() ? RemoveContainerResult::Deferred : RemoveContainerResult::Removed;
+    return Removal { .result = result, .session = loaded_session(id) };
+}
+
+ErrorOr<void> ContainerSessions::finish_removal(ContainerId const& id)
+{
+    if (auto session = m_sessions.take(id); session.has_value())
+        IndexedDBRegistry::the().remove_session((*session)->id());
+
+    if (defers_deleting_data())
+        return {};
+
+    auto directory = container_directory(m_data_directory, id);
+    if (!keeps_data_in_memory_only() && FileSystem::exists(directory))
+        TRY(FileSystem::remove(directory, FileSystem::RecursionMode::Allowed));
+    return m_registry.remove_container(id);
 }
 
 void ContainerSessions::wipe_stores(BrowsingSession& session)

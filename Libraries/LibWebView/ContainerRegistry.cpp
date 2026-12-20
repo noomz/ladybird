@@ -7,9 +7,12 @@
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
 #include <AK/LexicalPath.h>
+#include <AK/QuickSort.h>
+#include <LibCore/DirIterator.h>
 #include <LibCore/Directory.h>
 #include <LibCore/File.h>
 #include <LibCore/System.h>
+#include <LibFileSystem/FileSystem.h>
 #include <LibWebView/ContainerRegistry.h>
 
 namespace WebView {
@@ -187,17 +190,52 @@ Vector<Container> ContainerRegistry::default_containers()
     };
 }
 
-ContainerRegistry ContainerRegistry::load(ByteString config_directory, AK::Duration lock_timeout)
+ContainerRegistry ContainerRegistry::load(ByteString config_directory, Optional<ByteString> data_directory, AK::Duration lock_timeout)
 {
-    ContainerRegistry registry { LexicalPath::join(config_directory, containers_file_name).string(), lock_timeout };
+    ContainerRegistry registry { LexicalPath::join(config_directory, containers_file_name).string(), move(data_directory), lock_timeout };
     (void)registry.reload();
     return registry;
 }
 
-ContainerRegistry::ContainerRegistry(ByteString path, AK::Duration lock_timeout)
+ContainerRegistry::ContainerRegistry(ByteString path, Optional<ByteString> data_directory, AK::Duration lock_timeout)
     : m_path(move(path))
+    , m_data_directory(move(data_directory))
     , m_lock_timeout(lock_timeout)
 {
+}
+
+ByteString ContainerRegistry::containers_directory(StringView data_directory)
+{
+    return LexicalPath::join(data_directory, "Containers"sv).string();
+}
+
+Vector<ContainerId> ContainerRegistry::container_ids_on_disk(StringView data_directory)
+{
+    Vector<ContainerId> ids;
+    Core::DirIterator iterator(containers_directory(data_directory), Core::DirIterator::SkipParentAndBaseDir);
+    while (iterator.has_next()) {
+        auto path = iterator.next_full_path();
+        auto id = ContainerId::from_string(LexicalPath::basename(path));
+        if (id.has_value() && FileSystem::is_directory(path))
+            ids.append(id.release_value());
+    }
+    quick_sort(ids, [](auto const& a, auto const& b) { return a.to_string() < b.to_string(); });
+    return ids;
+}
+
+static Vector<Container> recovered_containers(Vector<ContainerId> ids)
+{
+    Vector<Container> containers;
+    for (auto& id : ids) {
+        containers.append({
+            .id = move(id),
+            .name = MUST(String::formatted("Recovered {}", containers.size() + 1)),
+            .color = ContainerColor::Toolbar,
+            .icon = ContainerIcon::Circle,
+            .is_isolated = false,
+        });
+    }
+    return containers;
 }
 
 ByteString ContainerRegistry::lock_path() const
@@ -234,11 +272,16 @@ ErrorOr<void> ContainerRegistry::reload()
             return LoadResult::Loaded;
         }
 
-        // NB: The file is looked for again under the lock, so two browsers that start together do not both seed it.
-        State state { .containers = default_containers(), .assignments = {}, .pending_delete = {}, .pending_clear = {} };
+        // NB: The file is looked for again under the lock, so two browsers that start together do not both seed it. Nor
+        //     is it seeded while containers have data on disk, as new IDs would make the next start sweep that data.
+        auto ids_on_disk = m_data_directory.has_value() ? container_ids_on_disk(*m_data_directory) : Vector<ContainerId> {};
+        auto is_recovered = !ids_on_disk.is_empty();
+        auto containers = is_recovered ? recovered_containers(move(ids_on_disk)) : default_containers();
+
+        State state { .containers = move(containers), .assignments = {}, .pending_delete = {}, .pending_clear = {} };
         TRY(write_state(m_path, state));
         m_state = move(state);
-        return LoadResult::Created;
+        return is_recovered ? LoadResult::Recovered : LoadResult::Created;
     }();
 
     if (result.is_error()) {
@@ -395,6 +438,56 @@ ErrorOr<void> ContainerRegistry::remove_assignment(StringView host_key)
         state.assignments.remove(*index);
         return {};
     });
+}
+
+ErrorOr<void> ContainerRegistry::mark_pending_delete(ContainerId const& id)
+{
+    return mutate([&](State& state) -> ErrorOr<void> {
+        if (!index_of(state, id).has_value())
+            return Error::from_string_literal("Container does not exist");
+        if (!state.pending_delete.contains_slow(id))
+            state.pending_delete.append(id);
+        return {};
+    });
+}
+
+ErrorOr<void> ContainerRegistry::sweep(StringView data_directory, Function<ErrorOr<void>(ContainerId const&)> const& delete_data)
+{
+    if (m_is_read_only)
+        return Error::from_string_literal("Containers are read-only until the containers file is fixed");
+
+    auto lock = TRY(take_lock(lock_path(), m_lock_timeout));
+
+    // NB: Unlike a change, the sweep never falls back to what was read before: it deletes what the file does not list.
+    auto read_result = read_state(m_path);
+    if (read_result.is_error()) {
+        warnln("Unable to read {}, so containers cannot be changed until it is fixed: {}", m_path, read_result.error());
+        m_load_result = LoadResult::Malformed;
+        m_is_read_only = true;
+        return read_result.release_error();
+    }
+    if (!read_result.value().has_value())
+        return Error::from_string_literal("Containers file is gone, so nothing is swept");
+    auto state = read_result.release_value().release_value();
+
+    for (auto const& id : container_ids_on_disk(data_directory)) {
+        if (!index_of(state, id).has_value() || state.pending_delete.contains_slow(id))
+            TRY(delete_data(id));
+    }
+
+    if (!state.pending_delete.is_empty()) {
+        auto is_deleted = [&](ContainerId const& id) { return state.pending_delete.contains_slow(id); };
+        state.containers.remove_all_matching([&](auto const& container) { return is_deleted(container.id); });
+        state.assignments.remove_all_matching([&](auto const& assignment) { return is_deleted(assignment.container); });
+        state.pending_clear.remove_all_matching(is_deleted);
+        state.pending_delete.clear();
+        TRY(write_state(m_path, state));
+    }
+
+    m_state = move(state);
+    if (on_change)
+        on_change();
+    return {};
 }
 
 ErrorOr<void> ContainerRegistry::mark_pending_clear(ContainerId const& id)

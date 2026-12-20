@@ -285,7 +285,7 @@ TEST_CASE(v15_shared_profile_defers_clear_to_next_exclusive_start)
     }
     EXPECT(FileSystem::exists(work_directory));
 
-    // The data of a container that is being deleted is left to its removal.
+    // The data of a container that is being deleted is left to its removal, which the sweep finishes.
     MUST(Core::Directory::create(deleted_directory, Core::Directory::CreateDirectories::Yes));
 
     // Another browser that may share the profile leaves the clearing for later too.
@@ -299,7 +299,8 @@ TEST_CASE(v15_shared_profile_defers_clear_to_next_exclusive_start)
     exclusive_options.might_share_profile = false;
     auto exclusive = sessions_in(directory, exclusive_options);
     EXPECT(!FileSystem::exists(work_directory));
-    EXPECT(FileSystem::exists(deleted_directory));
+    EXPECT(!FileSystem::exists(deleted_directory));
+    EXPECT(!exclusive.registry().find(id(deleted_id)).has_value());
     EXPECT(exclusive.registry().pending_clear().is_empty());
     EXPECT(exclusive.registry().find(id(work_id)).has_value());
     auto assignment = exclusive.registry().assignment_for_host_key("clear.example.test"sv);
@@ -337,4 +338,127 @@ TEST_CASE(v15_read_only_registry_clears_in_memory)
     EXPECT(data.result == WebView::ClearContainerDataResult::Cleared);
     EXPECT_EQ(data.session.ptr(), session.ptr());
     EXPECT(!FileSystem::exists(data_directory(directory)));
+}
+
+static WebView::PersistentSessionOptions exclusive_test_options()
+{
+    auto options = test_options();
+    options.might_share_profile = false;
+    return options;
+}
+
+static ByteString make_container_directory(Test::TemporaryDirectory const& directory, StringView container_id)
+{
+    auto path = ContainerSessions::container_directory(data_directory(directory), id(container_id));
+    MUST(Core::Directory::create(path, Core::Directory::CreateDirectories::Yes));
+    return path;
+}
+
+TEST_CASE(v9_exclusive_start_finishes_removal_interrupted_at_any_step)
+{
+    // Interrupted after the container was marked, before its directory was deleted; and a directory no container has,
+    // as a container whose removal was written down before its directory went.
+    {
+        Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+        write_containers_file(directory, file_with_pending_delete);
+        auto work_directory = make_container_directory(directory, work_id);
+        auto deleted_directory = make_container_directory(directory, deleted_id);
+        auto orphan_directory = make_container_directory(directory, unknown_id);
+
+        auto sessions = sessions_in(directory, exclusive_test_options());
+
+        EXPECT(FileSystem::exists(work_directory));
+        EXPECT(!FileSystem::exists(deleted_directory));
+        EXPECT(!FileSystem::exists(orphan_directory));
+        EXPECT(!sessions.registry().find(id(deleted_id)).has_value());
+        EXPECT(sessions.registry().pending_delete().is_empty());
+        EXPECT(ContainerRegistry::load(config_directory(directory)).pending_delete().is_empty());
+    }
+
+    // Interrupted after the directory was deleted, before the container was dropped.
+    {
+        Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+        write_containers_file(directory, file_with_pending_delete);
+
+        auto sessions = sessions_in(directory, exclusive_test_options());
+
+        EXPECT(!sessions.registry().find(id(deleted_id)).has_value());
+        EXPECT(sessions.registry().find(id(work_id)).has_value());
+        EXPECT(ContainerRegistry::load(config_directory(directory)).pending_delete().is_empty());
+    }
+}
+
+TEST_CASE(v9_malformed_registry_never_sweeps)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    write_containers_file(directory, "{"sv);
+    auto work_directory = make_container_directory(directory, work_id);
+
+    auto sessions = sessions_in(directory, exclusive_test_options());
+
+    EXPECT(sessions.registry().is_read_only());
+    EXPECT(FileSystem::exists(work_directory));
+}
+
+TEST_CASE(v9_shared_profile_start_never_sweeps)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    write_containers_file(directory, file_with_pending_delete);
+    auto deleted_directory = make_container_directory(directory, deleted_id);
+    auto orphan_directory = make_container_directory(directory, unknown_id);
+
+    auto sessions = sessions_in(directory);
+
+    EXPECT(FileSystem::exists(deleted_directory));
+    EXPECT(FileSystem::exists(orphan_directory));
+    EXPECT(sessions.registry().pending_delete().contains_slow(id(deleted_id)));
+}
+
+TEST_CASE(v9_shared_profile_removal_is_finished_by_next_exclusive_start)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    auto container_id = ContainerId::generate();
+    ByteString container_directory;
+
+    {
+        auto shared = sessions_in(directory);
+        container_id = shared.registry().containers()[0].id;
+        container_directory = ContainerSessions::container_directory(data_directory(directory), container_id);
+        auto session = TRY_OR_FAIL(shared.session_for(container_id));
+        EXPECT(FileSystem::exists(container_directory));
+        auto weak_session = session->make_weak_ptr();
+
+        EXPECT(shared.prepare_to_remove(ContainerId::generate()).is_error());
+        auto removal = TRY_OR_FAIL(shared.prepare_to_remove(container_id));
+        EXPECT(removal.result == WebView::RemoveContainerResult::Deferred);
+        EXPECT_EQ(removal.session.ptr(), session.ptr());
+        removal.session = nullptr;
+
+        // The container is being deleted, so it gets no session from now on.
+        EXPECT(shared.session_for(container_id).is_error());
+        EXPECT(shared.prepare_to_clear_data(container_id).is_error());
+
+        TRY_OR_FAIL(shared.finish_removal(container_id));
+        EXPECT(!shared.loaded_session(container_id));
+        session = shared.session_for(shared.registry().containers()[1].id).release_value();
+        EXPECT(!weak_session.strong_ref());
+
+        // Another browser may have the files open, so they stay, and so does the container until they are gone.
+        EXPECT(FileSystem::exists(container_directory));
+        EXPECT(shared.registry().find(container_id).has_value());
+    }
+
+    auto exclusive = sessions_in(directory, exclusive_test_options());
+    EXPECT(!FileSystem::exists(container_directory));
+    EXPECT(!exclusive.registry().find(container_id).has_value());
+}
+
+TEST_CASE(v9_read_only_registry_removes_nothing)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    write_containers_file(directory, "{"sv);
+    auto sessions = sessions_in(directory);
+
+    EXPECT(sessions.prepare_to_remove(sessions.registry().containers()[0].id).is_error());
+    EXPECT_EQ(sessions.registry().containers().size(), 4u);
 }

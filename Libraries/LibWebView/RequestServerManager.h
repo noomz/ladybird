@@ -161,6 +161,8 @@ public:
     // Clears the whole disk cache of the session, then retires its RequestServers, so that the next ones start without
     // the certificates it trusted.
     NonnullRefPtr<Core::Promise<Empty>> clear_cache_of_session(BrowsingSession&);
+    // Forgets the dormant caches kept in a directory that was deleted, so that they no longer count against the limit.
+    void forget_dormant_caches_in(StringView directory);
 
     bool uses_site_request_servers() const { return m_maximum_site_instances > 0; }
 

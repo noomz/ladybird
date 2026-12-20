@@ -28,8 +28,8 @@ class WEBVIEW_API ContainerSessions {
 public:
     AK_ALLOC_WITH_KMALLOC;
 
-    // A profile that no other browser may be using first has the data of each container cleared whose clearing was
-    // deferred.
+    // A profile that no other browser may be using is first swept of the data of containers that are gone or being
+    // deleted, then has the data of each container cleared whose clearing was deferred.
     ContainerSessions(ContainerRegistry, ByteString data_directory, PersistentSessionOptions);
 
     static ByteString container_directory(StringView data_directory, ContainerId const&);
@@ -56,6 +56,17 @@ public:
     };
     ErrorOr<DataToClear> prepare_to_clear_data(ContainerId const&);
 
+    // What removing a container needs: the session to stop, if it was created. The container is marked as being deleted
+    // first, so that it gets no session from now on, and a later start finishes what this run does not.
+    struct Removal {
+        RemoveContainerResult result;
+        RefPtr<BrowsingSession> session;
+    };
+    ErrorOr<Removal> prepare_to_remove(ContainerId const&);
+    // Drops the session of the container, then, unless another browser may be using the profile, deletes its directory
+    // and the container. What uses the session must be stopped first, as nothing may hold it once it is dropped.
+    ErrorOr<void> finish_removal(ContainerId const&);
+
     // Wipes what each store of the session keeps, in memory and on disk. The disk cache is left to its RequestServers.
     static void wipe_stores(BrowsingSession&);
 
@@ -70,6 +81,8 @@ public:
 
 private:
     bool keeps_data_in_memory_only() const;
+    bool defers_deleting_data() const;
+    void sweep();
     void finish_pending_clears();
 
     ContainerRegistry m_registry;

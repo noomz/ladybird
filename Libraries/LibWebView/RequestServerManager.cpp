@@ -751,6 +751,14 @@ NonnullRefPtr<Core::Promise<Empty>> RequestServerManager::clear_cache_of_session
     return clearing->promise;
 }
 
+void RequestServerManager::forget_dormant_caches_in(StringView directory)
+{
+    if (!m_dormant_site_caches.has_value())
+        return;
+    auto prefix = ByteString::formatted("{}/", directory);
+    m_dormant_site_caches->remove_all_matching([&](auto const& path, auto const&) { return path.starts_with(prefix); });
+}
+
 HashMap<ByteString, RequestServerManager::DormantSiteCache>& RequestServerManager::dormant_site_caches()
 {
     if (!m_dormant_site_caches.has_value()) {

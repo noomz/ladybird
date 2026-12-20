@@ -367,9 +367,12 @@ public:
     static ErrorOr<ViewSession> session_for_new_view(SessionKey const&);
     // NB: A container that does not exist or is being deleted has no session, and is never replaced by another one.
     static ErrorOr<NonnullRefPtr<BrowsingSession>> session_for(SessionKey const&);
-    static Vector<Container> const& containers();
+    // NB: A container that is being deleted is not listed, though another browser may be using it until it is gone.
+    static Vector<Container> containers();
     // Clears what the container keeps, but neither the container nor its sites. Its tabs must be closed first.
     NonnullRefPtr<Core::Promise<ClearContainerDataResult>> clear_container_data(ContainerId const&);
+    // Removes the container, its sites, and what it keeps. Its tabs must be closed first.
+    NonnullRefPtr<Core::Promise<RemoveContainerResult>> remove_container(ContainerId const&);
 
     // Whether the windows and tabs of this run are kept for the next one. A headless run, a browser that WebDriver drives,
     // and one that logs process statistics never join a browser already running on their profile, so they keep none.
