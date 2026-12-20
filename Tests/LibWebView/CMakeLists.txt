@@ -1,4 +1,5 @@
 ladybird_python_test(test-private-window-options.py ARGS $<TARGET_FILE:ladybird>)
+ladybird_python_test(${LADYBIRD_SOURCE_DIR}/Meta/check-session-filters.py NAME check_session_filters)
 
 if (BUILD_TESTING AND NOT WIN32)
     if (APPLE OR LINUX)
