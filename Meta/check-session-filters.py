@@ -73,19 +73,15 @@ POLICY = {
         1,
         "a private download is not marked with its origin",
     ),
-    ("Libraries/LibWebView/FileDownloader.cpp", "download->is_private == IsPrivate::Yes"): (
-        1,
-        "a private download is not kept to resume",
-    ),
-    ("Libraries/LibWebView/FileDownloader.cpp", "download.is_private == IsPrivate::No"): (
+    ("Libraries/LibWebView/FileDownloader.cpp", "download.is_private() == IsPrivate::No"): (
         1,
         "a private session leaves no record of its downloads",
     ),
-    ("Libraries/LibWebView/FileDownloader.cpp", "download.is_private == is_private"): (
+    ("Libraries/LibWebView/FileDownloader.cpp", "download.is_private() == is_private"): (
         1,
         "the download list is shared by the default session and the containers (SPEC §C), and kept apart from the private one",
     ),
-    ("Libraries/LibWebView/FileDownloader.cpp", "download.is_private == *only_of_session"): (
+    ("Libraries/LibWebView/FileDownloader.cpp", "download.is_private() == *only_of_session"): (
         1,
         "the download list is shared by the default session and the containers (SPEC §C), and kept apart from the private one",
     ),

@@ -50,6 +50,7 @@ Ladybird fork: per-tab containers = named, colored, persistent isolated Browsing
 - I.ui-qt: File ▸ New Container Tab ▸; long-press/right-click new-tab button → container menu; link ctx menu Open Link in New Container Tab ▸; tab ctx menu Reopen in Container ▸; URL-bar container label + "Always open this site in…"; Ctrl+Shift+1…9,0 → new tab in container n; tab color line.
 - I.sessions-db: `UI/Qt/SessionStore` Sessions DB: tab row gains nullable `container_id`; `RestoredSessionTab.container_id: Optional<ContainerId>`.
 - I.download: `WebView::Download` carries SessionKey; `FileDownloader` resolves RequestServer by session, ⊥ IsPrivate (`FileDownloader.cpp:252,641`, `.h:66,104-132`).
+  - DownloadStore (default DB, upstream schema) persists + restores DefaultSession downloads only. container + private downloads ⊥ persisted. reason: `container_id` column = fork-owned DownloadStore schema v5 → collides w/ upstream v5 on rebase (§C), upstream build vetoes profile (V13). → paused/in-progress container download ⊥ survives restart; its temp file swept as orphan. LATER: fork-owned side table or file keyed by download id.
 - I.ext: (LATER) WebExtension `contextualIdentities` + `cookieStoreId` `firefox-container-<n>` through tabs, cookies, windows (`Libraries/LibWebView/Rust/src/web_extensions/`).
 
 ## §V invariants
@@ -109,7 +110,7 @@ T12|x|`open_page_for_new_tab` (`ViewImplementation.cpp:4208`, `Application.cpp:2
 T13|x|`Meta/check-session-filters.py`: list every `is_private()` compare in Libraries/LibWebView + Services; allow-list policy uses + `pending_T14` section listing current violations (worker reuse, cookie notice, BroadcastChannel, extension lookups); fail on any unlisted compare. also list LibWeb/LibWebView global registries w/o session key → .planning/registry-audit.md. wire into tests, green|V25
 T14|x|fix filters in `pending_T14` to session identity, empty that section: `WorkerAgentManager.cpp:264,604,612`, `CookieJar.cpp:878`, `WebContentClient.cpp:369`, `WebContentPage.cpp:2363`, + rest. check script green. tests worker reuse + BroadcastChannel + cookie notice across containers|V25,V7,V2
 T15|x|spare process: only default-session tab takes spare (`Application.cpp:2556,2615`). test|V4
-T16|.|downloads: `Download` carries SessionKey; FileDownloader start/retry/resume via session; deleted container → retry fails closed. test|I.download,V21
+T16|x|downloads: `Download` carries SessionKey; FileDownloader start/retry/resume via session; deleted container → retry fails closed. test|I.download,V21
 T17|.|default+private loops → ∀ live sessions per V19 list. tests clear_browsing_data + permission expiry in container|V19,V2
 T18|.|extension policy: container cookies/requests/docs hidden from extensions. test|V22
 T19|.|clear container data incl dormant container; terminate writers first; keep entry + assignments. test|V15

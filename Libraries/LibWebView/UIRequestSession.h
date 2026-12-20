@@ -10,6 +10,7 @@
 #include <LibRequests/RequestClient.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/PartitionedRequestServerClient.h>
+#include <LibWebView/SessionKey.h>
 
 namespace WebView {
 
@@ -20,14 +21,17 @@ class UIRequestSession {
 
 public:
     explicit UIRequestSession(IsPrivate is_private)
-        : UIRequestSession(is_private, is_private == IsPrivate::Yes ? Application::private_session_if_open().ptr() : nullptr)
+        : UIRequestSession(session_key_for(is_private), is_private == IsPrivate::Yes ? Application::private_session_if_open().ptr() : nullptr)
     {
     }
 
-    UIRequestSession(IsPrivate is_private, BrowsingSession* private_session)
+    UIRequestSession(SessionKey const& session_key, BrowsingSession* private_session)
     {
-        if (is_private == IsPrivate::No) {
-            m_session = Application::default_session().make_weak_ptr();
+        if (!session_key.has<PrivateSession>()) {
+            // NB: The session of a container that is gone is not found, and the requests fail then, rather than going
+            //     to another session.
+            if (auto session = Application::session_for(session_key); !session.is_error())
+                m_session = session.value()->make_weak_ptr();
         } else if (private_session) {
             m_session = private_session->make_weak_ptr();
         } else {

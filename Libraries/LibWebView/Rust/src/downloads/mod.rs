@@ -133,6 +133,8 @@ pub struct NewDownload {
     /// The downloads directory, if the destination has subdirectories supplied by an extension.
     pub temporary_directory: Option<PathBuf>,
     pub is_private: bool,
+    /// The ID of the container whose session the download uses. The downloads only tell it apart from none.
+    pub container: Option<String>,
     /// Private downloads that belong to no window have none.
     pub private_session: Option<Session>,
     pub total_size: Option<u64>,
@@ -152,6 +154,7 @@ pub struct NewDownload {
 pub struct Download {
     pub id: DownloadId,
     pub is_private: bool,
+    pub container: Option<String>,
     pub private_session: Option<u64>,
     pub url: Url,
     /// The current target after following a redirect. Keep the original URL for display and retries.
@@ -177,6 +180,12 @@ pub struct Download {
 impl Download {
     fn effective_url(&self) -> &Url {
         self.redirected_url.as_ref().unwrap_or(&self.url)
+    }
+
+    /// Private partial files cannot be restored after the browser quits. Nor can those of a container, as only the
+    /// downloads of the default session have records.
+    fn can_resume_after_quit(&self) -> bool {
+        self.can_resume && !self.is_private && self.container.is_none()
     }
 }
 
@@ -486,6 +495,7 @@ impl Downloads {
         let download = Download {
             id,
             is_private: new.is_private,
+            container: new.container,
             private_session: new.private_session.map(|session| session.id),
             url: new.url,
             redirected_url: None,
@@ -1219,8 +1229,8 @@ impl Downloads {
         self.finish_if_complete(id);
     }
 
-    /// Downloads the file again, unless its private session has ended.
-    pub fn retry(&mut self, id: DownloadId, session_has_ended: bool) {
+    /// Downloads the file again, unless there is an error as its session is gone.
+    pub fn retry(&mut self, id: DownloadId, session_error: Option<&str>) {
         let Some(entry) = self.entries.iter_mut().find(|entry| entry.download.id == id) else {
             return;
         };
@@ -1241,13 +1251,13 @@ impl Downloads {
         download.bytes_per_second = None;
         download.is_waiting_to_retry = false;
         download.created_time = UnixDateTime::now();
-        if session_has_ended {
+        if session_error.is_some() {
             entry.retry = None;
         }
         self.did_update(id);
 
-        if session_has_ended {
-            self.fail(id, "The browsing session has ended");
+        if let Some(error) = session_error {
+            self.fail(id, error);
         } else if let Some(transfer) = self.open_transfer(id) {
             transfer.can_issue_own_requests = true;
             transfer.can_restart_from_zero = true;
@@ -1269,10 +1279,9 @@ impl Downloads {
 
     /// Cancels the downloads that cannot go on in the next run of the browser.
     pub fn cancel_unresumable(&mut self) {
-        // NB: Private partial files cannot be restored.
-        for id in self.ids_where(|download| {
-            download.status == DownloadStatus::InProgress && (download.is_private || !download.can_resume)
-        }) {
+        for id in self
+            .ids_where(|download| download.status == DownloadStatus::InProgress && !download.can_resume_after_quit())
+        {
             self.cancel(id);
         }
     }

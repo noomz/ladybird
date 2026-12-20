@@ -130,13 +130,20 @@ static FFI::FfiBytes optional_ffi_bytes(Optional<StringView> string)
     return string.has_value() ? ffi_bytes(*string) : FFI::FfiBytes { nullptr, 0 };
 }
 
+static SessionKey session_key_of(FFI::FfiDownload const& download)
+{
+    if (download.container.data)
+        return ContainerId::from_string(string_view(download.container)).release_value();
+    return session_key_for(download.is_private ? IsPrivate::Yes : IsPrivate::No);
+}
+
 static FileDownloader::Download to_download(FFI::FfiDownload const& download)
 {
     URL::URL url;
     url.set_from_rust(download.url);
     return {
         .id = download.id,
-        .is_private = download.is_private ? IsPrivate::Yes : IsPrivate::No,
+        .session_key = session_key_of(download),
         .private_session_id = to_optional(download.private_session),
         .url = move(url),
         .destination = LexicalPath { string_view(download.destination) },
@@ -158,14 +165,14 @@ static FileDownloader::Download to_download(FFI::FfiDownload const& download)
 }
 
 FileDownloader::DownloadSource::DownloadSource(BrowsingSession& session)
-    : is_private(session.is_private())
-    , private_session(is_private == IsPrivate::Yes ? &session : nullptr)
+    : session_key(Application::session_key_of(session))
+    , private_session(session.is_private() == IsPrivate::Yes ? &session : nullptr)
 {
 }
 
-FileDownloader::DownloadSource::DownloadSource(IsPrivate privacy)
-    : is_private(privacy)
-    , private_session(is_private == IsPrivate::Yes ? Application::private_session_if_open() : nullptr)
+FileDownloader::DownloadSource::DownloadSource(SessionKey key)
+    : session_key(move(key))
+    , private_session(session_key.has<PrivateSession>() ? Application::private_session_if_open() : nullptr)
 {
 }
 
@@ -175,16 +182,18 @@ u64 FileDownloader::add_download(DownloadSource const& source, FFI::FfiNewDownlo
     auto session_id = session ? Optional<u64> { session->id() } : OptionalNone {};
     download.url = url.to_rust();
     download.destination = ffi_bytes(destination.string());
-    download.is_private = source.is_private == IsPrivate::Yes;
+    download.is_private = source.session_key.has<PrivateSession>();
+    if (auto const* container = source.session_key.get_pointer<ContainerId>())
+        download.container = ffi_bytes(container->to_string());
     download.private_session = to_nullable(session_id);
     download.session_has_ended = session && session->browsing_has_ended();
 
     auto id = FFI::webview_downloads_add(m_rust, &download);
     m_transfers.set(id, {
-                            .is_private = source.is_private,
+                            .session_key = source.session_key,
                             .private_session = session ? Optional<WeakPtr<BrowsingSession>> { session->make_weak_ptr() } : OptionalNone {},
                             .detached_session = download.session_has_ended ? session : nullptr,
-                            .request_session = make<UIRequestSession>(source.is_private, session.ptr()),
+                            .request_session = make<UIRequestSession>(source.session_key, session.ptr()),
                             .request_context = move(request_context),
                             .on_response_finished = {},
                             .response_timing = {},
@@ -344,7 +353,7 @@ void FileDownloader::start_request(FFI::DownloadAction const& action)
     // NB: Only a download that was restored has no session yet, which is never a private one.
     auto& transfer = m_transfers.ensure(id);
     if (!transfer.request_session)
-        transfer.request_session = make<UIRequestSession>(transfer.is_private, nullptr);
+        transfer.request_session = make<UIRequestSession>(transfer.session_key, nullptr);
     URL::URL url;
     url.set_from_rust(new_request.url);
     auto& request_context = *transfer.request_context;
@@ -479,11 +488,19 @@ void FileDownloader::retry_download(u64 id)
 
     auto& transfer = m_transfers.ensure(id);
     auto session = transfer.private_session.has_value() ? transfer.private_session->strong_ref() : nullptr;
-    auto session_has_ended = transfer.private_session.has_value() && !session;
-    if (!transfer.request_session && !session_has_ended)
-        transfer.request_session = make<UIRequestSession>(transfer.is_private, session.ptr());
+    Optional<String> session_error;
+    if (transfer.private_session.has_value() && !session)
+        session_error = "The browsing session has ended"_string;
+    // NB: A retry stays in the session of the download. When that session is gone, as that of a deleted container, the
+    //     retry fails without a request, rather than falling back to another session.
+    if (transfer.session_key.has<ContainerId>()) {
+        if (auto container_session = Application::session_for(transfer.session_key); container_session.is_error())
+            session_error = MUST(String::formatted("Unable to retry downloading file: {}", container_session.error()));
+    }
+    if (!transfer.request_session && !session_error.has_value())
+        transfer.request_session = make<UIRequestSession>(transfer.session_key, session.ptr());
     transfer.request_context->start_over();
-    FFI::webview_downloads_retry(m_rust, id, session_has_ended);
+    FFI::webview_downloads_retry(m_rust, id, optional_ffi_bytes(session_error.map([](auto const& error) { return error.bytes_as_string_view(); })));
 }
 
 void FileDownloader::pause_active_downloads()
@@ -559,7 +576,7 @@ Vector<FileDownloader::Download> FileDownloader::downloads_of_session(IsPrivate 
 {
     Vector<Download> downloads;
     for (auto& download : this->downloads()) {
-        if (!download.is_detached && download.is_private == is_private)
+        if (!download.is_detached && download.is_private() == is_private)
             downloads.append(move(download));
     }
     return downloads;

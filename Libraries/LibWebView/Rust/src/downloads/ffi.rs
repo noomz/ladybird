@@ -96,6 +96,8 @@ unsafe fn read_optional_text(text: FfiBytes) -> Option<String> {
 pub struct FfiDownload<'a> {
     pub id: u64,
     pub is_private: bool,
+    /// Null if it is of no container.
+    pub container: FfiBytes,
     pub private_session: Option<&'a u64>,
     pub url: RustUrl,
     pub redirected_url: FfiBytes,
@@ -122,6 +124,7 @@ impl<'a> From<&'a Download> for FfiDownload<'a> {
         Self {
             id: download.id.0,
             is_private: download.is_private,
+            container: optional_text(download.container.as_deref()),
             private_session: download.private_session.as_ref(),
             url: RustUrl::from_url(&download.url),
             redirected_url: optional_text(download.redirected_url.as_ref().map(|url| url.as_str())),
@@ -330,6 +333,8 @@ pub struct FfiNewDownload<'a> {
     pub destination: FfiBytes,
     pub temporary_directory: FfiBytes,
     pub is_private: bool,
+    /// Null if it is of no container.
+    pub container: FfiBytes,
     pub private_session: Option<&'a u64>,
     pub session_has_ended: bool,
     pub total_size: Option<&'a u64>,
@@ -356,6 +361,7 @@ pub unsafe extern "C" fn webview_downloads_add(downloads: &FfiDownloads, downloa
             temporary_directory: (!download.temporary_directory.as_slice().is_empty())
                 .then(|| download.temporary_directory.to_path()),
             is_private: download.is_private,
+            container: read_optional_text(download.container),
             private_session: download.private_session.map(|&id| Session {
                 id,
                 has_ended: download.session_has_ended,
@@ -500,9 +506,15 @@ pub extern "C" fn webview_downloads_command(downloads: &FfiDownloads, command: D
     });
 }
 
+/// `session_error` is null unless the session of the download is gone, which the download then fails with.
+///
+/// # Safety
+/// `session_error` must lend its bytes for the call.
 #[unsafe(no_mangle)]
-pub extern "C" fn webview_downloads_retry(downloads: &FfiDownloads, download: u64, session_has_ended: bool) {
-    downloads.handle(|downloads| downloads.retry(DownloadId(download), session_has_ended));
+pub unsafe extern "C" fn webview_downloads_retry(downloads: &FfiDownloads, download: u64, session_error: FfiBytes) {
+    // SAFETY: The caller lends the bytes.
+    let session_error = unsafe { read_optional_text(session_error) };
+    downloads.handle(|downloads| downloads.retry(DownloadId(download), session_error.as_deref()));
 }
 
 /// # Safety

@@ -20,7 +20,8 @@ static RemoteDownloads::Download download_from(Hub::DownloadState const& state)
 {
     return {
         .id = state.id,
-        .is_private = state.is_private,
+        // NB: The Hub tells the UI only whether a download is private, which is all that the UI lists downloads by.
+        .session_key = WebView::session_key_for(state.is_private),
         .url = state.url,
         .destination = LexicalPath { state.destination },
         .status = state.status,
@@ -78,7 +79,7 @@ Vector<RemoteDownloads::Download> RemoteDownloads::downloads_of_session(WebView:
 {
     Vector<Download> downloads;
     for (auto const& download : m_downloads) {
-        if (download.is_private == is_private)
+        if (download.is_private() == is_private)
             downloads.append(download);
     }
     return downloads;

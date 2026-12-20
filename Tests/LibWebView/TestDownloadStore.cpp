@@ -619,7 +619,7 @@ TEST_CASE(estimated_time_remaining)
 {
     WebView::FileDownloader::Download download {
         .id = 1,
-        .is_private = WebView::IsPrivate::No,
+        .session_key = WebView::DefaultSession {},
         .url = URL::about_blank(),
         .destination = LexicalPath { "/tmp/file"sv },
         .status = WebView::FileDownloader::DownloadStatus::InProgress,

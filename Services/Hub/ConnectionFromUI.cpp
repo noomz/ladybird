@@ -122,7 +122,7 @@ static DownloadState state_of_download(WebView::FileDownloader::Download const& 
 {
     DownloadState state;
     state.id = download.id;
-    state.is_private = download.is_private;
+    state.is_private = download.is_private();
     state.url = download.url;
     state.destination = download.destination.string();
     state.status = download.status;

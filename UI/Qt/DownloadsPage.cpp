@@ -90,7 +90,7 @@ JsonObject DownloadsPage::serialize_download(FileDownloader::Download const& dow
 // the pages of every other session.
 static bool is_download_of_session(FileDownloader::Download const& download, WebView::IsPrivate is_private)
 {
-    return download.is_private == is_private;
+    return download.is_private() == is_private;
 }
 
 DownloadsPage::DownloadsPage(u64 web_ui_id, WebView::IsPrivate is_private)

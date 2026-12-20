@@ -187,6 +187,7 @@ impl Downloads {
         let download = Download {
             id,
             is_private: false,
+            container: None,
             private_session: None,
             redirected_url: (url.as_str() != effective_url.as_str()).then_some(effective_url),
             url,
@@ -233,7 +234,7 @@ impl Downloads {
         else {
             return;
         };
-        if download.is_private || !download.can_resume || !download.status.is_active() {
+        if !download.can_resume_after_quit() || !download.status.is_active() {
             return;
         }
         let (Ok(record_id), Some(Ok(total_size))) = (i64::try_from(id.0), download.total_size.map(i64::try_from))

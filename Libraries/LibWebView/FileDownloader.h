@@ -26,6 +26,7 @@
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/DownloadRequestContext.h>
 #include <LibWebView/Forward.h>
+#include <LibWebView/SessionKey.h>
 
 namespace WebView {
 
@@ -68,8 +69,11 @@ public:
     struct WEBVIEW_API Download {
         Optional<double> progress() const;
 
+        IsPrivate is_private() const { return WebView::is_private(session_key); }
+
         u64 id { 0 };
-        IsPrivate is_private { IsPrivate::No };
+        // The session whose RequestServers and cookies every request of the download uses.
+        SessionKey session_key { DefaultSession {} };
         // Standalone downloads don't belong to a window's private session.
         Optional<u64> private_session_id {};
         URL::URL url;
@@ -83,8 +87,9 @@ public:
         Optional<u32> http_error_status {};
         bool failed_to_save { false };
 
-        // Private partial files cannot be restored after the browser quits.
-        bool can_resume_after_quit() const { return is_private == IsPrivate::No && can_resume; }
+        // Private partial files cannot be restored after the browser quits. Nor can those of a container, as the store
+        // keeps the downloads of the default session only.
+        bool can_resume_after_quit() const { return session_key.has<DefaultSession>() && can_resume; }
 
         bool is_detached { false };
         bool can_resume { false };
@@ -121,9 +126,10 @@ public:
     // Callers without a view can request a private download even when no private window is open.
     struct WEBVIEW_API DownloadSource {
         DownloadSource(BrowsingSession&);
-        DownloadSource(IsPrivate);
+        DownloadSource(SessionKey);
 
-        IsPrivate is_private;
+        SessionKey session_key;
+        // Set for a private download only, as the key of any other session always names the same one.
         RefPtr<BrowsingSession> private_session;
     };
 
@@ -184,7 +190,7 @@ public:
 private:
     // What the browser has for a download that Rust runs.
     struct Transfer {
-        IsPrivate is_private { IsPrivate::No };
+        SessionKey session_key { DefaultSession {} };
         // Empty for a download that belongs to no private window.
         Optional<WeakPtr<BrowsingSession>> private_session;
         // A transfer can outlive its private windows. Keep the original network context for redirects and ranges.

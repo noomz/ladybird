@@ -94,6 +94,7 @@ impl Browser {
             destination: self.directory.join("file.bin"),
             temporary_directory: None,
             is_private: false,
+            container: None,
             private_session: None,
             total_size: None,
             may_replace_destination: false,
@@ -354,7 +355,7 @@ fn redirects_are_followed_with_care() {
     browser.downloads.cancel(id);
     let actions = browser.actions();
     browser.wake(&actions);
-    browser.downloads.retry(id, false);
+    browser.downloads.retry(id, None);
 
     let request = browser.request();
     browser.respond(&request, 302, &[("Location", "/other")]);
@@ -581,14 +582,14 @@ fn a_canceled_download_can_be_tried_again() {
     });
     assert_eq!(error, Some("Download was canceled"));
 
-    browser.downloads.retry(id, false);
+    browser.downloads.retry(id, None);
     assert_eq!(
         browser.get(id).status,
         DownloadStatus::Canceled,
         "the attempt is still there"
     );
     browser.wake(&actions);
-    browser.downloads.retry(id, false);
+    browser.downloads.retry(id, None);
     let request = browser.request();
     browser.receive(&first, 0, 5);
     assert_eq!(browser.get(id).downloaded_size, 0);
@@ -597,7 +598,7 @@ fn a_canceled_download_can_be_tried_again() {
     assert_eq!(browser.get(id).status, DownloadStatus::Completed);
 
     browser.actions();
-    browser.downloads.retry(id, false);
+    browser.downloads.retry(id, None);
     assert_eq!(browser.get(id).status, DownloadStatus::Completed);
 
     let mut new = browser.new_download();
@@ -856,7 +857,7 @@ fn restored_download_is_retried_with_the_credentials_of_the_first_request() {
         browser.downloads.cancel(id);
         let actions = browser.actions();
         browser.wake(&actions);
-        browser.downloads.retry(id, false);
+        browser.downloads.retry(id, None);
         browser.request()
     };
     let request = cancel_and_retry(&mut browser);
@@ -892,6 +893,36 @@ fn records_are_only_made_of_downloads_that_can_go_on() {
     assert_eq!(browser.get(private).status, DownloadStatus::Canceled);
     assert_eq!(browser.get(other).status, DownloadStatus::Canceled);
     assert_eq!(browser.get(id).status, DownloadStatus::InProgress);
+}
+
+#[test]
+fn downloads_of_containers_have_no_records() {
+    let mut browser = Browser::new();
+    browser.downloads.restore(Vec::new(), 0);
+    let mut new = browser.new_download();
+    new.container = Some("5c3d6b0e-6f0c-4f0e-8a53-0f8a3f1f2d10".to_owned());
+    let (id, request) = browser.start(new);
+    browser.respond_splittable(&request);
+    assert!(browser.get(id).can_resume);
+    assert!(last_record(browser.actions()).is_none());
+
+    browser.downloads.cancel_unresumable();
+    assert_eq!(browser.get(id).status, DownloadStatus::Canceled);
+}
+
+#[test]
+fn a_retry_fails_with_the_error_of_its_session() {
+    let mut browser = Browser::new();
+    let id = browser.downloads.add(browser.new_download());
+    browser.downloads.cancel(id);
+    let actions = browser.actions();
+    browser.wake(&actions);
+    assert!(browser.get(id).can_retry);
+
+    browser.downloads.retry(id, Some("Container does not exist"));
+    assert!(browser.requests().is_empty());
+    browser.assert_failed(id, "Container does not exist");
+    assert!(!browser.get(id).can_retry);
 }
 
 #[test]

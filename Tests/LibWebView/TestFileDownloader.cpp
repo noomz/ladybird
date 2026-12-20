@@ -34,6 +34,7 @@
 #include <LibWebView/FileDownloader.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/RequestServerManager.h>
+#include <LibWebView/SessionKey.h>
 #include <LibWebView/Utilities.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -401,7 +402,7 @@ ByteBuffer make_body(size_t size)
     return body;
 }
 
-ByteString run_download(TestHttpServer& server, StringView destination_directory, StringView file_name, Function<void(u64, DownloadWatcher&)> during_download = {}, WebView::IsPrivate is_private = WebView::IsPrivate::No)
+ByteString run_download(TestHttpServer& server, StringView destination_directory, StringView file_name, Function<void(u64, DownloadWatcher&)> during_download = {}, WebView::SessionKey const& session_key = WebView::DefaultSession {})
 {
     auto& downloader = WebView::Application::the().file_downloader();
 
@@ -410,7 +411,7 @@ ByteString run_download(TestHttpServer& server, StringView destination_directory
     auto url = URL::Parser::basic_parse(ByteString::formatted("http://127.0.0.1:{}/file", server.port()));
     VERIFY(url.has_value());
 
-    auto download_id = downloader.download_file(is_private, *url, destination);
+    auto download_id = downloader.download_file(session_key, *url, destination);
     watcher.watch(download_id);
 
     if (during_download)
@@ -914,7 +915,7 @@ TEST_CASE(private_download_outlives_its_windows)
     WeakPtr<WebView::BrowsingSession> original;
     u64 id;
     {
-        auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+        auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
         original = view->session().make_weak_ptr();
         auto cookie = HTTP::Cookie::parse_cookie(url, "marker=original"sv).release_value();
         original->cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
@@ -923,7 +924,7 @@ TEST_CASE(private_download_outlives_its_windows)
     Core::EventLoop::current().spin_until([] { return !WebView::Application::private_session_if_open(); });
     VERIFY(original);
     VERIFY(downloader.has_detached_downloads());
-    auto next = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::IsPrivate::Yes);
+    auto next = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::PrivateSession {});
     VERIFY(next->session().cookie_jar->get_cookie(url, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site()).is_empty());
     VERIFY(downloader.downloads_of_session(WebView::IsPrivate::Yes).is_empty());
 
@@ -1060,14 +1061,14 @@ TEST_CASE(file_downloader)
             VERIFY(session);
             VERIFY(!WebView::Application::private_session_if_open());
         };
-        auto private_path = run_download(server, test_directory, "private.bin"sv, move(during_download), WebView::IsPrivate::Yes);
+        auto private_path = run_download(server, test_directory, "private.bin"sv, move(during_download), WebView::PrivateSession {});
         expect_file_matches(private_path, response_body.bytes());
         Core::EventLoop::current().spin_until([&] { return !session; });
         outln("private download without a private window");
 
         auto& downloader = WebView::Application::the().file_downloader();
         auto url = URL::Parser::basic_parse(ByteString::formatted("http://127.0.0.1:{}/file", server.port())).release_value();
-        auto id = downloader.download_file(WebView::IsPrivate::Yes, url, LexicalPath::join(test_directory, "cancel-private.bin"sv));
+        auto id = downloader.download_file(WebView::SessionKey { WebView::PrivateSession {} }, url, LexicalPath::join(test_directory, "cancel-private.bin"sv));
         session = private_download_session();
         VERIFY(session);
         downloader.cancel_download(id);
@@ -1075,20 +1076,20 @@ TEST_CASE(file_downloader)
         outln("cancel private download without a private window");
 
         {
-            auto window_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+            auto window_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
             retry_download(id);
             session = private_download_session();
             VERIFY(session && session.ptr() != window_session.ptr());
             downloader.cancel_download(id);
             Core::EventLoop::current().spin_until([&] { return !session; });
 
-            id = downloader.download_file(WebView::IsPrivate::Yes, url, LexicalPath::join(test_directory, "retry-private.bin"sv));
+            id = downloader.download_file(WebView::SessionKey { WebView::PrivateSession {} }, url, LexicalPath::join(test_directory, "retry-private.bin"sv));
             downloader.cancel_download(id);
             retry_download(id);
             downloader.cancel_download(id);
         }
         Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
-        auto next_session = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+        auto next_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
         downloader.retry_download(id);
         VERIFY(!downloader.download(id).has_value());
         outln("private retries never switch to a later window's session");
@@ -1176,9 +1177,9 @@ TEST_CASE(file_downloader)
         TestHttpServer server { body, RangeSupport::Yes };
         auto& downloader = app->file_downloader();
         auto url = URL::Parser::basic_parse(ByteString::formatted("http://127.0.0.1:{}/file", server.port())).release_value();
-        RefPtr<WebView::BrowsingSession> original = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+        RefPtr<WebView::BrowsingSession> original = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
         app->reset_private_browsing_session();
-        auto current = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+        auto current = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
         auto other_id = downloader.download_file(*current, url, LexicalPath::join(test_directory, "other-private.bin"sv));
         downloader.cancel_download(other_id);
 
@@ -1334,9 +1335,9 @@ TEST_CASE(file_downloader)
     }
 
     {
-        auto original = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+        auto original = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
         app->reset_private_browsing_session();
-        auto current = WebView::Application::session_for_new_view(WebView::IsPrivate::Yes);
+        auto current = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
         TestHttpServer server { body, RangeSupport::Yes };
         auto path = run_adopted_cross_site_download(server, test_directory, "adopted-private.bin"sv, body, WebView::FileDownloader::MayIssueOwnRequests::Yes, {}, {}, *original);
         expect_file_matches(path, body.bytes());
@@ -1464,4 +1465,117 @@ TEST_CASE(file_downloader)
     }
 
     outln("PASS");
+}
+
+namespace {
+
+void set_cookie_in_session(WebView::SessionKey const& key, u16 port, StringView cookie_string)
+{
+    auto url = URL::Parser::basic_parse(ByteString::formatted("http://127.0.0.1:{}/file", port));
+    VERIFY(url.has_value());
+    auto cookie = HTTP::Cookie::parse_cookie(*url, cookie_string);
+    VERIFY(cookie.has_value());
+    auto session = MUST(WebView::Application::session_for(key));
+    session->cookie_jar->set_cookie(*url, *cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+}
+
+}
+
+TEST_CASE(v21_download_uses_container_cookies)
+{
+    Test::HeadlessTestEnvironment environment { "TestFileDownloader"sv, 120 };
+    auto const& test_directory = environment.directory();
+    signal(SIGPIPE, SIG_IGN);
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto& downloader = WebView::Application::the().file_downloader();
+    auto const& containers = WebView::Application::containers();
+    auto body = make_body(12 * MiB);
+
+    struct SessionUnderTest {
+        WebView::SessionKey key;
+        StringView cookie;
+        StringView file_name;
+    };
+    // NB: The default session is the positive control: it is the session whose cookies a download used before.
+    Array sessions {
+        SessionUnderTest { WebView::DefaultSession {}, "owner=default"sv, "default.bin"sv },
+        SessionUnderTest { containers[0].id, "owner=first"sv, "first.bin"sv },
+        SessionUnderTest { containers[1].id, "owner=second"sv, "second.bin"sv },
+    };
+
+    for (auto const& session : sessions) {
+        TestHttpServer server { body, RangeSupport::Yes };
+        // NB: Cookies are not scoped to a port, so each server sees the cookie that each session holds for the host.
+        for (auto const& other : sessions)
+            set_cookie_in_session(other.key, server.port(), other.cookie);
+
+        // The download fails, is retried, and is paused and resumed while its ranged requests run, which covers each
+        // place that the downloader starts a request of its own.
+        server.answer_next_request_with("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"sv);
+        auto paused = false;
+        auto path = run_download(server, test_directory, session.file_name, [&](u64 id, DownloadWatcher& watcher) {
+            Core::EventLoop::current().spin_until([&] { return watcher.is_finished(); });
+            VERIFY(watcher.status() == WebView::FileDownloader::DownloadStatus::Failed);
+            retry_download(id);
+            VERIFY(downloader.download(id)->session_key == session.key);
+
+            watcher.on_update = [&, id](auto const& download) {
+                if (paused || !download.can_resume || download.downloaded_size < 1 * MiB)
+                    return;
+                paused = true;
+                downloader.pause_download(id);
+                Core::deferred_invoke([&downloader, id] { downloader.resume_download(id); });
+            };
+        },
+            session.key);
+        expect_file_matches(path, body.bytes());
+
+        EXPECT(paused);
+        EXPECT(!server.range_requests().is_empty());
+        auto request_cookies = server.request_cookies();
+        EXPECT(request_cookies.size() >= 3);
+        for (auto const& cookies : request_cookies)
+            EXPECT_EQ(cookies, session.cookie);
+    }
+}
+
+TEST_CASE(v26_retry_after_delete_fails_closed)
+{
+    Test::HeadlessTestEnvironment environment { "TestFileDownloader"sv };
+    auto const& test_directory = environment.directory();
+    signal(SIGPIPE, SIG_IGN);
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto& downloader = WebView::Application::the().file_downloader();
+
+    auto body = make_body(4 * KiB);
+    TestHttpServer server { body, RangeSupport::No };
+    set_cookie_in_session(WebView::DefaultSession {}, server.port(), "owner=default"sv);
+    auto url = URL::Parser::basic_parse(ByteString::formatted("http://127.0.0.1:{}/file", server.port()));
+    VERIFY(url.has_value());
+
+    // NB: A deleted container is one that the registry no longer has. The running application cannot delete one yet,
+    //     so the download is of a container that the registry never had, which it treats the same way.
+    auto deleted_container = WebView::ContainerId::generate();
+    auto destination = LexicalPath::join(test_directory, "deleted.bin"sv);
+    auto id = downloader.download_file(WebView::SessionKey { deleted_container }, *url, destination);
+
+    // The download fails without falling back to another session.
+    auto download = downloader.download(id);
+    VERIFY(download.has_value());
+    EXPECT(download->status == WebView::FileDownloader::DownloadStatus::Failed);
+    EXPECT(download->can_retry);
+
+    Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
+    downloader.retry_download(id);
+
+    // So does its retry, which cannot be tried again.
+    download = downloader.download(id);
+    EXPECT(download->status == WebView::FileDownloader::DownloadStatus::Failed);
+    EXPECT(download->session_key == WebView::SessionKey { deleted_container });
+    EXPECT(!download->can_retry);
+    EXPECT(download->error.has_value() && download->error->contains("Container does not exist"sv));
+
+    Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
+    EXPECT_EQ(server.request_count(), 0u);
+    EXPECT(!FileSystem::exists(destination.string()));
 }

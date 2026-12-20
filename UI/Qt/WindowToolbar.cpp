@@ -2804,7 +2804,7 @@ int WindowToolbar::room_for_popover_at_button(Popover const& popover, QWidget co
 void WindowToolbar::download_added(WebView::FileDownloader::Download const& download)
 {
     // NB: A window lists the downloads of its own browsing session only.
-    if (download.is_private != m_is_private)
+    if (download.is_private() != m_is_private)
         return;
     update_downloads_button();
 
@@ -2821,7 +2821,7 @@ void WindowToolbar::download_added(WebView::FileDownloader::Download const& down
 
 void WindowToolbar::download_updated(WebView::FileDownloader::Download const& download)
 {
-    if (download.is_private != m_is_private)
+    if (download.is_private() != m_is_private)
         return;
     update_downloads_button();
     update_downloads_popover();
