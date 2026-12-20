@@ -42,6 +42,9 @@ public:
         Vector<SiteAssignment> assignments;
         // NB: Pending deletes belong to later work. They are kept as they are on every write.
         Vector<ContainerId> pending_delete;
+        // Containers whose data a browser that may share the profile was asked to clear. The next browser that has the
+        // profile to itself clears it before it loads any container.
+        Vector<ContainerId> pending_clear;
     };
 
     static ContainerRegistry load(ByteString config_directory, AK::Duration lock_timeout = default_lock_timeout);
@@ -57,6 +60,7 @@ public:
     Vector<Container> const& containers() const { return m_state.containers; }
     Vector<SiteAssignment> const& assignments() const { return m_state.assignments; }
     Vector<ContainerId> const& pending_delete() const { return m_state.pending_delete; }
+    Vector<ContainerId> const& pending_clear() const { return m_state.pending_clear; }
     Optional<Container const&> find(ContainerId const&) const;
 
     // NB: A site matches only by its exact host key, so a subdomain or another port does not match.
@@ -73,6 +77,12 @@ public:
     // A host has at most one assignment. Assigning it again replaces the assignment where it is in the list.
     ErrorOr<void> set_assignment(StringView host_key, ContainerId const&, bool never_ask);
     ErrorOr<void> remove_assignment(StringView host_key);
+
+    // A container that is being deleted cannot have its data cleared.
+    ErrorOr<void> mark_pending_clear(ContainerId const&);
+    // Calls the function with each container whose data is still to be cleared, under the lock, and forgets them once
+    // it succeeded for all of them. A failure leaves the file as it was, so that the next start tries again.
+    ErrorOr<void> finish_pending_clears(Function<ErrorOr<void>(ContainerId const&)> const& clear_data);
 
     // Reads the file again. A file that has been fixed makes a read-only registry writable again.
     ErrorOr<void> reload();

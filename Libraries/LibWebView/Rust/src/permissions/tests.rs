@@ -175,6 +175,23 @@ fn resetting_a_site_leaves_the_others_alone() {
 }
 
 #[test]
+fn resetting_all_sites_leaves_nothing_of_them() {
+    let profile = Profile::new();
+    let store = profile.load();
+    changes_nothing(store.reset_all_origins());
+    decide(&store, Geolocation, &maps(), Allow);
+    record(&store, Microphone, &talk(), PromptOutcome::Ignored);
+    let generation = store.site_permission(Geolocation, maps().as_ref()).decision_generation;
+    changes(store.reset_all_origins());
+    assert!(store.site_permission(Geolocation, maps().as_ref()).decision_generation > generation);
+    expect(&store, Geolocation, &maps(), EffectiveState::Prompt, None);
+    assert_eq!(
+        std::fs::read_to_string(profile.path()).unwrap(),
+        r#"{"version":1,"decisions":[],"embargoes":[]}"#
+    );
+}
+
+#[test]
 fn three_dismissals_embargo_for_seven_days() {
     let profile = Profile::new();
     let store = profile.load();

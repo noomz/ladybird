@@ -86,6 +86,7 @@ public:
     // An empty decision returns the site to asking.
     void set_decision(Web::Permissions::PermissionName, URL::Origin const& top_level_origin, Optional<PermissionDecision>);
     void reset_origin(URL::Origin const& top_level_origin);
+    void reset_all_origins();
     void record_prompt_outcome(Web::Permissions::PermissionName, URL::Origin const& top_level_origin, Web::Permissions::PromptOutcome);
 
     // Each view reports the origin of the top-level document it shows, and if it's visible; one-time grants end by these.

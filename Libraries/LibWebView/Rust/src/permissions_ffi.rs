@@ -187,6 +187,11 @@ pub unsafe extern "C" fn webview_permissions_reset_origin(
     abort_on_panic(|| store.reset_origin(unsafe { site_origin(origin) }.as_ref()))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn webview_permissions_reset_all_origins(store: &PermissionStore) -> PermissionChange {
+    abort_on_panic(|| store.reset_all_origins())
+}
+
 /// # Safety
 /// `origin` must lend its bytes for the call.
 #[unsafe(no_mangle)]

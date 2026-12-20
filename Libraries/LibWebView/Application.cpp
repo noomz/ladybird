@@ -4742,6 +4742,43 @@ void Application::apply_permission_defaults(PermissionManager& manager)
     }
 }
 
+NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_container_data(ContainerId const& id)
+{
+    auto promise = Core::Promise<ClearContainerDataResult>::construct();
+
+    // NB: A tab of the container would go on writing what is cleared, so the UI closes them first.
+    if (auto session = m_container_sessions->loaded_session(id)) {
+        auto has_view = false;
+        ViewImplementation::for_each_view([&](ViewImplementation& view) {
+            has_view = &view.session() == session.ptr();
+            return has_view ? IterationDecision::Break : IterationDecision::Continue;
+        });
+        if (has_view) {
+            promise->reject(Error::from_string_literal("Container has open tabs"));
+            return promise;
+        }
+    }
+
+    auto data = m_container_sessions->prepare_to_clear_data(id);
+    if (data.is_error()) {
+        promise->reject(data.release_error());
+        return promise;
+    }
+    auto [result, session] = data.release_value();
+    if (!session) {
+        promise->resolve(move(result));
+        return promise;
+    }
+
+    // NB: What writes the data of the session is stopped before the stores are wiped.
+    WorkerAgentManager::the().remove_workers_without_owners_of(*session);
+    m_request_server_manager->clear_cache_of_session(*session)->when_resolved([promise, session = session.release_nonnull()](Empty) {
+        ContainerSessions::wipe_stores(*session);
+        promise->resolve(ClearContainerDataResult::Cleared);
+    });
+    return promise;
+}
+
 void Application::for_each_live_session(Function<void(BrowsingSession&)> const& callback)
 {
     callback(*m_default_session);

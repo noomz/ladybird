@@ -82,6 +82,12 @@ WEBVIEW_API Optional<ContainerColor> container_color_from_string(StringView);
 WEBVIEW_API StringView container_icon_to_string(ContainerIcon);
 WEBVIEW_API Optional<ContainerIcon> container_icon_from_string(StringView);
 
+enum class ClearContainerDataResult : u8 {
+    Cleared,
+    // The profile may be in use by another browser, so the next browser that has it to itself clears the data.
+    Deferred,
+};
+
 struct WEBVIEW_API Container {
     // NB: A member that is missing or of the wrong type, or a value that is not known, is an error, not a default.
     static ErrorOr<Container> from_json(JsonObject const&);

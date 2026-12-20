@@ -837,6 +837,18 @@ void WorkerAgentManager::remove_private_workers_without_owners()
         remove_agent(agent_id, AgentRemovalCause::AgentTerminated);
 }
 
+void WorkerAgentManager::remove_workers_without_owners_of(BrowsingSession const& session)
+{
+    Vector<Web::HTML::WorkerAgentId> agents_to_close;
+    for (auto const& entry : m_agents) {
+        if (entry.value.owners.is_empty() && entry.value.client->session().ptr() == &session)
+            agents_to_close.append(entry.key);
+    }
+
+    for (auto agent_id : agents_to_close)
+        remove_agent(agent_id, AgentRemovalCause::AgentTerminated);
+}
+
 // https://html.spec.whatwg.org/multipage/web-messaging.html#dom-broadcastchannel-postmessage
 // NB: The processes holding the destinations of step 6 are those hosting an environment whose storage key is
 //     sourceStorageKey. Each finds the destinations among its own BroadcastChannel objects.

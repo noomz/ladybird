@@ -38,6 +38,9 @@ static ErrorOr<ContainerRegistry::State> parse_state(StringView contents)
     if (!pending_delete.has_value())
         return Error::from_string_literal("Containers file has no pending deletes");
 
+    // NB: Files written before data could be cleared have no pending clears.
+    auto pending_clear = object.get_array("pending_clear"sv);
+
     ContainerRegistry::State state;
 
     HashTable<ContainerId> seen_ids;
@@ -75,6 +78,17 @@ static ErrorOr<ContainerRegistry::State> parse_state(StringView contents)
         state.pending_delete.append(id.release_value());
     }
 
+    if (pending_clear.has_value()) {
+        for (auto const& value : pending_clear->values()) {
+            if (!value.is_string())
+                return Error::from_string_literal("Pending clear is not a string");
+            auto id = ContainerId::from_string(value.as_string());
+            if (!id.has_value())
+                return Error::from_string_literal("Pending clear is not a UUID");
+            state.pending_clear.append(id.release_value());
+        }
+    }
+
     return state;
 }
 
@@ -92,11 +106,16 @@ static String serialize_state(ContainerRegistry::State const& state)
     for (auto const& id : state.pending_delete)
         pending_delete.must_append(id.to_string());
 
+    JsonArray pending_clear;
+    for (auto const& id : state.pending_clear)
+        pending_clear.must_append(id.to_string());
+
     JsonObject object;
     object.set("version"sv, ContainerRegistry::version);
     object.set("containers"sv, move(containers));
     object.set("assignments"sv, move(assignments));
     object.set("pending_delete"sv, move(pending_delete));
+    object.set("pending_clear"sv, move(pending_clear));
     return object.serialized();
 }
 
@@ -216,7 +235,7 @@ ErrorOr<void> ContainerRegistry::reload()
         }
 
         // NB: The file is looked for again under the lock, so two browsers that start together do not both seed it.
-        State state { .containers = default_containers(), .assignments = {}, .pending_delete = {} };
+        State state { .containers = default_containers(), .assignments = {}, .pending_delete = {}, .pending_clear = {} };
         TRY(write_state(m_path, state));
         m_state = move(state);
         return LoadResult::Created;
@@ -226,7 +245,7 @@ ErrorOr<void> ContainerRegistry::reload()
         warnln("Unable to load {}, so containers cannot be changed until it is fixed: {}", m_path, result.error());
 
         // NB: The containers are still usable for this run, but nothing is written, so the file stays as it was.
-        m_state = State { .containers = default_containers(), .assignments = {}, .pending_delete = {} };
+        m_state = State { .containers = default_containers(), .assignments = {}, .pending_delete = {}, .pending_clear = {} };
         m_load_result = LoadResult::Malformed;
         m_is_read_only = true;
     } else {
@@ -319,6 +338,7 @@ ErrorOr<void> ContainerRegistry::remove_container(ContainerId const& id)
 
         state.containers.remove(*index);
         state.pending_delete.remove_all_matching([&](auto const& pending_id) { return pending_id == id; });
+        state.pending_clear.remove_all_matching([&](auto const& pending_id) { return pending_id == id; });
         state.assignments.remove_all_matching([&](auto const& assignment) { return assignment.container == id; });
         return {};
     });
@@ -373,6 +393,30 @@ ErrorOr<void> ContainerRegistry::remove_assignment(StringView host_key)
             return Error::from_string_literal("Site assignment does not exist");
 
         state.assignments.remove(*index);
+        return {};
+    });
+}
+
+ErrorOr<void> ContainerRegistry::mark_pending_clear(ContainerId const& id)
+{
+    return mutate([&](State& state) -> ErrorOr<void> {
+        if (!index_of(state, id).has_value() || state.pending_delete.contains_slow(id))
+            return Error::from_string_literal("Container does not exist");
+        if (!state.pending_clear.contains_slow(id))
+            state.pending_clear.append(id);
+        return {};
+    });
+}
+
+ErrorOr<void> ContainerRegistry::finish_pending_clears(Function<ErrorOr<void>(ContainerId const&)> const& clear_data)
+{
+    return mutate([&](State& state) -> ErrorOr<void> {
+        // NB: The data of a container that is gone or being deleted is left to its removal.
+        for (auto const& id : state.pending_clear) {
+            if (index_of(state, id).has_value() && !state.pending_delete.contains_slow(id))
+                TRY(clear_data(id));
+        }
+        state.pending_clear.clear();
         return {};
     });
 }

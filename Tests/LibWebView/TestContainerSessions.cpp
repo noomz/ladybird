@@ -246,3 +246,95 @@ TEST_CASE(session_key_privacy_is_derived)
     EXPECT(WebView::SessionKey { id(work_id) } == WebView::SessionKey { id(work_id) });
     EXPECT(WebView::SessionKey { id(work_id) } != WebView::SessionKey { WebView::DefaultSession {} });
 }
+
+TEST_CASE(v15_containers_file_from_before_pending_clears_stays_writable)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    write_containers_file(directory, file_with_pending_delete);
+    auto sessions = sessions_in(directory);
+
+    EXPECT(!sessions.registry().is_read_only());
+    EXPECT(sessions.registry().pending_clear().is_empty());
+}
+
+TEST_CASE(v15_shared_profile_defers_clear_to_next_exclusive_start)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    write_containers_file(directory, file_with_pending_delete);
+    auto work_directory = ContainerSessions::container_directory(data_directory(directory), id(work_id));
+    auto deleted_directory = ContainerSessions::container_directory(data_directory(directory), id(deleted_id));
+    auto storage_key = "https://clear.example.test"_string;
+
+    {
+        auto shared = sessions_in(directory);
+        auto session = TRY_OR_FAIL(shared.session_for(id(work_id)));
+        session->storage_jar->set_item(WebView::StorageEndpointType::LocalStorage, storage_key, "marker"_utf16, "set"_utf16);
+        TRY_OR_FAIL(shared.registry().set_assignment("clear.example.test"sv, id(work_id), true));
+
+        EXPECT(shared.prepare_to_clear_data(id(unknown_id)).is_error());
+        EXPECT(shared.prepare_to_clear_data(id(deleted_id)).is_error());
+
+        auto data = TRY_OR_FAIL(shared.prepare_to_clear_data(id(work_id)));
+        EXPECT(data.result == WebView::ClearContainerDataResult::Deferred);
+        EXPECT(!data.session);
+        EXPECT_EQ(shared.registry().pending_clear().size(), 1u);
+        EXPECT(shared.registry().pending_clear().contains_slow(id(work_id)));
+
+        // Nothing is wiped while another browser may have the files open.
+        EXPECT(session->storage_jar->get_item(WebView::StorageEndpointType::LocalStorage, storage_key, "marker"_utf16).has_value());
+    }
+    EXPECT(FileSystem::exists(work_directory));
+
+    // The data of a container that is being deleted is left to its removal.
+    MUST(Core::Directory::create(deleted_directory, Core::Directory::CreateDirectories::Yes));
+
+    // Another browser that may share the profile leaves the clearing for later too.
+    {
+        auto shared_again = sessions_in(directory);
+        EXPECT(FileSystem::exists(work_directory));
+        EXPECT_EQ(shared_again.registry().pending_clear().size(), 1u);
+    }
+
+    auto exclusive_options = test_options();
+    exclusive_options.might_share_profile = false;
+    auto exclusive = sessions_in(directory, exclusive_options);
+    EXPECT(!FileSystem::exists(work_directory));
+    EXPECT(FileSystem::exists(deleted_directory));
+    EXPECT(exclusive.registry().pending_clear().is_empty());
+    EXPECT(exclusive.registry().find(id(work_id)).has_value());
+    auto assignment = exclusive.registry().assignment_for_host_key("clear.example.test"sv);
+    EXPECT(assignment.has_value() && assignment->container == id(work_id));
+
+    // The clearing is written down as done.
+    EXPECT(ContainerRegistry::load(config_directory(directory)).pending_clear().is_empty());
+}
+
+TEST_CASE(v15_clearing_container_without_data_creates_no_directory)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    auto exclusive_options = test_options();
+    exclusive_options.might_share_profile = false;
+    auto sessions = sessions_in(directory, exclusive_options);
+    auto container_id = sessions.registry().containers().first().id;
+
+    auto data = TRY_OR_FAIL(sessions.prepare_to_clear_data(container_id));
+    EXPECT(data.result == WebView::ClearContainerDataResult::Cleared);
+    EXPECT(!data.session);
+    EXPECT(!FileSystem::exists(data_directory(directory)));
+    EXPECT(sessions.registry().pending_clear().is_empty());
+}
+
+TEST_CASE(v15_read_only_registry_clears_in_memory)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    write_containers_file(directory, "{"sv);
+    auto sessions = sessions_in(directory);
+    EXPECT(sessions.registry().is_read_only());
+    auto container_id = sessions.registry().containers().first().id;
+    auto session = TRY_OR_FAIL(sessions.session_for(container_id));
+
+    auto data = TRY_OR_FAIL(sessions.prepare_to_clear_data(container_id));
+    EXPECT(data.result == WebView::ClearContainerDataResult::Cleared);
+    EXPECT_EQ(data.session.ptr(), session.ptr());
+    EXPECT(!FileSystem::exists(data_directory(directory)));
+}

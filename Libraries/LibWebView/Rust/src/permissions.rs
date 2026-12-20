@@ -395,6 +395,18 @@ impl PermissionStore {
         state.did_change()
     }
 
+    pub fn reset_all_origins(&self) -> PermissionChange {
+        let mut state = self.state.borrow_mut();
+        let entries = std::mem::take(&mut state.entries);
+        for entry in &entries {
+            state.bump_generation(entry.name, &entry.origin);
+        }
+        if entries.is_empty() {
+            return PermissionChange::Nothing;
+        }
+        state.did_change()
+    }
+
     pub fn record_prompt_outcome(
         &self,
         name: PermissionName,

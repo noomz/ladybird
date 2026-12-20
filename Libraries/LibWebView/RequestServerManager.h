@@ -158,6 +158,9 @@ public:
     NonnullRefPtr<Core::Promise<Empty>> clear_cache(UnixDateTime since);
     // Clears what the disk cache of the session keeps of the documents whose top-level site is the one given.
     void clear_cache_of_site(BrowsingSession&, Utf16String const& site);
+    // Clears the whole disk cache of the session, then retires its RequestServers, so that the next ones start without
+    // the certificates it trusted.
+    NonnullRefPtr<Core::Promise<Empty>> clear_cache_of_session(BrowsingSession&);
 
     bool uses_site_request_servers() const { return m_maximum_site_instances > 0; }
 

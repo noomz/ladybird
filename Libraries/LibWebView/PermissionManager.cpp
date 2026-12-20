@@ -82,6 +82,11 @@ void PermissionManager::reset_origin(URL::Origin const& origin)
     did_change(FFI::webview_permissions_reset_origin(m_store, ffi_bytes(origin.serialize())));
 }
 
+void PermissionManager::reset_all_origins()
+{
+    did_change(FFI::webview_permissions_reset_all_origins(m_store));
+}
+
 void PermissionManager::record_prompt_outcome(PermissionName name, URL::Origin const& origin, PromptOutcome outcome)
 {
     did_change(FFI::webview_permissions_record_prompt_outcome(m_store, to_ffi(name), ffi_bytes(origin.serialize()), static_cast<FFI::PromptOutcome>(outcome)));

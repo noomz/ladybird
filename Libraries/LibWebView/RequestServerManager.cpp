@@ -701,6 +701,56 @@ void RequestServerManager::clear_cache_of_site(BrowsingSession& session, Utf16St
     }
 }
 
+NonnullRefPtr<Core::Promise<Empty>> RequestServerManager::clear_cache_of_session(BrowsingSession& session)
+{
+    struct Clearing : public RefCounted<Clearing> {
+        size_t pending { 0 };
+        NonnullRefPtr<Core::Promise<Empty>> promise { Core::Promise<Empty>::construct() };
+    };
+    auto clearing = adopt_ref(*new Clearing);
+
+    // NB: The caches of sites that no RequestServer has open are removed here. Each RequestServer clears its own.
+    if (session.cache_directory.has_value()) {
+        Core::DirIterator iterator(sites_directory(*session.cache_directory), Core::DirIterator::SkipParentAndBaseDir);
+        while (iterator.has_next()) {
+            auto path = iterator.next_full_path();
+            if (is_live_cache_path(path))
+                continue;
+            auto result = FileSystem::remove(path, FileSystem::RecursionMode::Allowed);
+            if (!m_dormant_site_caches.has_value())
+                continue;
+            // NB: What could not be removed still counts against the size limit.
+            if (result.is_error() && FileSystem::exists(path))
+                m_dormant_site_caches->set(path, measure_site_cache(path));
+            else
+                m_dormant_site_caches->remove(path);
+        }
+    }
+
+    Vector<NonnullRefPtr<RequestServerInstance>> instances;
+    for (auto& instance : m_instances) {
+        if (instance->session() == &session)
+            instances.append(instance);
+    }
+
+    clearing->pending = instances.size() + 1;
+    auto settle = [clearing] {
+        if (--clearing->pending == 0)
+            clearing->promise->resolve({});
+    };
+    for (auto& instance : instances) {
+        auto retire_and_settle = [this, instance, settle] {
+            if (!instance->is_retired())
+                retire(*instance);
+            settle();
+        };
+        instance->control_client().clear_cache(UnixDateTime::earliest())->when_resolved([retire_and_settle](Empty) { retire_and_settle(); }).when_rejected([retire_and_settle](Error&) { retire_and_settle(); });
+    }
+    settle();
+
+    return clearing->promise;
+}
+
 HashMap<ByteString, RequestServerManager::DormantSiteCache>& RequestServerManager::dormant_site_caches()
 {
     if (!m_dormant_site_caches.has_value()) {

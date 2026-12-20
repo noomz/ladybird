@@ -101,6 +101,7 @@ public:
     // Those of a private session that is over, whose workers only their extended lifetime keeps, are not to meet the next
     // one's documents.
     void remove_private_workers_without_owners();
+    void remove_workers_without_owners_of(BrowsingSession const&);
 
     // A process goes on without pages for as long as it runs a shared worker, as the worker's owners can be anywhere.
     bool hosts_shared_worker(WebContentClient const&) const;

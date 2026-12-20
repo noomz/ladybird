@@ -28,6 +28,8 @@ class WEBVIEW_API ContainerSessions {
 public:
     AK_ALLOC_WITH_KMALLOC;
 
+    // A profile that no other browser may be using first has the data of each container cleared whose clearing was
+    // deferred.
     ContainerSessions(ContainerRegistry, ByteString data_directory, PersistentSessionOptions);
 
     static ByteString container_directory(StringView data_directory, ContainerId const&);
@@ -42,6 +44,21 @@ public:
     // A container that does not exist, or that is being deleted, is an error, and nothing is written to disk for it.
     ErrorOr<NonnullRefPtr<BrowsingSession>> session_for(ContainerId const&);
 
+    // The session of the container if it was created, without creating it.
+    RefPtr<BrowsingSession> loaded_session(ContainerId const&);
+
+    // What clearing the data of a container needs: the session whose stores are to be wiped, which is created for a
+    // container that has data on disk, or none if there is nothing to clear now. Clearing a profile that may be in use
+    // by another browser is deferred.
+    struct DataToClear {
+        ClearContainerDataResult result;
+        RefPtr<BrowsingSession> session;
+    };
+    ErrorOr<DataToClear> prepare_to_clear_data(ContainerId const&);
+
+    // Wipes what each store of the session keeps, in memory and on disk. The disk cache is left to its RequestServers.
+    static void wipe_stores(BrowsingSession&);
+
     // The sessions created so far.
     void for_each_session(Function<void(BrowsingSession&)> const&);
 
@@ -52,6 +69,9 @@ public:
     Function<void(BrowsingSession&)> on_session_created;
 
 private:
+    bool keeps_data_in_memory_only() const;
+    void finish_pending_clears();
+
     ContainerRegistry m_registry;
     ByteString m_data_directory;
     PersistentSessionOptions m_options;

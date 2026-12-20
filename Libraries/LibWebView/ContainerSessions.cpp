@@ -9,6 +9,13 @@
 #include <LibDatabase/Database.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibWebView/ContainerSessions.h>
+#include <LibWebView/CookieJar.h>
+#include <LibWebView/FileSystemStore.h>
+#include <LibWebView/HSTSStore.h>
+#include <LibWebView/IndexedDBRegistry.h>
+#include <LibWebView/PermissionManager.h>
+#include <LibWebView/ServiceWorkerRegistry.h>
+#include <LibWebView/StorageJar.h>
 
 namespace WebView {
 
@@ -17,6 +24,26 @@ ContainerSessions::ContainerSessions(ContainerRegistry registry, ByteString data
     , m_data_directory(move(data_directory))
     , m_options(options)
 {
+    // NB: No session exists yet, so nothing has the files of a container open.
+    if (!m_options.might_share_profile && !keeps_data_in_memory_only() && !m_registry.pending_clear().is_empty())
+        finish_pending_clears();
+}
+
+bool ContainerSessions::keeps_data_in_memory_only() const
+{
+    return m_registry.is_read_only() || m_options.disable_sql_database == DisableSQLDatabase::Yes;
+}
+
+void ContainerSessions::finish_pending_clears()
+{
+    auto result = m_registry.finish_pending_clears([&](ContainerId const& id) -> ErrorOr<void> {
+        auto directory = container_directory(m_data_directory, id);
+        if (FileSystem::exists(directory))
+            TRY(FileSystem::remove(directory, FileSystem::RecursionMode::Allowed));
+        return {};
+    });
+    if (result.is_error())
+        warnln("Unable to clear the data of containers whose clearing was deferred: {}", result.error());
 }
 
 ByteString ContainerSessions::container_directory(StringView data_directory, ContainerId const& id)
@@ -55,7 +82,7 @@ ErrorOr<NonnullRefPtr<BrowsingSession>> ContainerSessions::session_for(Container
 
     // NB: The containers of a read-only registry get new IDs on each run, so their data would only be swept by the next
     //     good start. Nothing of a profile whose database is disabled is kept either.
-    if (m_registry.is_read_only() || m_options.disable_sql_database == DisableSQLDatabase::Yes) {
+    if (keeps_data_in_memory_only()) {
         session = create_memory_only_session();
     } else {
         auto directory = container_directory(m_data_directory, id);
@@ -74,6 +101,54 @@ ErrorOr<NonnullRefPtr<BrowsingSession>> ContainerSessions::session_for(Container
     if (on_session_created)
         on_session_created(*result);
     return result;
+}
+
+RefPtr<BrowsingSession> ContainerSessions::loaded_session(ContainerId const& id)
+{
+    if (auto session = m_sessions.get(id); session.has_value())
+        return *session;
+    return nullptr;
+}
+
+ErrorOr<ContainerSessions::DataToClear> ContainerSessions::prepare_to_clear_data(ContainerId const& id)
+{
+    if (!m_registry.find(id).has_value())
+        return Error::from_string_literal("Container does not exist");
+    if (m_registry.pending_delete().contains_slow(id))
+        return Error::from_string_literal("Container is being deleted");
+
+    // NB: Another browser may have the files of the container open, so they are left for one that has the profile to
+    //     itself. A session that keeps nothing on disk is cleared right away, as no other browser can see it.
+    if (m_options.might_share_profile && !keeps_data_in_memory_only()) {
+        TRY(m_registry.mark_pending_clear(id));
+        return DataToClear { .result = ClearContainerDataResult::Deferred, .session = nullptr };
+    }
+
+    if (auto session = loaded_session(id))
+        return DataToClear { .result = ClearContainerDataResult::Cleared, .session = move(session) };
+
+    // NB: A container without a directory has nothing to clear, and does not get one.
+    if (keeps_data_in_memory_only() || !FileSystem::is_directory(container_directory(m_data_directory, id)))
+        return DataToClear { .result = ClearContainerDataResult::Cleared, .session = nullptr };
+
+    auto session = TRY(session_for(id));
+    return DataToClear { .result = ClearContainerDataResult::Cleared, .session = move(session) };
+}
+
+void ContainerSessions::wipe_stores(BrowsingSession& session)
+{
+    auto since = UnixDateTime::earliest();
+    session.cookie_jar->expire_cookies_accessed_since(since);
+    session.storage_jar->remove_items_accessed_since(since);
+    session.hsts_store->remove_policies_observed_since(since);
+    session.authentication_store.remove_entries_created_since(since);
+    if (auto& store = session.file_system_store)
+        store->remove_storage_keys_modified_since(since);
+    IndexedDBRegistry::the().clear_site_data_since(session, since);
+    session.service_worker_registry->clear_site_data_since(since);
+    session.permission_manager->reset_all_origins();
+    session.trusted_certificates.clear();
+    session.rejected_certificates.clear();
 }
 
 void ContainerSessions::for_each_session(Function<void(BrowsingSession&)> const& callback)

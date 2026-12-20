@@ -10,7 +10,10 @@
 #include <AK/Utf16String.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Timer.h>
+#include <LibCore/Directory.h>
+#include <LibFileSystem/FileSystem.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibHTTP/HSTS/ParsedHSTSPolicy.h>
 #include <LibHTTP/Cookie/Cookie.h>
 #include <LibHTTP/Cookie/ParsedCookie.h>
 #include <LibRequests/RequestClient.h>
@@ -23,6 +26,7 @@
 #include <LibWebView/ContainerRegistry.h>
 #include <LibWebView/ContainerSessions.h>
 #include <LibWebView/CookieJar.h>
+#include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/PermissionManager.h>
 #include <LibWebView/SessionKey.h>
@@ -339,4 +343,178 @@ TEST_CASE(v19_clearing_reaches_container_that_the_application_has_not_loaded)
 
     auto session = TRY_OR_FAIL(WebView::Application::session_for(containers[0].id));
     EXPECT(session->cookie_jar->get_all_cookies().is_empty());
+}
+
+namespace {
+
+// NB: Unlike a headless run, which may share its profile with a browser already running, this one has the profile to
+//     itself, so it clears the data of a container right away.
+class ExclusiveTestApplication : public Test::HeadlessApplication {
+    WEB_VIEW_APPLICATION(ExclusiveTestApplication)
+
+public:
+    explicit ExclusiveTestApplication(Optional<ByteString> ladybird_binary_path)
+        : Test::HeadlessApplication(move(ladybird_binary_path))
+    {
+    }
+
+private:
+    virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions&, WebView::WebContentOptions& web_content_options) override
+    {
+        browser_options.headless_mode.clear();
+        browser_options.disable_sql_database = WebView::DisableSQLDatabase::No;
+        web_content_options.is_test_mode = WebView::IsTestMode::Yes;
+    }
+};
+
+ErrorOr<WebView::ClearContainerDataResult> clear_container_data(WebView::Application& app, WebView::ContainerId const& id)
+{
+    Optional<WebView::ClearContainerDataResult> result;
+    auto rejected = false;
+    app.clear_container_data(id)
+        ->when_resolved([&](WebView::ClearContainerDataResult cleared) { result = cleared; })
+        .when_rejected([&](Error&) { rejected = true; });
+    Core::EventLoop::current().spin_until([&] { return rejected || result.has_value(); });
+    if (rejected)
+        return Error::from_string_literal("Clearing the data of the container failed");
+    return *result;
+}
+
+constexpr auto clear_host = "clear.example.test"sv;
+
+constexpr size_t DATA_KIND_COUNT = 6;
+
+void put_data_in(WebView::BrowsingSession& session)
+{
+    auto url = URL::Parser::basic_parse("https://clear.example.test/"sv).release_value();
+    auto cookie = HTTP::Cookie::parse_cookie(url, "marker=set; Max-Age=3600"sv).release_value();
+    session.cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+    session.storage_jar->set_item(WebView::StorageEndpointType::LocalStorage, "https://clear.example.test"_string, "marker"_utf16, "set"_utf16);
+    session.hsts_store->store_policy(MUST(String::from_utf8(clear_host)), HTTP::HSTS::ParsedHSTSPolicy { AK::Duration::from_seconds(3600), false });
+    session.authentication_store.set_credentials("https://example.test"_utf16, url, "realm"sv, { "user"sv, "password"sv });
+    session.permission_manager->set_decision(Web::Permissions::PermissionName::Camera, url.origin(), WebView::PermissionDecision::Allow);
+    session.trusted_certificates.append({ .host = clear_host, .port = 443, .fingerprint = "fingerprint", .errors = Requests::CertificateError::None, .error_details = {} });
+}
+
+// Each kind of data that put_data_in() leaves, so that a failure names what was not cleared.
+Vector<StringView> data_left_in(WebView::BrowsingSession& session)
+{
+    auto url = URL::Parser::basic_parse("https://clear.example.test/"sv).release_value();
+    Vector<StringView> kinds;
+    if (!session.cookie_jar->get_all_cookies().is_empty())
+        kinds.append("cookie"sv);
+    if (session.storage_jar->get_item(WebView::StorageEndpointType::LocalStorage, "https://clear.example.test"_string, "marker"_utf16).has_value())
+        kinds.append("localStorage"sv);
+    if (session.hsts_store->is_known_hsts_host(clear_host))
+        kinds.append("HSTS"sv);
+    if (session.authentication_store.authorization_for_url("https://example.test"_utf16, url).has_value())
+        kinds.append("HTTP authentication"sv);
+    if (session.permission_manager->site_permission(Web::Permissions::PermissionName::Camera, url.origin()).decision.has_value())
+        kinds.append("permission"sv);
+    if (!session.trusted_certificates.is_empty())
+        kinds.append("certificate exception"sv);
+    return kinds;
+}
+
+}
+
+TEST_CASE(v15_clear_container_data_wipes_that_container_alone)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto containers = WebView::Application::containers();
+    auto cleared_id = containers[0].id;
+
+    WebView::SessionKey const keys[] = { WebView::DefaultSession {}, cleared_id, containers[1].id };
+    Vector<NonnullRefPtr<WebView::BrowsingSession>> sessions;
+    for (auto const& key : keys) {
+        sessions.append(TRY_OR_FAIL(WebView::Application::session_for(key)));
+        put_data_in(sessions.last());
+        EXPECT_EQ(data_left_in(sessions.last()).size(), DATA_KIND_COUNT);
+    }
+
+    // NB: The disk cache of a site that no RequestServer has open is left as an earlier run of the browser left it.
+    auto site_cache = LexicalPath::join(*sessions[1]->cache_directory, "RequestServer"sv, "Sites"sv, "site"sv).string();
+    MUST(Core::Directory::create(site_cache, Core::Directory::CreateDirectories::Yes));
+
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, cleared_id)) == WebView::ClearContainerDataResult::Cleared);
+
+    EXPECT_EQ(data_left_in(sessions[1]), Vector<StringView> {});
+    EXPECT(!FileSystem::exists(site_cache));
+    EXPECT_EQ(data_left_in(sessions[0]).size(), DATA_KIND_COUNT);
+    EXPECT_EQ(data_left_in(sessions[2]).size(), DATA_KIND_COUNT);
+
+    // The container keeps its session, so that its tabs opened later share it, and its place among the containers.
+    EXPECT_EQ(TRY_OR_FAIL(WebView::Application::session_for(cleared_id)).ptr(), sessions[1].ptr());
+    EXPECT_EQ(WebView::Application::containers().size(), containers.size());
+    for (size_t i = 0; i < containers.size(); ++i)
+        EXPECT_EQ(WebView::Application::containers()[i].id, containers[i].id);
+
+    // A container that does not exist has no data to clear.
+    EXPECT(clear_container_data(*app, WebView::ContainerId::generate()).is_error());
+}
+
+TEST_CASE(v15_clear_container_data_reaches_container_that_the_application_has_not_loaded)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto const& paths = app->profile().paths();
+    auto const& containers = WebView::Application::containers();
+    auto url = URL::Parser::basic_parse("https://dormant.example.test/"sv).release_value();
+
+    // NB: As in v19_clearing_reaches_container_that_the_application_has_not_loaded, an earlier run of the browser left
+    //     a cookie in the container.
+    {
+        WebView::ContainerSessions earlier_run {
+            WebView::ContainerRegistry::load(paths.config),
+            paths.data,
+            { .disable_sql_database = WebView::DisableSQLDatabase::No, .might_share_profile = true, .previous_session_cookies = WebView::CookieJar::PreviousSessionCookies::Discard },
+        };
+        auto session = MUST(earlier_run.session_for(containers[0].id));
+        auto cookie = HTTP::Cookie::parse_cookie(url, "marker=set; Max-Age=3600"sv).release_value();
+        session->cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+    }
+
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, containers[0].id)) == WebView::ClearContainerDataResult::Cleared);
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(containers[0].id));
+    EXPECT(session->cookie_jar->get_all_cookies().is_empty());
+
+    // A container that has nothing on disk is not given a directory by being cleared.
+    auto untouched_directory = WebView::ContainerSessions::container_directory(paths.data, containers[1].id);
+    EXPECT(!FileSystem::exists(untouched_directory));
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, containers[1].id)) == WebView::ClearContainerDataResult::Cleared);
+    EXPECT(!FileSystem::exists(untouched_directory));
+}
+
+TEST_CASE(v15_clear_container_data_waits_for_its_tabs_to_close)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    put_data_in(*session);
+
+    OwnPtr<ViewWithoutPage> view = TRY_OR_FAIL(ViewWithoutPage::create(theme, container_id));
+    EXPECT(clear_container_data(*app, container_id).is_error());
+    EXPECT_EQ(data_left_in(*session).size(), DATA_KIND_COUNT);
+
+    // NB: A headless run keeps the data of containers in memory, where no other browser sees it, so it is cleared now.
+    view.clear();
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Cleared);
+    EXPECT_EQ(data_left_in(*session), Vector<StringView> {});
+}
+
+TEST_CASE(v15_clear_container_data_of_shared_profile_is_deferred)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<PersistentTestApplication>());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    put_data_in(*session);
+
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Deferred);
+    EXPECT_EQ(data_left_in(*session).size(), DATA_KIND_COUNT);
+    auto registry = WebView::ContainerRegistry::load(app->profile().paths().config);
+    EXPECT(registry.pending_clear().contains_slow(container_id));
 }
