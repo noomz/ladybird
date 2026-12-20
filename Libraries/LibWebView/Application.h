@@ -713,8 +713,13 @@ private:
     void finish_current_content_blocker_list_update();
     ErrorOr<NonnullRawPtr<Core::GeolocationProvider>> ensure_geolocation_provider();
     void update_permission_defaults();
+    void apply_permission_defaults(PermissionManager&);
+    bool os_denies_geolocation() const;
     void update_os_location_authorization();
     void schedule_permission_expiry();
+
+    // The default session, the private one while it lives, and each container session created so far.
+    void for_each_live_session(Function<void(BrowsingSession&)> const&);
 
     void initialize_page_options();
     void initialize_extensions(ProfileOwnership);

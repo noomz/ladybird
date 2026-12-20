@@ -5,6 +5,7 @@
  */
 
 #include <AK/LexicalPath.h>
+#include <LibCore/Directory.h>
 #include <LibCore/File.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibTest/TemporaryDirectory.h>
@@ -22,6 +23,7 @@ using WebView::ContainerSessions;
 static constexpr auto work_id = "0f8fad5b-d9cb-469f-a165-70867728950e"sv;
 static constexpr auto deleted_id = "16fd2706-8baf-433b-82eb-8c7fada847da"sv;
 static constexpr auto unknown_id = "7c9e6679-7425-40de-944b-e07fc1f90ae7"sv;
+static constexpr auto idle_id = "6ba7b810-9dad-41d1-80b4-00c04fd430c8"sv;
 
 // NB: The deleted container is still listed, as it is between the steps of a removal.
 static constexpr auto file_with_pending_delete = R"({
@@ -159,6 +161,50 @@ TEST_CASE(v26_created_session_fails_once_pending_delete)
     TRY_OR_FAIL(sessions.registry().reload());
 
     EXPECT(sessions.session_for(id(work_id)).is_error());
+}
+
+TEST_CASE(v19_dormant_containers_with_data_load_for_clearing)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    write_containers_file(directory, R"({
+        "version": 1,
+        "containers": [
+            { "id": "0f8fad5b-d9cb-469f-a165-70867728950e", "name": "Work", "color": "orange", "icon": "briefcase", "is_isolated": false },
+            { "id": "16fd2706-8baf-433b-82eb-8c7fada847da", "name": "Old", "color": "red", "icon": "circle", "is_isolated": false },
+            { "id": "6ba7b810-9dad-41d1-80b4-00c04fd430c8", "name": "Idle", "color": "blue", "icon": "fence", "is_isolated": false }
+        ],
+        "assignments": [],
+        "pending_delete": ["16fd2706-8baf-433b-82eb-8c7fada847da"]
+    })"sv);
+    auto storage_key = "https://dormant.example.test"_string;
+
+    // A run of the browser leaves data in one container.
+    {
+        auto sessions = sessions_in(directory);
+        auto session = TRY_OR_FAIL(sessions.session_for(id(work_id)));
+        session->storage_jar->set_item(WebView::StorageEndpointType::LocalStorage, storage_key, "marker"_utf16, "work"_utf16);
+    }
+    // NB: The directory of a container that is being deleted can outlive the run that began deleting it.
+    MUST(Core::Directory::create(ContainerSessions::container_directory(data_directory(directory), id(deleted_id)), Core::Directory::CreateDirectories::Yes));
+
+    // The next run finds the data without any tab of the container, and loads nothing else.
+    auto sessions = sessions_in(directory);
+    size_t created = 0;
+    sessions.on_session_created = [&](WebView::BrowsingSession&) { ++created; };
+    sessions.load_sessions_with_data();
+    EXPECT_EQ(created, 1u);
+
+    size_t loaded = 0;
+    sessions.for_each_session([&](WebView::BrowsingSession& session) {
+        ++loaded;
+        EXPECT(session.storage_jar->get_item(WebView::StorageEndpointType::LocalStorage, storage_key, "marker"_utf16) == "work"_utf16);
+    });
+    EXPECT_EQ(loaded, 1u);
+    EXPECT(!FileSystem::exists(ContainerSessions::container_directory(data_directory(directory), id(idle_id))));
+
+    // Loading again creates nothing.
+    sessions.load_sessions_with_data();
+    EXPECT_EQ(created, 1u);
 }
 
 TEST_CASE(v14_read_only_registry_sessions_touch_no_disk)

@@ -42,6 +42,13 @@ public:
     // A container that does not exist, or that is being deleted, is an error, and nothing is written to disk for it.
     ErrorOr<NonnullRefPtr<BrowsingSession>> session_for(ContainerId const&);
 
+    // The sessions created so far.
+    void for_each_session(Function<void(BrowsingSession&)> const&);
+
+    // Creates the session of each container that has a directory, so that clearing data also reaches containers no
+    // tab has used this run. A container without a directory has nothing to clear and does not get one.
+    void load_sessions_with_data();
+
     Function<void(BrowsingSession&)> on_session_created;
 
 private:

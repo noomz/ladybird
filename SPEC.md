@@ -73,7 +73,7 @@ V15: clear container data → terminate live writers (per V9 step 2) → wipe al
 V16: redirect guard keyed by navigation chain id (carried across V11 reopen), ⊥ by view. chain: ≤ 1 reopen per target container, ≤ 5 reopens total; then stay. [test: v16_redirect_loop_bounded]
 V17: ∀ container tab → tab color line + URL-bar label w/ name + icon. default tab → none.
 V18: restore: container tab → reopens in same container. container gone or ∈ pending_delete → tab dropped, ⊥ reopened in other session.
-V19: ∀ code looping "default + private" sessions → iterate ∀ live sessions incl containers: `clear_browsing_data` (`Application.cpp:3967-3973`), size estimate (`:3903-3916`), permission expiry (`:4187`), SettingsUI permission views (`WebUI/SettingsUI.cpp:67,284,634,655,671`), DevTools `Application::clear_storage` (`Application.cpp:4759`). global permission defaults (`update_permission_defaults` → `set_global_default`, `Application.cpp:4180,4196`) + OS geolocation denial (`set_os_denies_geolocation`, `:4167`) → ∀ container session, at creation + on each change (private session follows default via ordinary link, unchanged). [test: v19_container_session_follows_global_permission_defaults]
+V19: ∀ code looping "default + private" sessions → iterate ∀ live sessions incl containers: site-data part of `clear_browsing_data`, forgotten-extension site clear (`clear_site_data_of_forgotten_extensions` + `clear_cache_of_site` per session), permission expiry (schedule + `run_expiry`). `clear_browsing_data` site data + size estimate (`estimate_browsing_data_size_accessed_since`) also cover dormant containers: id ∈ containers, ∉ pending_delete, `<data>/Containers/<id>/` exists → load its session, ⊥ create dir (= RequestServerManager `clear_cache` already reaching dormant container caches). size estimate ⊥ private session (unchanged). global permission defaults (`update_permission_defaults` → `set_global_default`) + OS geolocation denial (`set_os_denies_geolocation`) → ∀ live container session, at creation + on each change (private session follows default via ordinary link, unchanged). SettingsUI site-permission views stay default session only (= "No Container"); container site permissions → about:containers (T35). DevTools `Application::clear_storage` already per `view.session()`. [test: v19_container_session_follows_global_permission_defaults, v19_clear_browsing_data_reaches_container_sessions, v19_permission_expiry_runs_in_container_sessions]
 V20: assigned-site reopen: confirm page URL ⊥ in history.
 V21: download from session S (start, retry, resume) → only S's RequestServers + cookies. [test: v21_download_uses_container_cookies]
 V22: extensions ⊥ observe container data until T46: `cookies.getAll`, `cookies.onChanged` (`Application.cpp:2834` stays default-only), webRequest (`ExtensionWebRequests::observed_events`), content scripts. [test: v22_container_cookie_hidden_from_extensions]
@@ -111,7 +111,7 @@ T13|x|`Meta/check-session-filters.py`: list every `is_private()` compare in Libr
 T14|x|fix filters in `pending_T14` to session identity, empty that section: `WorkerAgentManager.cpp:264,604,612`, `CookieJar.cpp:878`, `WebContentClient.cpp:369`, `WebContentPage.cpp:2363`, + rest. check script green. tests worker reuse + BroadcastChannel + cookie notice across containers|V25,V7,V2
 T15|x|spare process: only default-session tab takes spare (`Application.cpp:2556,2615`). test|V4
 T16|x|downloads: `Download` carries SessionKey; FileDownloader start/retry/resume via session; deleted container → retry fails closed. test|I.download,V21
-T17|.|default+private loops → ∀ live sessions per V19 list. tests clear_browsing_data + permission expiry in container|V19,V2
+T17|x|default+private loops → ∀ live sessions per V19 list; clear site data + size estimate also load dormant on-disk containers. tests clear_browsing_data (live + dormant container) + permission expiry + global defaults in container|V19,V2
 T18|.|extension policy: container cookies/requests/docs hidden from extensions. test|V22
 T19|.|clear container data incl dormant container; terminate writers first; keep entry + assignments. test|V15
 T20|.|remove container session side per V9 (terminate procs, IndexedDB remove, delete dir, drop assignments, pending_delete in shared-profile) + guarded startup sweep. test w/ no open tabs (UI close lands T25), crash between steps, malformed registry|V9,V14,I.app-api
@@ -145,7 +145,7 @@ T33|.|Sessions DB `container_id` column + migration; restore into container; mis
 
 id|status|task|cites
 T34|.|about:containers + ContainersUI: list, create, edit (name/color/icon/isolated), reorder|I.webui,I.container-model
-T35|.|per-container site list: view, remove, add host manually (#6048 ask)|I.webui,I.site-assignment,V12
+T35|.|per-container site list: view, remove, add host manually (#6048 ask). + per-container site permission decisions: view, revoke (Settings page lists default session only, V19)|I.webui,I.site-assignment,V12,V19
 T36|.|page actions: clear data, delete w/ confirm dialog (shows open tab count)|V9,V15,I.webui
 
 ### P7 assignments

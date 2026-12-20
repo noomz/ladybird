@@ -7,6 +7,7 @@
 #include <AK/LexicalPath.h>
 #include <LibCore/DirIterator.h>
 #include <LibDatabase/Database.h>
+#include <LibFileSystem/FileSystem.h>
 #include <LibWebView/ContainerSessions.h>
 
 namespace WebView {
@@ -73,6 +74,24 @@ ErrorOr<NonnullRefPtr<BrowsingSession>> ContainerSessions::session_for(Container
     if (on_session_created)
         on_session_created(*result);
     return result;
+}
+
+void ContainerSessions::for_each_session(Function<void(BrowsingSession&)> const& callback)
+{
+    for (auto& entry : m_sessions)
+        callback(*entry.value);
+}
+
+void ContainerSessions::load_sessions_with_data()
+{
+    for (auto const& container : m_registry.containers()) {
+        if (m_sessions.contains(container.id) || m_registry.pending_delete().contains_slow(container.id))
+            continue;
+        if (!FileSystem::is_directory(container_directory(m_data_directory, container.id)))
+            continue;
+        if (auto result = session_for(container.id); result.is_error())
+            warnln("Unable to load the data of container \"{}\": {}", container.name, result.error());
+    }
 }
 
 }

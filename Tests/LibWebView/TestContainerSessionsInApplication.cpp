@@ -9,15 +9,23 @@
 #include <AK/LexicalPath.h>
 #include <AK/Utf16String.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/Timer.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibHTTP/Cookie/Cookie.h>
+#include <LibHTTP/Cookie/ParsedCookie.h>
 #include <LibRequests/RequestClient.h>
 #include <LibTest/TestCase.h>
+#include <LibURL/Parser.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/Container.h>
+#include <LibWebView/CookieJar.h>
 #include <LibWebView/HeadlessWebView.h>
+#include <LibWebView/PermissionManager.h>
 #include <LibWebView/SessionKey.h>
+#include <LibWebView/Settings.h>
+#include <LibWebView/StorageJar.h>
 #include <LibWebView/Utilities.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebContentPage.h>
@@ -180,4 +188,85 @@ TEST_CASE(v6_request_server_client_of_the_ui_follows_the_session_key)
 
     auto unknown_id = WebView::ContainerId::from_string("7c9e6679-7425-40de-944b-e07fc1f90ae7"sv).release_value();
     EXPECT(WebView::Application::session_for(unknown_id).is_error());
+}
+
+TEST_CASE(v19_clear_browsing_data_reaches_container_sessions)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto const& containers = WebView::Application::containers();
+    auto url = URL::Parser::basic_parse("https://clear.example.test/"sv).release_value();
+    auto storage_key = "https://clear.example.test"_string;
+
+    WebView::SessionKey const keys[] = { WebView::DefaultSession {}, WebView::PrivateSession {}, containers[0].id, containers[1].id };
+    Vector<NonnullRefPtr<WebView::BrowsingSession>> sessions;
+    for (auto const& key : keys)
+        sessions.append(TRY_OR_FAIL(WebView::Application::session_for(key)));
+
+    auto holds_data = [&](WebView::BrowsingSession& session) {
+        return !session.cookie_jar->get_all_cookies().is_empty()
+            || session.storage_jar->get_item(WebView::StorageEndpointType::LocalStorage, storage_key, "marker"_utf16).has_value()
+            || session.authentication_store.authorization_for_url("https://example.test"_utf16, url).has_value();
+    };
+    for (auto& session : sessions) {
+        auto cookie = HTTP::Cookie::parse_cookie(url, "marker=set; Max-Age=3600"sv).release_value();
+        session->cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+        session->storage_jar->set_item(WebView::StorageEndpointType::LocalStorage, storage_key, "marker"_utf16, "set"_utf16);
+        session->authentication_store.set_credentials("https://example.test"_utf16, url, "realm"sv, { "user"sv, "password"sv });
+        EXPECT(holds_data(*session));
+    }
+
+    auto cleared = false;
+    app->clear_browsing_data({ .delete_site_data = WebView::Application::ClearBrowsingDataOptions::Delete::Yes })->when_resolved([&](Empty) { cleared = true; });
+    Core::EventLoop::current().spin_until([&] { return cleared; });
+
+    for (auto& session : sessions)
+        EXPECT(!holds_data(*session));
+}
+
+TEST_CASE(v19_container_session_follows_global_permission_defaults)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto const& containers = WebView::Application::containers();
+    auto camera = Web::Permissions::PermissionName::Camera;
+
+    // A container session that exists when the setting changes follows the change.
+    auto existing = TRY_OR_FAIL(WebView::Application::session_for(containers[0].id));
+    EXPECT(existing->permission_manager->global_default(camera) == Web::Permissions::EffectiveState::Prompt);
+    app->settings().apply_changes(R"({"camera":{"policy":"block"}})"sv);
+    EXPECT(WebView::Application::default_session().permission_manager->global_default(camera) == Web::Permissions::EffectiveState::Denied);
+    EXPECT(existing->permission_manager->global_default(camera) == Web::Permissions::EffectiveState::Denied);
+
+    // A container session created after the change starts with it.
+    auto created_later = TRY_OR_FAIL(WebView::Application::session_for(containers[1].id));
+    EXPECT(created_later->permission_manager->global_default(camera) == Web::Permissions::EffectiveState::Denied);
+
+    app->settings().apply_changes(R"({"camera":{"policy":"ask"}})"sv);
+    EXPECT(existing->permission_manager->global_default(camera) == Web::Permissions::EffectiveState::Prompt);
+    EXPECT(created_later->permission_manager->global_default(camera) == Web::Permissions::EffectiveState::Prompt);
+}
+
+TEST_CASE(v19_permission_expiry_runs_in_container_sessions)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(WebView::Application::containers()[0].id));
+    auto& manager = *session->permission_manager;
+    auto origin = URL::Parser::basic_parse("https://expiry.example.test/"sv)->origin();
+    auto geolocation = Web::Permissions::PermissionName::Geolocation;
+
+    // NB: Most of the 16 hours that a one-time grant lasts at most pass at once, so that it ends a moment from now. The
+    //     browser looks for the next deadline when a decision is made, not when time passes for a test.
+    manager.set_decision(geolocation, origin, WebView::PermissionDecision::AllowOnce);
+    manager.age_origin_for_testing(origin, AK::Duration::from_seconds(16 * 60 * 60) - AK::Duration::from_milliseconds(100));
+    manager.set_decision(geolocation, URL::Parser::basic_parse("https://other.example.test/"sv)->origin(), WebView::PermissionDecision::Allow);
+    EXPECT(manager.site_permission(geolocation, origin).decision == WebView::PermissionDecision::AllowOnce);
+
+    // NB: Should the browser never expire the container's grants, this timer ends the wait.
+    auto gave_up = false;
+    auto timeout = Core::Timer::create_single_shot(AK::Duration::from_seconds(10), [&] { gave_up = true; });
+    timeout->start();
+    Core::EventLoop::current().spin_until([&] { return gave_up || !manager.site_permission(geolocation, origin).decision.has_value(); });
+    EXPECT(!gave_up);
 }

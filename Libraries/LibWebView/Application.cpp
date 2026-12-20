@@ -1665,11 +1665,12 @@ void Application::clear_site_data_of_forgotten_extensions()
             IndexedDBRegistry::the().clear_site_data_of(session, storage_key_string);
             session.service_worker_registry->clear_site_data_of(storage_key);
         };
-        clear_session(*m_default_session);
-        if (auto private_session = m_private_session.strong_ref())
-            clear_session(*private_session);
-        if (auto site = URL::Site::serialize_for_partitioning(url->origin()); site.has_value())
-            m_request_server_manager->clear_cache_of_site(*m_default_session, *site);
+        auto site = URL::Site::serialize_for_partitioning(url->origin());
+        for_each_live_session([&](BrowsingSession& session) {
+            clear_session(session);
+            if (site.has_value())
+                m_request_server_manager->clear_cache_of_site(session, *site);
+        });
 
         ViewImplementation::for_each_view([&](ViewImplementation& view) {
             if (view.has_traversable())
@@ -3117,8 +3118,12 @@ ErrorOr<void> Application::launch_services()
             .previous_session_cookies = previous_session_cookies,
         });
     m_container_sessions->on_session_created = [this](BrowsingSession& session) {
+        apply_permission_defaults(*session.permission_manager);
+        session.permission_manager->set_os_denies_geolocation(os_denies_geolocation());
         session.permission_manager->register_observer(*m_permission_manager_observer);
         session.permission_manager->on_deadlines_changed = [this] { schedule_permission_expiry(); };
+        // NB: A container's file may hold one-time grants whose time runs out.
+        schedule_permission_expiry();
     };
 
     m_settings_observer = make<ApplicationSettingsObserver>();
@@ -4378,34 +4383,36 @@ NonnullRefPtr<Core::Promise<Application::BrowsingDataSizes>> Application::estima
 {
     auto promise = Core::Promise<BrowsingDataSizes>::construct();
 
+    // NB: The caches of containers that no tab used this run are counted from disk, so their site data is too.
+    m_container_sessions->load_sessions_with_data();
+
     m_request_server_manager->estimate_cache_size_accessed_since(since)
         ->when_resolved([this, promise, since](Requests::CacheSizes cache_sizes) {
-            auto cookie_sizes = m_default_session->cookie_jar->estimate_storage_size_accessed_since(since);
-            auto storage_sizes = m_default_session->storage_jar->estimate_storage_size_accessed_since(since);
-            if (auto& store = m_default_session->file_system_store) {
-                auto file_system_sizes = store->estimate_storage_size_modified_since(since);
-                storage_sizes.since_requested_time += file_system_sizes.since_requested_time;
-                storage_sizes.total += file_system_sizes.total;
-            }
-            auto indexed_db_sizes = m_default_session->indexed_db_store
-                ? m_default_session->indexed_db_store->estimate_size_written_since(since)
-                : Requests::CacheSizes {};
-            auto service_worker_sizes = m_default_session->service_worker_store
-                ? m_default_session->service_worker_store->estimate_size_written_since(since)
-                : Requests::CacheSizes {};
-            if (auto& store = m_default_session->service_worker_cache_store) {
-                auto cache_storage_sizes = store->estimate_size_written_since(since);
-                service_worker_sizes.since_requested_time += cache_storage_sizes.since_requested_time;
-                service_worker_sizes.total += cache_storage_sizes.total;
-            }
-
             BrowsingDataSizes sizes;
 
             sizes.cache_size_since_requested_time = cache_sizes.since_requested_time;
             sizes.total_cache_size = cache_sizes.total;
 
-            sizes.site_data_size_since_requested_time = cookie_sizes.since_requested_time + storage_sizes.since_requested_time + indexed_db_sizes.since_requested_time + service_worker_sizes.since_requested_time;
-            sizes.total_site_data_size = cookie_sizes.total + storage_sizes.total + indexed_db_sizes.total + service_worker_sizes.total;
+            auto add_site_data = [&](auto const& site_data_sizes) {
+                sizes.site_data_size_since_requested_time += site_data_sizes.since_requested_time;
+                sizes.total_site_data_size += site_data_sizes.total;
+            };
+
+            // NB: What a private session holds is not counted.
+            for_each_live_session([&](BrowsingSession& session) {
+                if (&session == m_private_session.ptr())
+                    return;
+                add_site_data(session.cookie_jar->estimate_storage_size_accessed_since(since));
+                add_site_data(session.storage_jar->estimate_storage_size_accessed_since(since));
+                if (auto& store = session.file_system_store)
+                    add_site_data(store->estimate_storage_size_modified_since(since));
+                if (auto& store = session.indexed_db_store)
+                    add_site_data(store->estimate_size_written_since(since));
+                if (auto& store = session.service_worker_store)
+                    add_site_data(store->estimate_size_written_since(since));
+                if (auto& store = session.service_worker_cache_store)
+                    add_site_data(store->estimate_size_written_since(since));
+            });
 
             promise->resolve(sizes);
         })
@@ -4444,25 +4451,19 @@ NonnullRefPtr<Core::Promise<Empty>> Application::clear_browsing_data(ClearBrowsi
         m_file_downloader.remove_inactive_downloads_created_since(options.since);
 
     if (options.delete_site_data == ClearBrowsingDataOptions::Delete::Yes) {
-        m_default_session->cookie_jar->expire_cookies_accessed_since(options.since);
-        m_default_session->storage_jar->remove_items_accessed_since(options.since);
-        m_default_session->hsts_store->remove_policies_observed_since(options.since);
-        m_default_session->authentication_store.remove_entries_created_since(options.since);
-        if (auto& store = m_default_session->file_system_store)
-            store->remove_storage_keys_modified_since(options.since);
-        IndexedDBRegistry::the().clear_site_data_since(*m_default_session, options.since);
-        m_default_session->service_worker_registry->clear_site_data_since(options.since);
+        // NB: The caches of containers that no tab used this run are cleared from disk, so their site data is too.
+        m_container_sessions->load_sessions_with_data();
 
-        if (auto private_session = m_private_session.strong_ref()) {
-            private_session->cookie_jar->expire_cookies_accessed_since(options.since);
-            private_session->storage_jar->remove_items_accessed_since(options.since);
-            private_session->hsts_store->remove_policies_observed_since(options.since);
-            private_session->authentication_store.remove_entries_created_since(options.since);
-            if (auto& store = private_session->file_system_store)
+        for_each_live_session([&](BrowsingSession& session) {
+            session.cookie_jar->expire_cookies_accessed_since(options.since);
+            session.storage_jar->remove_items_accessed_since(options.since);
+            session.hsts_store->remove_policies_observed_since(options.since);
+            session.authentication_store.remove_entries_created_since(options.since);
+            if (auto& store = session.file_system_store)
                 store->remove_storage_keys_modified_since(options.since);
-            IndexedDBRegistry::the().clear_site_data_since(*private_session, options.since);
-            private_session->service_worker_registry->clear_site_data_since(options.since);
-        }
+            IndexedDBRegistry::the().clear_site_data_since(session, options.since);
+            session.service_worker_registry->clear_site_data_since(options.since);
+        });
     }
 
     if (did_change_history)
@@ -4666,9 +4667,7 @@ void Application::schedule_permission_expiry()
         if (auto next = manager.next_deadline(); next.has_value() && (!deadline.has_value() || *next < *deadline))
             deadline = next;
     };
-    consider(*m_default_session->permission_manager);
-    if (auto private_session = m_private_session.strong_ref())
-        consider(*private_session->permission_manager);
+    for_each_live_session([&](BrowsingSession& session) { consider(*session.permission_manager); });
 
     if (!deadline.has_value()) {
         if (m_permission_expiry_timer)
@@ -4679,9 +4678,7 @@ void Application::schedule_permission_expiry()
     auto delay = max(*deadline - UnixDateTime::now(), AK::Duration::zero());
     if (!m_permission_expiry_timer) {
         m_permission_expiry_timer = Core::Timer::create_single_shot(AK::Duration::zero(), [this] {
-            m_default_session->permission_manager->run_expiry();
-            if (auto private_session = m_private_session.strong_ref())
-                private_session->permission_manager->run_expiry();
+            for_each_live_session([](BrowsingSession& session) { session.permission_manager->run_expiry(); });
             schedule_permission_expiry();
         });
     }
@@ -4694,10 +4691,18 @@ void Application::permission_settings_changed(Badge<ApplicationSettingsObserver>
     update_permission_defaults();
 }
 
+bool Application::os_denies_geolocation() const
+{
+    return m_geolocation_provider && m_geolocation_provider->authorization() == Core::GeolocationAuthorization::Denied;
+}
+
+// NB: A private session reads this from the ordinary one.
 void Application::update_os_location_authorization()
 {
-    auto denied = m_geolocation_provider && m_geolocation_provider->authorization() == Core::GeolocationAuthorization::Denied;
+    auto denied = os_denies_geolocation();
     m_default_session->permission_manager->set_os_denies_geolocation(denied);
+    if (m_container_sessions)
+        m_container_sessions->for_each_session([&](BrowsingSession& session) { session.permission_manager->set_os_denies_geolocation(denied); });
 }
 
 Core::GeolocationAuthorization Application::geolocation_authorization()
@@ -4713,6 +4718,13 @@ Core::GeolocationAuthorization Application::geolocation_authorization()
 void Application::update_permission_defaults()
 {
     // A private session reads its defaults from the ordinary one.
+    apply_permission_defaults(*m_default_session->permission_manager);
+    if (m_container_sessions)
+        m_container_sessions->for_each_session([&](BrowsingSession& session) { apply_permission_defaults(*session.permission_manager); });
+}
+
+void Application::apply_permission_defaults(PermissionManager& manager)
+{
     for (auto name : Web::Permissions::PERMISSION_NAMES) {
         auto state = [&]() {
             switch (settings().permission_policy(name)) {
@@ -4726,8 +4738,18 @@ void Application::update_permission_defaults()
             VERIFY_NOT_REACHED();
         }();
 
-        m_default_session->permission_manager->set_global_default(name, state);
+        manager.set_global_default(name, state);
     }
+}
+
+void Application::for_each_live_session(Function<void(BrowsingSession&)> const& callback)
+{
+    callback(*m_default_session);
+    if (auto private_session = m_private_session.strong_ref())
+        callback(*private_session);
+    // NB: The permission state of the default session is set up before the container sessions exist.
+    if (m_container_sessions)
+        m_container_sessions->for_each_session(callback);
 }
 
 void Application::languages_changed(Badge<ApplicationSettingsObserver>)
