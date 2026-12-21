@@ -911,7 +911,7 @@ static QPixmap create_chrome_icon_pixmap(QColor color, qreal device_pixel_ratio,
     return pixmap;
 }
 
-static QPixmap create_chrome_icon_pixmap(ChromeIcon icon, QPainterPath const& path, QColor color, qreal device_pixel_ratio, int logical_size)
+static QPixmap create_chrome_icon_pixmap(Optional<ChromeIcon> icon, QPainterPath const& path, QColor color, qreal device_pixel_ratio, int logical_size)
 {
     return create_chrome_icon_pixmap(color, device_pixel_ratio, logical_size, [&](qreal scale, int stroke_width, int canvas_size) {
         auto fitted_path = fit_icon_path_to_pixels(path, scale, stroke_width, canvas_size);
@@ -934,7 +934,7 @@ public:
         QColor selected;
     };
 
-    ChromeIconEngine(ChromeIcon icon, QPainterPath path, Colors colors, int logical_size)
+    ChromeIconEngine(Optional<ChromeIcon> icon, QPainterPath path, Colors colors, int logical_size)
         : m_icon(icon)
         , m_path(AK::move(path))
         , m_colors(AK::move(colors))
@@ -1014,7 +1014,7 @@ private:
         QPixmap pixmap;
     };
 
-    ChromeIcon m_icon;
+    Optional<ChromeIcon> m_icon;
     QPainterPath m_path;
     Colors m_colors;
     int m_logical_size { CHROME_ICON_CANVAS_SIZE };
@@ -1267,6 +1267,11 @@ QIcon create_translate_icon(QPalette const& palette, bool)
 QIcon create_chrome_icon(ChromeIcon icon, QColor const& color)
 {
     return QIcon(new ChromeIconEngine(icon, chrome_icon_painter_path(icon), { color, color, color, color }, CHROME_ICON_CANVAS_SIZE));
+}
+
+QIcon create_chrome_icon_from_path(StringView path, QColor const& color)
+{
+    return QIcon(new ChromeIconEngine({}, parse_svg_path(path), { color, color, color, color }, CHROME_ICON_CANVAS_SIZE));
 }
 
 QSize physical_size_for_device_pixel_ratio(QSize size, qreal device_pixel_ratio)

@@ -34,6 +34,7 @@ class QVariantAnimation;
 namespace Ladybird {
 
 class Autocomplete;
+class ContainerLabel;
 class InUseChip;
 
 class LocationEdit final
@@ -60,6 +61,7 @@ public:
     void follow_bookmark_popover(QWidget&);
     void follow_translation_menu(QWidget&);
     void set_zoom_action(QAction*);
+    void set_container(Optional<WebView::Container const&>);
     // The translate button stands in the field, before the bookmark star, while the page can be translated.
     void set_translate_action(QAction*);
     QWidget& translate_button() const;
@@ -130,7 +132,7 @@ private:
     void update_text_margins();
     void fit_in_use_chips();
     InUseChip& in_use_chip_for(WebView::TabIndicator) const;
-    int in_use_chips_width_beyond_icons() const;
+    int indicators_width_beyond_icons() const;
     int trailing_text_margin() const;
     void update_trailing_item_positions();
     void update_chrome_style();
@@ -174,6 +176,7 @@ private:
     QGraphicsOpacityEffect* m_translate_opacity { nullptr };
     QVariantAnimation* m_translate_pulse { nullptr };
     QToolButton* m_zoom_indicator_button { nullptr };
+    ContainerLabel* m_container_label { nullptr };
     QGraphicsOpacityEffect* m_zoom_indicator_opacity { nullptr };
     QVariantAnimation* m_zoom_indicator_fade { nullptr };
     Vector<InUseChip*> m_in_use_chips;

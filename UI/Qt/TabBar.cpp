@@ -21,6 +21,7 @@
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeLayout.h>
 #include <UI/Qt/ChromeStyle.h>
+#include <UI/Qt/ContainerAppearance.h>
 #include <UI/Qt/ExtensionSidePanel.h>
 #if defined(USE_DIRECTX)
 #    include <UI/Qt/FloatingSurfaceLayer.h>
@@ -35,6 +36,7 @@
 #include <UI/Qt/Menu.h>
 #include <UI/Qt/Motion.h>
 #include <UI/Qt/Popover.h>
+#include <UI/Qt/RemoteContainers.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/SystemAppearance.h>
 #include <UI/Qt/TabBar.h>
@@ -855,6 +857,7 @@ TabBar::TabBar(TabWidget* tab_widget)
     setIconSize({ 16, 16 });
     setMinimumHeight(HORIZONTAL_TAB_HEIGHT);
     recreate_icons();
+    QObject::connect(&RemoteContainers::the(), &RemoteContainers::containers_changed, this, [this] { update(); });
 
     m_tab_width_unlock_timer = new QTimer(this);
     m_tab_width_unlock_timer->setSingleShot(true);
@@ -1477,6 +1480,10 @@ void TabBar::paintEvent(QPaintEvent*)
 
         auto icon = tabIcon(index);
         auto* tab_for_index = m_tab_widget ? m_tab_widget->tab(index) : nullptr;
+        if (tab_for_index) {
+            if (auto container = RemoteContainers::the().container_for(tab_for_index->session_key()); container.has_value())
+                paint_container_line(painter, shape_rect, container_color(container->color, *this), is_vertical);
+        }
         auto needs_attention = tab_for_index && tab_for_index->needs_attention() && !is_selected;
         auto favicon_shrink = tab_for_index ? tab_for_index->loading_favicon_shrink() : 0;
         auto favicon_opacity = tab_for_index && !tab_for_index->is_loaded() ? UNLOADED_TAB_FAVICON_OPACITY : 1.0;

@@ -36,6 +36,7 @@
 #include <UI/Qt/PageDialogs.h>
 #include <UI/Qt/PagePrompts.h>
 #include <UI/Qt/Popover.h>
+#include <UI/Qt/RemoteContainers.h>
 #include <UI/Qt/SiteSettingsPopover.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/SuggestionProvider.h>
@@ -215,6 +216,13 @@ void Tab::initialize(Optional<u64> hub_view_id)
     m_location_edit = new LocationEdit(this, Application::settings(), make<SuggestionProvider>(m_window->is_private()));
     m_location_edit->hide();
     m_location_edit->installEventFilter(this);
+    if (session_key().has<WebView::ContainerId>()) {
+        auto update_container = [this] {
+            m_location_edit->set_container(RemoteContainers::the().container_for(session_key()));
+        };
+        update_container();
+        QObject::connect(&RemoteContainers::the(), &RemoteContainers::containers_changed, m_location_edit, update_container);
+    }
 
     m_view->installEventFilter(this);
 

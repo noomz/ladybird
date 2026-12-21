@@ -14,6 +14,7 @@
 #include <LibWebView/URL.h>
 #include <UI/Qt/Autocomplete.h>
 #include <UI/Qt/ChromeStyle.h>
+#include <UI/Qt/ContainerAppearance.h>
 #include <UI/Qt/Icon.h>
 #include <UI/Qt/LocationEdit.h>
 #include <UI/Qt/Menu.h>
@@ -705,6 +706,23 @@ void LocationEdit::update_completion_title()
     update_trailing_item_positions();
 }
 
+void LocationEdit::set_container(Optional<WebView::Container const&> container)
+{
+    if (container.has_value()) {
+        if (!m_container_label) {
+            m_container_label = new ContainerLabel(this);
+            m_container_label->setFixedHeight(LOCATION_PILL_HEIGHT);
+        }
+        m_container_label->set_container(*container);
+        m_container_label->show();
+    } else {
+        delete m_container_label;
+        m_container_label = nullptr;
+    }
+    update_text_margins();
+    update_trailing_item_positions();
+}
+
 void LocationEdit::set_translate_action(QAction* action)
 {
     if (m_translate_action == action)
@@ -1283,20 +1301,20 @@ void LocationEdit::resizeEvent(QResizeEvent* event)
 QSize LocationEdit::sizeHint() const
 {
     auto hint = NativeTextEditingLineEdit::sizeHint();
-    hint.rwidth() -= in_use_chips_width_beyond_icons();
+    hint.rwidth() -= indicators_width_beyond_icons();
     return hint;
 }
 
 QSize LocationEdit::minimumSizeHint() const
 {
     auto hint = NativeTextEditingLineEdit::minimumSizeHint();
-    hint.rwidth() -= in_use_chips_width_beyond_icons();
+    hint.rwidth() -= indicators_width_beyond_icons();
     return hint;
 }
 
-int LocationEdit::in_use_chips_width_beyond_icons() const
+int LocationEdit::indicators_width_beyond_icons() const
 {
-    auto width = 0;
+    auto width = m_container_label ? m_container_label->width_beyond_icon() : 0;
     for (auto* chip : m_in_use_chips)
         width += chip->width_beyond_icon();
     return width;
@@ -1373,9 +1391,18 @@ void LocationEdit::search_engine_settings_changed()
 
 void LocationEdit::update_text_margins()
 {
+    if (m_container_label) {
+        // Leave room for the address and the other controls even in a narrow sidebar.
+        auto available = width() - m_text_leading_margin - (trailing_text_margin() - m_container_label->width());
+        m_container_label->fit_to_width(min(width() / 4, available / 3));
+    }
     if (!m_in_use_chips.is_empty())
         fit_in_use_chips();
-    setTextMargins(m_text_leading_margin, 0, trailing_text_margin(), 0);
+    auto trailing_margin = trailing_text_margin();
+    setTextMargins(m_text_leading_margin, 0, trailing_margin, 0);
+    // The label stays next to the address, even when a completion title replaces the bookmark star.
+    if (m_container_label)
+        m_container_label->move(width() - trailing_margin - LOCATION_TEXT_PADDING + LOCATION_TRAILING_ITEM_GAP, (height() - m_container_label->height()) / 2);
 }
 
 int LocationEdit::trailing_text_margin() const
@@ -1386,6 +1413,8 @@ int LocationEdit::trailing_text_margin() const
 
     if (m_translate_button && !m_translate_button->isHidden())
         margin += m_translate_button->width();
+    if (m_container_label)
+        margin += m_container_label->width() + LOCATION_ZOOM_CHIP_GAP;
     if (m_zoom_indicator_button && !m_zoom_indicator_button->isHidden())
         margin += m_zoom_indicator_button->width() + LOCATION_ZOOM_CHIP_GAP;
     for (auto* chip : m_in_use_chips) {
@@ -1407,6 +1436,8 @@ void LocationEdit::update_chrome_style()
     if (styleSheet() != style_sheet)
         setStyleSheet(style_sheet);
     m_is_updating_chrome_style = false;
+    if (m_container_label)
+        m_container_label->update_appearance();
     update_zoom_indicator();
     update_in_use_chip_icons();
 }

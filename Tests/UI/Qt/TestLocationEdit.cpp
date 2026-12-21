@@ -5,10 +5,13 @@
  */
 
 #include <AK/JsonObject.h>
+#include <AK/ScopeGuard.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
+#include <UI/Qt/ContainerAppearance.h>
 #include <UI/Qt/LocationEdit.h>
 #include <UI/Qt/StringUtils.h>
+#include <UI/Qt/Theme.h>
 
 #include <QAction>
 #include <QApplication>
@@ -159,6 +162,69 @@ TEST_CASE(paste_and_go_without_a_search_engine_opens_search_settings)
     QContextMenuEvent event(QContextMenuEvent::Keyboard, QPoint(-1, -1), QPoint(-1, -1));
     QCoreApplication::sendEvent(&field, &event);
     EXPECT(destination.has_value() && destination->serialize() == "about:settings#search"sv);
+}
+
+TEST_CASE(v17_container_label_fits_beside_the_url_and_keeps_its_icon_while_editing)
+{
+    auto settings = WebView::Settings::create_from_json("{}"sv);
+    QWidget window;
+    Ladybird::LocationEdit field(&window, settings, make<TestSuggestionProvider>());
+    field.resize(720, 32);
+    window.show();
+    window.activateWindow();
+    QCoreApplication::processEvents();
+    field.clearFocus();
+    auto* zoom = new QAction("110%", &field);
+    field.set_zoom_action(zoom);
+    auto margins = field.textMargins();
+    WebView::Container container { .id = WebView::ContainerId::generate(), .name = "<Work> & personal projects with a long name"_string };
+    field.set_container(container);
+    auto* label = field.findChild<QLabel*>("LadybirdLocationContainer");
+    VERIFY(label);
+    EXPECT(label->isVisible());
+    EXPECT(label->textFormat() == Qt::PlainText);
+    EXPECT(label->accessibleName() == "<Work> & personal projects with a long name");
+    EXPECT(field.textMargins().right() >= margins.right() + label->width());
+    auto* zoom_button = field.findChild<QToolButton*>("LadybirdLocationZoomIndicator");
+    VERIFY(zoom_button);
+    EXPECT(label->geometry().right() < zoom_button->geometry().left());
+
+    auto wide = label->width();
+    field.setFocus();
+    field.resize(180, 32);
+    EXPECT(label->isVisible());
+    EXPECT(label->width() < wide);
+    EXPECT(label->width() >= 16);
+    EXPECT(label->geometry().left() >= field.width() - field.textMargins().right() - 8);
+    auto fingerprint = label->grab().toImage();
+    container.icon = WebView::ContainerIcon::Briefcase;
+    field.set_container(container);
+    EXPECT(label->grab().toImage() != fingerprint);
+    field.clearFocus();
+    field.set_container({});
+    EXPECT(!field.findChild<QLabel*>("LadybirdLocationContainer"));
+    EXPECT(field.textMargins() == margins);
+}
+
+TEST_CASE(v17_container_palette_follows_the_theme_and_icons_are_distinct)
+{
+    QWidget widget;
+    ScopeGuard restore_theme = [] { Ladybird::Theme::set_interface_theme(WebView::ThemePreference::System); };
+    Ladybird::Theme::set_interface_theme(WebView::ThemePreference::Light);
+    auto blue = Ladybird::container_color(WebView::ContainerColor::Blue, widget);
+    Ladybird::Theme::set_interface_theme(WebView::ThemePreference::Dark);
+    EXPECT(blue != Ladybird::container_color(WebView::ContainerColor::Blue, widget));
+    EXPECT(Ladybird::container_color(WebView::ContainerColor::Toolbar, widget) == Ladybird::Theme::chrome(widget).icon);
+
+    Vector<QImage> images;
+#define CONTAINER_ICON(name, string) WebView::ContainerIcon::name,
+    for (auto icon : { ENUMERATE_CONTAINER_ICONS(CONTAINER_ICON) }) {
+        auto image = Ladybird::container_icon(icon, blue).pixmap(16, 16).toImage();
+        EXPECT(!image.isNull());
+        EXPECT(!images.contains_slow(image));
+        images.append(move(image));
+    }
+#undef CONTAINER_ICON
 }
 
 TEST_CASE(zoom_indicator_hides_while_editing_or_when_the_url_is_hidden)

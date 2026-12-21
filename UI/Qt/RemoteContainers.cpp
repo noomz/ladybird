@@ -17,7 +17,18 @@ RemoteContainers& RemoteContainers::the()
 
 void RemoteContainers::set_state(Vector<WebView::Container> containers, Vector<WebView::SiteAssignment> site_assignments, bool is_read_only)
 {
+    auto changed = m_state.containers != containers;
     m_state = { move(containers), move(site_assignments), is_read_only };
+    if (changed)
+        emit containers_changed();
+}
+
+Optional<WebView::Container const&> RemoteContainers::container_for(WebView::SessionKey const& key) const
+{
+    auto* id = key.get_pointer<WebView::ContainerId>();
+    if (!id)
+        return {};
+    return m_state.containers.first_matching([&](auto const& container) { return container.id == *id; });
 }
 
 RemoteContainers::State const& RemoteContainers::state_for(WebView::IsPrivate is_private) const

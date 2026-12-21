@@ -27,6 +27,7 @@
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeLayout.h>
 #include <UI/Qt/ChromeStyle.h>
+#include <UI/Qt/ContainerAppearance.h>
 #include <UI/Qt/ContextMenus.h>
 #include <UI/Qt/ExtensionInstall.h>
 #include <UI/Qt/ExtensionPopover.h>
@@ -584,6 +585,73 @@ static Optional<WebView::SessionKey> session_in_hub(Tab& tab)
 {
     VERIFY(tab.is_loaded());
     return HubConnection::the().view_session_key(tab.view().view_id());
+}
+
+static bool tab_bar_has_line(BrowserWindow& window, QColor const& color)
+{
+    auto& bar = *window.tab_widget().tab_bar();
+    auto image = bar.grab().toImage();
+    auto horizontal = bar.tab_layout() == TabLayout::Horizontal;
+    // Look for a continuous stretch of the line, clear of its rounded ends.
+    for (int cross = 0; cross < (horizontal ? image.height() : image.width()); ++cross) {
+        int length = 0;
+        for (int along = 0; along < (horizontal ? image.width() : image.height()); ++along) {
+            auto pixel = horizontal ? image.pixelColor(along, cross) : image.pixelColor(cross, along);
+            length = pixel == color ? length + 1 : 0;
+            if (length >= 6)
+                return true;
+        }
+    }
+    return false;
+}
+
+TEST_CASE(v17_container_line_and_label_follow_the_tab_and_hub_changes)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto original = window.container_state().containers.first();
+    auto* default_tab = window.current_tab();
+    auto color = container_color(original.color, window);
+    auto& tab = window.create_deferred_tab(URL::about_blank(), BrowserWindow::TabLocation::end(), original.id);
+    EXPECT(QTest::qWaitFor([&] { return tab_bar_has_line(window, color); }));
+    EXPECT(!tab.is_loaded());
+    window.activate_tab(window.tab_index(&tab));
+    auto* label = tab.location_edit().findChild<QLabel*>("LadybirdLocationContainer");
+    VERIFY(label);
+    EXPECT(label->isVisible());
+    EXPECT(label->text() == qstring_from_ak_string(original.name));
+
+    auto edited = original;
+    edited.name = "Revised"_string;
+    edited.color = WebView::ContainerColor::Purple;
+    edited.icon = WebView::ContainerIcon::Tree;
+    HubConnection::the().async_update_container(edited);
+    EXPECT(QTest::qWaitFor([&] { return label->text() == "Revised"; }));
+    auto new_color = container_color(edited.color, window);
+    EXPECT(tab_bar_has_line(window, new_color));
+    EXPECT(!tab_bar_has_line(window, color));
+    window.pin_tab(tab);
+    window.tab_widget().set_vertical_tabs_enabled(true);
+    EXPECT(QTest::qWaitFor([&] { return window.tab_widget().tab_bar()->tab_layout() != TabLayout::Horizontal && tab_bar_has_line(window, new_color); }));
+    HubConnection::the().async_update_container(original);
+    EXPECT(QTest::qWaitFor([&] { return label->text() == qstring_from_ak_string(original.name); }));
+    window.activate_tab(window.tab_index(default_tab));
+    EXPECT(!label->isVisible());
+}
+
+TEST_CASE(v13_default_tab_has_no_container_indicators)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    EXPECT(!window.current_tab()->location_edit().findChild<QLabel*>("LadybirdLocationContainer"));
+    for (auto const& container : window.container_state().containers)
+        EXPECT(!tab_bar_has_line(window, container_color(container.color, window)));
+}
+
+TEST_CASE(v10_private_tab_has_no_container_indicators)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+    EXPECT(!window.current_tab()->location_edit().findChild<QLabel*>("LadybirdLocationContainer"));
+    for (auto const& container : RemoteContainers::the().state_for(WebView::IsPrivate::No).containers)
+        EXPECT(!tab_bar_has_line(window, container_color(container.color, window)));
 }
 
 TEST_CASE(v10_container_tab_opens_beside_default_tabs_in_a_normal_window)
