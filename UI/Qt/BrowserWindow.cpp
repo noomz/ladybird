@@ -25,6 +25,7 @@
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeLayout.h>
 #include <UI/Qt/ChromeStyle.h>
+#include <UI/Qt/ContainerAppearance.h>
 #include <UI/Qt/DevToolsBanner.h>
 #include <UI/Qt/ExtensionPopover.h>
 #include <UI/Qt/ExtensionShortcut.h>
@@ -59,6 +60,7 @@
 #include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QMenu>
 #include <QMenuBar>
 #include <QMouseEvent>
 #include <QPainter>
@@ -670,7 +672,31 @@ void BrowserWindow::activate_extension_command(String const& key)
 
 void BrowserWindow::initialize_application_menu()
 {
-    setMenuBar(Application::the().create_application_menu_bar(Application::ForBrowserWindow::Yes));
+    QMenu* container_menu = nullptr;
+    if (m_is_private == WebView::IsPrivate::No) {
+        container_menu = new QMenu("New &Container Tab", this);
+        auto update_availability = [this, container_menu] {
+            auto available = !container_state().containers.is_empty();
+            container_menu->menuAction()->setVisible(available);
+            m_tabs_container->set_new_tab_menu(available ? container_menu : nullptr);
+        };
+        connect(&RemoteContainers::the(), &RemoteContainers::containers_changed, this, update_availability);
+        update_availability();
+
+        connect(container_menu, &QMenu::aboutToShow, this, [this, container_menu] {
+            container_menu->clear();
+            for (auto const& container : container_state().containers) {
+                auto icon = container_icon(container.icon, container_color(container.color, *this));
+                auto* action = container_menu->addAction(icon, escape_ampersands(qstring_from_ak_string(container.name)));
+                connect(action, &QAction::triggered, this, [this, id = container.id] {
+                    // NB: The Hub may have removed this container while the menu was open.
+                    if (RemoteContainers::the().container_for(id).has_value())
+                        open_new_tab(TabLocation::end(), id);
+                });
+            }
+        });
+    }
+    setMenuBar(Application::the().create_application_menu_bar(Application::ForBrowserWindow::Yes, container_menu));
     menuBar()->setObjectName("LadybirdMenuBar");
 
 #if defined(AK_OS_MACOS)
@@ -873,12 +899,12 @@ Tab& BrowserWindow::new_tab_from_url(URL::URL const& url, Web::HTML::ActivateTab
     return tab;
 }
 
-void BrowserWindow::open_new_tab(TabLocation location, bool allow_scripts_to_close)
+void BrowserWindow::open_new_tab(TabLocation location, Optional<WebView::SessionKey> session_key, bool allow_scripts_to_close)
 {
     // NB: With the focus already in the selected tab's address field, its focus ring moves to the new tab's field as it
     //     is, rather than fading in again.
     auto focus_ring_transition = focus_is_in_location_edit_of(*this) ? Tab::FocusRingTransition::Immediate : Tab::FocusRingTransition::FadeIn;
-    auto& tab = create_new_tab(Web::HTML::ActivateTab::Yes, location);
+    auto& tab = create_new_tab(Web::HTML::ActivateTab::Yes, location, {}, AK::move(session_key));
     if (allow_scripts_to_close)
         tab.view().allow_scripts_to_close();
     tab.navigate(Application::settings().new_tab_page_url());

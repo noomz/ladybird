@@ -50,6 +50,7 @@
 #include <QBitmap>
 #include <QCheckBox>
 #include <QColorDialog>
+#include <QContextMenuEvent>
 #include <QCursor>
 #include <QDialogButtonBox>
 #include <QDir>
@@ -585,6 +586,98 @@ static Optional<WebView::SessionKey> session_in_hub(Tab& tab)
 {
     VERIFY(tab.is_loaded());
     return HubConnection::the().view_session_key(tab.view().view_id());
+}
+
+static QMenu* file_container_menu(BrowserWindow& window)
+{
+    auto* file_menu = window.menuBar()->actions().first()->menu();
+    VERIFY(file_menu);
+    for (auto* action : file_menu->actions()) {
+        if (action->text().remove('&') == "New Container Tab")
+            return action->menu();
+    }
+    return nullptr;
+}
+
+static QToolButton& new_tab_button(BrowserWindow& window)
+{
+    auto* button = window.findChild<QToolButton*>("LadybirdNewTabButton");
+    VERIFY(button);
+    return *button;
+}
+
+TEST_CASE(v24_file_menu_opens_the_chosen_container_in_the_same_window)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto const& containers = window.container_state().containers;
+    VERIFY(containers.size() >= 2);
+    window.open_new_tab(BrowserWindow::TabLocation::end(), containers.first().id);
+    auto* menu = file_container_menu(window);
+    VERIFY(menu);
+    EXPECT(menu->menuAction()->isVisible());
+    menu->popup(window.mapToGlobal(QPoint {}));
+    auto actions = menu->actions();
+    VERIFY(static_cast<size_t>(actions.size()) == containers.size());
+    for (size_t i = 0; i < containers.size(); ++i) {
+        EXPECT(unescape_ampersands(actions.at(i)->text()) == qstring_from_ak_string(containers[i].name));
+        EXPECT(!actions.at(i)->icon().isNull());
+    }
+    menu->hide();
+    actions.last()->trigger();
+    EXPECT_EQ(window.tab_count(), 3);
+    auto& tab = *window.current_tab();
+    WebView::SessionKey chosen { containers.last().id };
+    EXPECT(tab.session_key() == chosen);
+    EXPECT(session_in_hub(tab) == chosen);
+    EXPECT_EQ(window.focusWidget(), &tab.location_edit());
+    EXPECT(tab.url_is_hidden());
+}
+
+TEST_CASE(v24_new_tab_button_offers_containers_on_right_click_and_long_press)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto& button = new_tab_button(window);
+    auto* menu = button.menu();
+    VERIFY(menu);
+    EXPECT_EQ(menu, file_container_menu(window));
+
+    // QToolButton runs a nested event loop until the popup closes.
+    int openings = 0;
+    QObject observer;
+    QObject::connect(menu, &QMenu::aboutToShow, &observer, [&] {
+        ++openings;
+        QTimer::singleShot(0, menu, &QMenu::hide);
+    });
+    auto center = button.rect().center();
+    QContextMenuEvent context_menu(QContextMenuEvent::Mouse, center, button.mapToGlobal(center));
+    QApplication::sendEvent(&button, &context_menu);
+    EXPECT_EQ(openings, 1);
+    EXPECT_EQ(window.tab_count(), 1);
+
+    QMouseEvent press(QEvent::MouseButtonPress, center, button.mapToGlobal(center), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&button, &press);
+    EXPECT(QTest::qWaitFor([&] { return openings == 2; }));
+    QMouseEvent release(QEvent::MouseButtonRelease, center, button.mapToGlobal(center), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&button, &release);
+    EXPECT_EQ(window.tab_count(), 1);
+    menu->actions().first()->trigger();
+    EXPECT_EQ(window.tab_count(), 2);
+    EXPECT(session_in_hub(*window.current_tab()) == first_container(window));
+}
+
+TEST_CASE(v13_new_tab_button_click_still_opens_one_default_tab)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    new_tab_button(window).click();
+    EXPECT_EQ(window.tab_count(), 2);
+    EXPECT(session_in_hub(*window.current_tab()) == WebView::SessionKey { WebView::DefaultSession {} });
+}
+
+TEST_CASE(v10_private_window_has_no_new_container_tab_menu)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+    EXPECT(!file_container_menu(window));
+    EXPECT(!new_tab_button(window).menu());
 }
 
 static bool tab_bar_has_line(BrowserWindow& window, QColor const& color)

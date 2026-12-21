@@ -624,9 +624,17 @@ public:
         : QToolButton(parent)
         , m_tab_bar(tab_bar)
     {
+        setPopupMode(QToolButton::DelayedPopup);
     }
 
 private:
+    virtual void contextMenuEvent(QContextMenuEvent* event) override
+    {
+        if (!menu())
+            return QToolButton::contextMenuEvent(event);
+        showMenu();
+    }
+
     virtual void enterEvent(QEnterEvent* event) override
     {
         QToolButton::enterEvent(event);
@@ -3948,6 +3956,11 @@ void TabWidget::set_new_tab_action(QAction* action)
 
     m_new_tab_button->setToolTip(qformatted("New Tab  {}", action->shortcut().toString(QKeySequence::NativeText)));
     connect(m_new_tab_button, &QToolButton::clicked, action, &QAction::trigger);
+}
+
+void TabWidget::set_new_tab_menu(QMenu* menu)
+{
+    m_new_tab_button->setMenu(menu);
 }
 
 void TabWidget::set_tab_bar_visible(bool visible)

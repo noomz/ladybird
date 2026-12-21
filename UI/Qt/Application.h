@@ -215,7 +215,7 @@ public:
         No,
         Yes,
     };
-    QMenuBar* create_application_menu_bar(ForBrowserWindow);
+    QMenuBar* create_application_menu_bar(ForBrowserWindow, QMenu* new_container_tab_menu = nullptr);
     void add_global_application_actions(QWidget& parent);
     QSet<QKeySequence> shortcuts_for_window(QWidget const& window) const;
     void add_extension_window_actions(QWidget& parent);

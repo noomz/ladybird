@@ -2464,7 +2464,7 @@ void Application::do_window_request(WebView::WindowRequest const& request, Funct
             if (tab)
                 window->move_tab_to_window(window->tab_index(tab), new_window, 0);
             else if (request.urls.is_empty())
-                new_window.open_new_tab(BrowserWindow::TabLocation::end(), request.allow_scripts_to_close);
+                new_window.open_new_tab(BrowserWindow::TabLocation::end(), {}, request.allow_scripts_to_close);
             arrange(new_window);
         });
 

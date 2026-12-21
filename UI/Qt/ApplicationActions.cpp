@@ -79,12 +79,14 @@ static Function<void()> on_focused_text_field_or_active_view(TextFieldCallback t
     };
 }
 
-QMenuBar* Application::create_application_menu_bar(ForBrowserWindow for_browser_window)
+QMenuBar* Application::create_application_menu_bar(ForBrowserWindow for_browser_window, QMenu* new_container_tab_menu)
 {
     auto* menu_bar = new QMenuBar();
 
     auto* file_menu = menu_bar->addMenu("&File");
     file_menu->addAction(m_new_tab_action);
+    if (new_container_tab_menu)
+        file_menu->addMenu(new_container_tab_menu);
     file_menu->addAction(m_new_window_action);
     file_menu->addAction(m_new_private_window_action);
     file_menu->addAction(m_reopen_recently_closed_tab_action);
