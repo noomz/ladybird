@@ -131,7 +131,7 @@ T53|x|remove container waits (bounded) for session WebContent procs to exit befo
 
 id|status|task|cites
 T26|x|per-tab session: non-private BrowserWindow/TabWidget hold mixed container tabs. private window unchanged. TestTabBar|V10,V5
-T27|.|private window guard: no container sessions, menus, or redirects in private windows. extend TestNewPrivateWindow|V10
+T27|x|private window guard: no container sessions, menus, or redirects in private windows. extend TestNewPrivateWindow|V10
 T28|.|tab color line + URL-bar container label (name, icon). palette → theme colors|V17,I.ui-qt
 T29|.|File ▸ New Container Tab ▸ + long-press/right-click new-tab button menu|I.ui-qt,V24
 T30|.|link ctx menu + bookmark menu: Open Link in New Container Tab ▸ (`ContextMenus.cpp:65-97`, `Bookmarks.cpp:248`)|I.ui-qt,V6,V24

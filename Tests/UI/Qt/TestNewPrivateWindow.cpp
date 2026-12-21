@@ -7,7 +7,10 @@
 #include <LibCore/File.h>
 #include <LibDatabase/Database.h>
 #include <LibTest/TestCase.h>
+#include <LibWebView/BrowsingSession.h>
+#include <LibWebView/ContainerRegistry.h>
 #include <LibWebView/Settings.h>
+#include <UI/Qt/RemoteContainers.h>
 #include <UI/Qt/StringUtils.h>
 
 #include <QFileInfo>
@@ -120,6 +123,27 @@ struct BrowserSession {
     }
 };
 
+TEST_CASE(v10_private_windows_have_no_container_choices_or_site_assignments)
+{
+    Ladybird::RemoteContainers remote;
+    auto containers = WebView::ContainerRegistry::default_containers();
+    Vector<WebView::SiteAssignment> assignments {
+        { .host_key = "direct.test"_string, .container = containers.first().id, .never_ask = true },
+        { .host_key = "confirm.test"_string, .container = containers.last().id, .never_ask = false },
+    };
+    remote.set_state(containers, assignments, false);
+
+    auto const& private_state = remote.state_for(WebView::IsPrivate::Yes);
+    EXPECT(private_state.containers.is_empty());
+    EXPECT(private_state.site_assignments.is_empty());
+    EXPECT(private_state.is_read_only);
+
+    auto const& regular_state = remote.state_for(WebView::IsPrivate::No);
+    EXPECT(regular_state.containers == containers);
+    EXPECT(regular_state.site_assignments == assignments);
+    EXPECT(!regular_state.is_read_only);
+}
+
 TEST_CASE(running_browser_opens_supplied_urls_in_one_private_window)
 {
     BrowserSession session;
@@ -133,6 +157,7 @@ TEST_CASE(running_browser_opens_supplied_urls_in_one_private_window)
     EXPECT(launcher.exitStatus() == QProcess::NormalExit);
     EXPECT_EQ(launcher.exitCode(), 0);
     session.expect_pages({ "requested visible empty localStorage", "file hidden empty localStorage" });
+    EXPECT(WebView::ContainerRegistry::container_ids_on_disk(ak_byte_string_from_qstring(session.profile.filePath("data"))).is_empty());
 }
 
 TEST_CASE(private_launch_restores_saved_tabs_in_a_regular_window)

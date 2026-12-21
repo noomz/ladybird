@@ -933,6 +933,11 @@ void BrowserWindow::restore_tabs(Vector<RestoredSessionTab> const& tabs, i64 act
     }
 }
 
+RemoteContainers::State const& BrowserWindow::container_state() const
+{
+    return RemoteContainers::the().state_for(m_is_private);
+}
+
 SessionStore& BrowserWindow::session() const
 {
     return Application::session_store(m_is_private);

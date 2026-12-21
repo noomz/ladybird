@@ -37,10 +37,8 @@
 #include <UI/Qt/LadybirdButton.h>
 #include <UI/Qt/PermissionPromptPopover.h>
 #include <UI/Qt/Popover.h>
-#include <UI/Qt/RemoteContainers.h>
 #include <UI/Qt/RemoteDownloads.h>
 #include <UI/Qt/RemoteView.h>
-#include <UI/Qt/Tab.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/VerticalTextCursor.h>
@@ -574,9 +572,9 @@ TEST_CASE(page_menu_shows_copy_for_selected_white_space)
     menu.deleteLater();
 }
 
-static WebView::SessionKey first_container()
+static WebView::SessionKey first_container(BrowserWindow const& window)
 {
-    auto const& containers = RemoteContainers::the().containers();
+    auto const& containers = window.container_state().containers;
     VERIFY(!containers.is_empty());
     return containers.first().id;
 }
@@ -592,7 +590,7 @@ TEST_CASE(v10_container_tab_opens_beside_default_tabs_in_a_normal_window)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });
     auto& default_tab = *window.current_tab();
-    auto container = first_container();
+    auto container = first_container(window);
 
     Application::the().open_url_in_new_tab(URL::about_blank(), Web::HTML::ActivateTab::No, default_tab.view().view_id(), container);
     EXPECT_EQ(window.tab_count(), 2);
@@ -611,7 +609,7 @@ TEST_CASE(v10_container_tab_opens_beside_default_tabs_in_a_normal_window)
 TEST_CASE(v10_container_tab_that_waits_to_load_keeps_its_container)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });
-    auto container = first_container();
+    auto container = first_container(window);
 
     // NB: A tab that loads later, as one opened in the background or a discarded one does, has no view until then.
     auto& tab = window.create_deferred_tab(URL::about_blank(), BrowserWindow::TabLocation::end(), container);
@@ -627,7 +625,7 @@ TEST_CASE(v10_container_tab_from_a_private_window_opens_in_a_normal_window)
 {
     auto& normal_window = Application::the().new_window({ URL::about_blank() });
     auto& private_window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
-    auto container = first_container();
+    auto container = first_container(normal_window);
     auto count_container_views = [&] {
         size_t count = 0;
         RemoteView::for_each([&](RemoteView& view) {
@@ -641,7 +639,42 @@ TEST_CASE(v10_container_tab_from_a_private_window_opens_in_a_normal_window)
     Application::the().open_url_in_new_tab(URL::about_blank(), Web::HTML::ActivateTab::No, private_window.current_tab()->view().view_id(), container);
     EXPECT_EQ(private_window.tab_count(), 1);
     EXPECT_EQ(count_container_views(), container_views + 1);
-    (void)normal_window;
+    EXPECT(session_in_hub(*private_window.current_tab()) == WebView::SessionKey { WebView::PrivateSession {} });
+}
+
+TEST_CASE(v10_private_tabs_stay_private_when_a_site_is_assigned)
+{
+    auto& regular = Application::the().new_window({ URL::about_blank() });
+    auto& window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+    auto id = regular.container_state().containers.first().id;
+    WebView::SiteAssignment assignment { .host_key = "127.0.0.1:1"_string, .container = id, .never_ask = true };
+    auto& hub = HubConnection::the();
+    hub.async_set_site_assignment(assignment.host_key, assignment.container, assignment.never_ask);
+    EXPECT(QTest::qWaitFor([&] { return regular.container_state().site_assignments.contains_slow(assignment); }));
+    EXPECT(window.container_state().containers.is_empty());
+    EXPECT(window.container_state().site_assignments.is_empty());
+    for (auto* menu : window.findChildren<QMenu*>()) {
+        for (auto* action : menu->actions()) {
+            if (action->isVisible() && action->text().contains("Container"))
+                FAIL(ByteString::formatted("Private window offers '{}'", ak_byte_string_from_qstring(action->text())));
+        }
+    }
+
+    // Use a blocked port so this navigation needs no server.
+    auto url = URL::Parser::basic_parse("http://127.0.0.1:1/"sv).release_value();
+    auto& tab = window.create_deferred_tab(url, BrowserWindow::TabLocation::end());
+    WebView::SessionKey private_session { WebView::PrivateSession {} };
+    EXPECT(tab.session_key() == private_session);
+    window.activate_tab(window.tab_index(&tab));
+    EXPECT(QTest::qWaitFor([&] { return window.view().url() == url && !window.view().is_loading(); }));
+    EXPECT_EQ(regular.tab_count(), 1);
+    EXPECT_EQ(window.tab_count(), 2);
+    EXPECT(session_in_hub(*window.current_tab()) == private_session);
+    window.duplicate_tab(*window.current_tab(), Web::HTML::ActivateTab::Yes);
+    EXPECT(session_in_hub(*window.current_tab()) == private_session);
+
+    hub.async_remove_site_assignment(assignment.host_key);
+    EXPECT(QTest::qWaitFor([&] { return !regular.container_state().site_assignments.contains_slow(assignment); }));
 }
 
 TEST_CASE(web_content_does_not_override_tab_selection_shortcuts)

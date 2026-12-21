@@ -23,6 +23,7 @@
 #include <UI/Qt/HubWindow.h>
 #include <UI/Qt/MacWindow.h>
 #include <UI/Qt/PageCard.h>
+#include <UI/Qt/RemoteContainers.h>
 #include <UI/Qt/SessionStore.h>
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/TabBar.h>
@@ -186,6 +187,7 @@ public:
 
     WebContentView& view() const { return m_current_tab->view(); }
     WebView::IsPrivate is_private() const { return m_is_private; }
+    RemoteContainers::State const& container_state() const;
     SessionStore& session() const;
     Optional<WebView::HistoryEntry> history_entry_for_url(URL::URL const&) const;
     QIcon favicon_for_unloaded_tab(URL::URL const&, Optional<WebView::HistoryEntry> const&) const;
