@@ -216,6 +216,13 @@ public:
         Following,
     };
     void request_to_close_tabs(Tab& reference_tab, TabsToClose);
+    // Closes the tab without asking its page, and tells whether it closed. The last tab of a window stays when the user
+    // keeps the downloads of the window going.
+    enum class CloseForExtension {
+        No,
+        Yes,
+    };
+    bool close_tab(int index, SessionStore::KeepForReopening, CloseForExtension = CloseForExtension::No);
     void discard_tab(Tab&, u64 generation);
     // If the user may unload the tab, the views of the other tabs unloaded along with it.
     Optional<Vector<u64>> other_tabs_to_unload_with(Tab&);
@@ -349,11 +356,6 @@ public:
 
 private:
     void update_pointer_lock_toast();
-    enum class CloseForExtension {
-        No,
-        Yes,
-    };
-    bool close_tab(int index, SessionStore::KeepForReopening, CloseForExtension = CloseForExtension::No);
     class TabCloseOperation;
     virtual bool event(QEvent*) override;
     virtual bool eventFilter(QObject*, QEvent*) override;

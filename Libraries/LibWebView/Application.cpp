@@ -4879,6 +4879,49 @@ NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_containe
     return promise;
 }
 
+static Vector<u64> view_ids_of(BrowsingSession const& session)
+{
+    Vector<u64> view_ids;
+    ViewImplementation::for_each_view([&](ViewImplementation& view) {
+        if (&view.session() == &session)
+            view_ids.append(view.view_id());
+        return IterationDecision::Continue;
+    });
+    return view_ids;
+}
+
+template<typename Result>
+static NonnullRefPtr<Core::Promise<Result>> after_closing_views(Vector<u64> view_ids, Application::CloseViews close_views, Function<NonnullRefPtr<Core::Promise<Result>>()> then)
+{
+    auto promise = Core::Promise<Result>::construct();
+    auto run = [promise, then = move(then)] {
+        then()
+            ->when_resolved([promise](Result result) { promise->resolve(move(result)); })
+            .when_rejected([promise](Error& error) { promise->reject(move(error)); });
+    };
+    if (view_ids.is_empty())
+        run();
+    else
+        close_views(move(view_ids), move(run));
+    return promise;
+}
+
+NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_container_data(ContainerId const& id, CloseViews close_views)
+{
+    auto session = m_container_sessions->loaded_session(id);
+    return after_closing_views<ClearContainerDataResult>(session ? view_ids_of(*session) : Vector<u64> {}, move(close_views), [this, id] {
+        return clear_container_data(id);
+    });
+}
+
+NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_container(ContainerId const& id, CloseViews close_views)
+{
+    auto session = m_container_sessions->loaded_session(id);
+    return after_closing_views<RemoveContainerResult>(session ? view_ids_of(*session) : Vector<u64> {}, move(close_views), [this, id] {
+        return remove_container(id);
+    });
+}
+
 void Application::for_each_live_session(Function<void(BrowsingSession&)> const& callback)
 {
     callback(*m_default_session);

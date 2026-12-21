@@ -57,6 +57,9 @@ public:
     static void update_container(WebView::Container);
     static void set_site_assignment(String host_key, WebView::ContainerId, bool never_ask);
     static void remove_site_assignment(String host_key);
+    static void remove_container(WebView::ContainerId);
+    static void clear_container_data(WebView::ContainerId);
+    static void container_views_kept_open(u64 request_id);
 
 private:
     void post(IPC::MessageBuffer);

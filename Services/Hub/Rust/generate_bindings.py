@@ -114,6 +114,9 @@ CONTAINER_METHODS = {
     "update_container",
     "set_site_assignment",
     "remove_site_assignment",
+    "remove_container",
+    "clear_container_data",
+    "container_views_kept_open",
 }
 
 EXTENSION_PLACES_METHODS = {

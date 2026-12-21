@@ -374,6 +374,12 @@ public:
     NonnullRefPtr<Core::Promise<ClearContainerDataResult>> clear_container_data(ContainerId const&);
     // Removes the container, its sites, and what it keeps. Its tabs must be closed first.
     NonnullRefPtr<Core::Promise<RemoveContainerResult>> remove_container(ContainerId const&);
+    // Asks for the views with these IDs to close, and calls back once they are closed or the asker gives up on closing
+    // them, after which a view that is still open makes what was asked for fail.
+    using CloseViews = Function<void(Vector<u64> view_ids, Function<void()> done)>;
+    // The same, after the open views of the container are closed through the UI, which is skipped when it has none.
+    NonnullRefPtr<Core::Promise<ClearContainerDataResult>> clear_container_data(ContainerId const&, CloseViews);
+    NonnullRefPtr<Core::Promise<RemoveContainerResult>> remove_container(ContainerId const&, CloseViews);
     static ErrorOr<Container> create_container(String name, ContainerColor, ContainerIcon, bool is_isolated);
     // NB: A container that is being deleted can be neither changed nor given sites.
     static ErrorOr<void> update_container(Container const&);

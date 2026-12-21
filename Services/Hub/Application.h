@@ -35,6 +35,9 @@ public:
     View& create_view(View::InitialState, WebView::CanonicalTraversable&);
     View* create_view_for_new_tab(View::InitialState);
     void destroy_view(u64 view_id);
+    // Calls back once each of the views is destroyed, or once the UI says it keeps one, and returns the ID to say so with.
+    u64 wait_for_views_to_close(Vector<u64> const& view_ids, Function<void()>);
+    void stop_waiting_for_views_to_close(u64 request_id);
 
     FFI::Browser const& browser() const { return *m_browser; }
 
@@ -127,6 +130,12 @@ private:
     UIArguments m_ui_arguments;
     mutable Optional<Hub::UIInfo> m_ui_info;
     FFI::Browser const* m_browser;
+    struct ViewsToClose {
+        HashTable<u64> view_ids;
+        Function<void()> done;
+    };
+    HashMap<u64, ViewsToClose> m_views_to_close;
+    u64 m_next_views_to_close_id { 1 };
     // NB: The Hub lives as long as the process does, and so does what its icons call back.
     WebView::ExtensionToolbarIcons m_extension_toolbar_icons { [this] { send_extension_actions_to_ui(); } };
     WebView::ExtensionToolbarIcons m_extension_sidebar_icons { [this] { send_extension_actions_to_ui(); } };

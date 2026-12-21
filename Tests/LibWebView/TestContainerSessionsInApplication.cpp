@@ -600,6 +600,123 @@ TEST_CASE(v9_remove_container_waits_for_its_tabs_to_close)
     EXPECT(WebView::Application::session_for(container_id).is_error());
 }
 
+namespace {
+
+// Asks for the container to be removed or cleared, and holds what the UI is asked to close until the test closes it.
+template<typename Result>
+struct ThroughTheUI {
+    RefPtr<Core::Promise<Result>> promise;
+    Optional<Vector<u64>> asked_to_close;
+    Function<void()> done;
+    Optional<Result> result;
+    bool rejected { false };
+
+    WebView::Application::CloseViews close_views()
+    {
+        return [this](Vector<u64> view_ids, Function<void()> closed) {
+            asked_to_close = move(view_ids);
+            done = move(closed);
+        };
+    }
+
+    void watch(NonnullRefPtr<Core::Promise<Result>> started)
+    {
+        promise = move(started);
+        promise->when_resolved([this](Result finished) { result = finished; }).when_rejected([this](Error&) { rejected = true; });
+    }
+
+    void wait() { Core::EventLoop::current().spin_until([&] { return rejected || result.has_value(); }); }
+};
+
+}
+
+TEST_CASE(v9_remove_container_closes_its_views_through_the_ui_first)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto containers = WebView::Application::containers();
+    auto container_id = containers[0].id;
+
+    OwnPtr<ViewWithoutPage> view = TRY_OR_FAIL(ViewWithoutPage::create(theme, container_id));
+    auto view_of_other_container = TRY_OR_FAIL(ViewWithoutPage::create(theme, containers[1].id));
+    auto view_of_default_session = TRY_OR_FAIL(ViewWithoutPage::create(theme, WebView::DefaultSession {}));
+
+    ThroughTheUI<WebView::RemoveContainerResult> removal;
+    removal.watch(app->remove_container(container_id, removal.close_views()));
+
+    // The UI is asked to close the views of that container alone, and nothing is removed while they stay open.
+    EXPECT(removal.asked_to_close == Vector<u64> { view->view_id() });
+    Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
+    EXPECT(!removal.result.has_value() && !removal.rejected);
+    EXPECT(lists_container(container_id));
+
+    view.clear();
+    removal.done();
+    removal.wait();
+    EXPECT(removal.result == WebView::RemoveContainerResult::Removed);
+    EXPECT(!lists_container(container_id));
+    EXPECT(WebView::Application::session_for(container_id).is_error());
+    EXPECT(lists_container(containers[1].id));
+}
+
+TEST_CASE(v9_remove_container_fails_when_the_ui_keeps_its_views_open)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto view = TRY_OR_FAIL(ViewWithoutPage::create(theme, container_id));
+
+    ThroughTheUI<WebView::RemoveContainerResult> removal;
+    removal.watch(app->remove_container(container_id, removal.close_views()));
+    EXPECT(removal.asked_to_close.has_value());
+
+    // The user kept the tab, so the container is not marked for deletion, and stays as it was.
+    removal.done();
+    removal.wait();
+    EXPECT(removal.rejected);
+    EXPECT(lists_container(container_id));
+    EXPECT(!WebView::Application::session_for(container_id).is_error());
+}
+
+TEST_CASE(v9_remove_container_without_views_asks_the_ui_for_nothing)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto containers = WebView::Application::containers();
+    auto view_of_other_container = TRY_OR_FAIL(ViewWithoutPage::create(theme, containers[1].id));
+
+    ThroughTheUI<WebView::RemoveContainerResult> removal;
+    removal.watch(app->remove_container(containers[0].id, removal.close_views()));
+    removal.wait();
+    EXPECT(!removal.asked_to_close.has_value());
+    EXPECT(removal.result == WebView::RemoveContainerResult::Removed);
+    EXPECT(!lists_container(containers[0].id));
+}
+
+TEST_CASE(v15_clear_container_data_closes_its_views_through_the_ui_first)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto container_id = WebView::Application::containers()[0].id;
+    OwnPtr<ViewWithoutPage> view = TRY_OR_FAIL(ViewWithoutPage::create(theme, container_id));
+
+    ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+    clearing.watch(app->clear_container_data(container_id, clearing.close_views()));
+    EXPECT(clearing.asked_to_close == Vector<u64> { view->view_id() });
+    Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
+    EXPECT(!clearing.result.has_value() && !clearing.rejected);
+
+    view.clear();
+    clearing.done();
+    clearing.wait();
+    EXPECT(clearing.result == WebView::ClearContainerDataResult::Cleared);
+    EXPECT(lists_container(container_id));
+}
+
 TEST_CASE(v9_remove_container_of_shared_profile_is_deferred)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };

@@ -92,6 +92,44 @@ TEST_CASE(hub_ipc_container_changes_reach_the_hub)
     EXPECT_EQ(unassigned->host_key(), "work.example.test"sv);
 }
 
+TEST_CASE(hub_ipc_container_removal_closes_tabs_and_reports_back)
+{
+    auto id = test_container().id;
+
+    {
+        using namespace Messages::HubServer;
+        auto removed = receive_as<RemoveContainer, HubServerEndpoint>(bytes_of(MUST(RemoveContainer::static_encode(id))));
+        EXPECT(removed->container_id() == id);
+        auto cleared = receive_as<ClearContainerData, HubServerEndpoint>(bytes_of(MUST(ClearContainerData::static_encode(id))));
+        EXPECT(cleared->container_id() == id);
+        auto kept_open = receive_as<ContainerViewsKeptOpen, HubServerEndpoint>(bytes_of(MUST(ContainerViewsKeptOpen::static_encode(7))));
+        EXPECT_EQ(kept_open->request_id(), 7u);
+    }
+
+    using namespace Messages::HubClient;
+    auto close = receive_as<CloseContainerViews, HubClientEndpoint>(bytes_of(MUST(CloseContainerViews::static_encode(7, Vector<u64> { 3, 5 }, true))));
+    EXPECT_EQ(close->request_id(), 7u);
+    EXPECT(close->view_ids() == Vector<u64> { 3, 5 });
+    EXPECT(close->keep_for_reopening());
+
+    auto failed = receive_as<ContainerRemoved, HubClientEndpoint>(bytes_of(MUST(ContainerRemoved::static_encode(id, Optional<String> { "Container has open tabs"_string }, false))));
+    EXPECT(failed->container_id() == id);
+    EXPECT_EQ(failed->error(), "Container has open tabs"sv);
+    EXPECT(!failed->is_deferred());
+
+    auto deferred = receive_as<ContainerDataCleared, HubClientEndpoint>(bytes_of(MUST(ContainerDataCleared::static_encode(id, Optional<String> {}, true))));
+    EXPECT(deferred->container_id() == id);
+    EXPECT(!deferred->error().has_value());
+    EXPECT(deferred->is_deferred());
+
+    // A container ID that is not a canonical UUID never reaches the Hub.
+    auto removed = bytes_of(MUST(Messages::HubServer::RemoveContainer::static_encode(id)));
+    EXPECT(!receive<HubServerEndpoint>(removed).is_error());
+    auto id_string = id.to_string();
+    auto malformed_id = MUST(String::formatted("{}x{}", id_string.bytes_as_string_view().substring_view(0, 8), id_string.bytes_as_string_view().substring_view(9)));
+    EXPECT(receive<HubServerEndpoint>(with_replaced(removed, id_string, malformed_id)).is_error());
+}
+
 TEST_CASE(hub_ipc_container_message_with_unknown_value_fails_to_decode)
 {
     using namespace Messages::HubServer;

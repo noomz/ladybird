@@ -590,6 +590,36 @@ void Application::destroy_view(u64 view_id)
     if (close_extension_sidebar_view(view_id))
         return;
     FFI::hub_remove_view(m_browser, view_id);
+
+    Vector<u64> finished;
+    for (auto& [request_id, views] : m_views_to_close) {
+        if (views.view_ids.remove(view_id) && views.view_ids.is_empty())
+            finished.append(request_id);
+    }
+    for (auto request_id : finished)
+        stop_waiting_for_views_to_close(request_id);
+}
+
+u64 Application::wait_for_views_to_close(Vector<u64> const& view_ids, Function<void()> done)
+{
+    auto request_id = m_next_views_to_close_id++;
+    ViewsToClose views { .view_ids = {}, .done = move(done) };
+    // NB: A view that the UI does not show, it cannot close, and it stays in the way of what waits.
+    for (auto view_id : view_ids) {
+        if (View::find_view_by_id(view_id).has_value())
+            views.view_ids.set(view_id);
+    }
+    m_views_to_close.set(request_id, move(views));
+    if (m_views_to_close.get(request_id)->view_ids.is_empty())
+        stop_waiting_for_views_to_close(request_id);
+    return request_id;
+}
+
+void Application::stop_waiting_for_views_to_close(u64 request_id)
+{
+    // NB: The views are gone from the session by now, but what waits runs after the IPC message that destroyed them.
+    if (auto views = m_views_to_close.take(request_id); views.has_value())
+        Core::deferred_invoke([done = move(views->done)] { done(); });
 }
 
 NonnullOwnPtr<WebView::DefaultBrowser> Application::create_default_browser()

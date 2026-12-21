@@ -1004,6 +1004,48 @@ void HubConnection::containers_changed(Vector<WebView::Container> containers, Ve
     RemoteContainers::the().set_state(move(containers), move(site_assignments), is_read_only);
 }
 
+// NB: The Hub waits for each view to be destroyed, which happens once its tab is deleted, so only a tab that stays is
+//     reported, as is a view that has no tab to close.
+void HubConnection::close_container_views(u64 request_id, Vector<u64> view_ids, bool keep_for_reopening)
+{
+    auto keep = keep_for_reopening ? SessionStore::KeepForReopening::Yes : SessionStore::KeepForReopening::No;
+    auto all_closed = true;
+    for (auto view_id : view_ids) {
+        auto closed = false;
+        // NB: Closing a tab may ask the user about downloads, while which other tabs and windows may go.
+        if (auto* view = RemoteView::find(view_id)) {
+            for (auto* widget : QApplication::topLevelWidgets()) {
+                auto* window = as_if<BrowserWindow>(widget);
+                auto* tab = window ? window->tab_for_view(*view) : nullptr;
+                if (tab) {
+                    closed = window->close_tab(window->tab_index(tab), keep);
+                    break;
+                }
+            }
+        }
+        all_closed = all_closed && closed;
+    }
+    if (!all_closed)
+        async_container_views_kept_open(request_id);
+}
+
+// NB: The UI has no place for containers until about:containers (SPEC T35), so how a change ended is only logged.
+void HubConnection::container_removed(WebView::ContainerId container_id, Optional<String> error, bool is_deferred)
+{
+    if (error.has_value())
+        warnln("Unable to remove container {}: {}", container_id, *error);
+    else if (is_deferred)
+        dbgln("Container {} is deleted once no other browser uses the profile", container_id);
+}
+
+void HubConnection::container_data_cleared(WebView::ContainerId container_id, Optional<String> error, bool is_deferred)
+{
+    if (error.has_value())
+        warnln("Unable to clear the data of container {}: {}", container_id, *error);
+    else if (is_deferred)
+        dbgln("The data of container {} is deleted once no other browser uses the profile", container_id);
+}
+
 void HubConnection::settings_changed(ByteString settings_json, u64 last_applied_change_id)
 {
     Application::settings().follow_hub(settings_json, last_applied_change_id);
