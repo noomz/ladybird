@@ -136,10 +136,11 @@ public:
     Function<void()> on_reset;
 };
 
-Tab::Tab(BrowserWindow* window, Optional<u64> hub_view_id)
+Tab::Tab(BrowserWindow* window, Optional<u64> hub_view_id, Optional<WebView::SessionKey> session_key)
     : QWidget(window)
     , WebView::SettingsObserver(Application::settings())
     , m_window(window)
+    , m_session_key(session_key.value_or(WebView::session_key_for(window->is_private())))
 {
     create_tab_shell();
     initialize(hub_view_id);
@@ -153,8 +154,14 @@ Tab::Tab(BrowserWindow* window, DeferredTab deferred_tab)
     , m_favicon(deferred_tab.favicon)
     , m_session_tab_id(deferred_tab.session_tab_id)
     , m_deferred_tab(AK::move(deferred_tab))
+    , m_session_key(m_deferred_tab->session_key)
 {
     create_tab_shell();
+}
+
+WebView::SessionKey const& Tab::session_key() const
+{
+    return m_view ? m_view->session_key() : m_session_key;
 }
 
 void Tab::create_tab_shell()
@@ -171,7 +178,7 @@ void Tab::initialize(Optional<u64> hub_view_id)
     auto* tab_layout = static_cast<QBoxLayout*>(layout());
 
     auto view_initial_state = WebContentViewInitialState {
-        .is_private = m_window->is_private(),
+        .session_key = m_session_key,
         .maximum_frames_per_second = m_window->refresh_rate(),
         .display_id = m_window->display_id(),
         .high_dynamic_range_headroom = m_window->high_dynamic_range_headroom(),
@@ -181,6 +188,8 @@ void Tab::initialize(Optional<u64> hub_view_id)
     };
 
     m_view = new WebContentView(this, hub_view_id, AK::move(view_initial_state));
+    // NB: A private window holds private tabs alone, and any other window none of them (SPEC V10).
+    VERIFY(m_view->is_private() == m_window->is_private());
     // The window reports its geometry to its tabs as it is moved and resized, so a tab opened later has to be told
     // where the window stands now.
     m_view->set_window_position({ m_window->x(), m_window->y() });

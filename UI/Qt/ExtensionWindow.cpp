@@ -53,7 +53,7 @@ ExtensionWindow::ExtensionWindow(QString extension_name, URL::URL const& url)
 
     m_screen_observer = new WindowScreenObserver(*this);
     auto view_initial_state = WebContentViewInitialState {
-        .is_private = WebView::IsPrivate::No,
+        .session_key = WebView::DefaultSession {},
         .maximum_frames_per_second = m_screen_observer->refresh_rate(),
         .display_id = m_screen_observer->display_id(),
         .high_dynamic_range_headroom = m_screen_observer->high_dynamic_range_headroom(),
@@ -195,7 +195,7 @@ void ExtensionWindow::connect_view()
             BrowserWindow::open_popup_window(hints, WebView::IsPrivate::No, view_id, *screen());
             return;
         }
-        Application::the().open_view_in_new_tab(view_id, m_view->view_id(), WebView::IsPrivate::No, activate_tab);
+        Application::the().open_view_in_new_tab(view_id, m_view->view_id(), WebView::DefaultSession {}, activate_tab);
         if (auto* view = RemoteView::find(view_id); view && view->on_activate_tab_and_window && activate_tab == Web::HTML::ActivateTab::Yes)
             view->on_activate_tab_and_window();
     };

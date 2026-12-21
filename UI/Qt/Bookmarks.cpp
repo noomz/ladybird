@@ -493,7 +493,7 @@ void Bookmarks::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab 
     if (auto* tab = Application::the().active_tab())
         tab->view().open_url_in_new_tab(url, activate_tab);
     else
-        Application::the().open_url_in_new_tab(url, activate_tab, {}, WebView::IsPrivate::No);
+        Application::the().open_url_in_new_tab(url, activate_tab, {}, WebView::DefaultSession {});
 }
 
 void Bookmarks::open_in_new_tab(String const& bookmark_id, Web::HTML::ActivateTab activate_tab, WebContentView* source_view)

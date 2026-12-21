@@ -37,7 +37,10 @@
 #include <UI/Qt/LadybirdButton.h>
 #include <UI/Qt/PermissionPromptPopover.h>
 #include <UI/Qt/Popover.h>
+#include <UI/Qt/RemoteContainers.h>
 #include <UI/Qt/RemoteDownloads.h>
+#include <UI/Qt/RemoteView.h>
+#include <UI/Qt/Tab.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Tab.h>
 #include <UI/Qt/VerticalTextCursor.h>
@@ -569,6 +572,76 @@ TEST_CASE(page_menu_shows_copy_for_selected_white_space)
     EXPECT(menu_shows(menu, *Application::the().copy_selection_action()));
     EXPECT(!menu_shows(menu, *Application::the().reload_action()));
     menu.deleteLater();
+}
+
+static WebView::SessionKey first_container()
+{
+    auto const& containers = RemoteContainers::the().containers();
+    VERIFY(!containers.is_empty());
+    return containers.first().id;
+}
+
+// The session the Hub made the view of the tab in, which is what its pages use.
+static Optional<WebView::SessionKey> session_in_hub(Tab& tab)
+{
+    VERIFY(tab.is_loaded());
+    return HubConnection::the().view_session_key(tab.view().view_id());
+}
+
+TEST_CASE(v10_container_tab_opens_beside_default_tabs_in_a_normal_window)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto& default_tab = *window.current_tab();
+    auto container = first_container();
+
+    Application::the().open_url_in_new_tab(URL::about_blank(), Web::HTML::ActivateTab::No, default_tab.view().view_id(), container);
+    EXPECT_EQ(window.tab_count(), 2);
+    auto& container_tab = *window.tab_at(1);
+    EXPECT(container_tab.session_key() == container);
+    EXPECT(session_in_hub(container_tab) == container);
+    EXPECT(default_tab.session_key() == WebView::SessionKey { WebView::DefaultSession {} });
+    EXPECT(session_in_hub(default_tab) == WebView::SessionKey { WebView::DefaultSession {} });
+
+    // A duplicate stays in the container.
+    window.duplicate_tab(container_tab, Web::HTML::ActivateTab::No);
+    EXPECT_EQ(window.tab_count(), 3);
+    EXPECT(session_in_hub(*window.tab_at(2)) == container);
+}
+
+TEST_CASE(v10_container_tab_that_waits_to_load_keeps_its_container)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container();
+
+    // NB: A tab that loads later, as one opened in the background or a discarded one does, has no view until then.
+    auto& tab = window.create_deferred_tab(URL::about_blank(), BrowserWindow::TabLocation::end(), container);
+    EXPECT(!tab.is_loaded());
+    EXPECT(tab.session_key() == container);
+
+    window.activate_tab(window.tab_index(&tab));
+    EXPECT(tab.is_loaded());
+    EXPECT(session_in_hub(tab) == container);
+}
+
+TEST_CASE(v10_container_tab_from_a_private_window_opens_in_a_normal_window)
+{
+    auto& normal_window = Application::the().new_window({ URL::about_blank() });
+    auto& private_window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+    auto container = first_container();
+    auto count_container_views = [&] {
+        size_t count = 0;
+        RemoteView::for_each([&](RemoteView& view) {
+            if (view.session_key() == container && view.is_private() == WebView::IsPrivate::No)
+                ++count;
+        });
+        return count;
+    };
+    auto container_views = count_container_views();
+
+    Application::the().open_url_in_new_tab(URL::about_blank(), Web::HTML::ActivateTab::No, private_window.current_tab()->view().view_id(), container);
+    EXPECT_EQ(private_window.tab_count(), 1);
+    EXPECT_EQ(count_container_views(), container_views + 1);
+    (void)normal_window;
 }
 
 TEST_CASE(web_content_does_not_override_tab_selection_shortcuts)

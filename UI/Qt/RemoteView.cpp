@@ -35,13 +35,16 @@ static HashMap<u64, RemoteView*> s_views;
 RemoteView::RemoteView(QWidget& widget, Optional<u64> view_id, Hub::View::InitialState initial_state)
     : BookmarkStoreObserver(Application::bookmark_store())
     , m_widget(widget)
-    , m_is_private(WebView::is_private(initial_state.session_key))
+    , m_session_key(initial_state.session_key)
     , m_device_pixel_ratio(initial_state.device_pixel_ratio)
     , m_display_id(initial_state.display_id)
 {
     if (view_id.has_value()) {
         m_view_id = *view_id;
         m_state = HubConnection::the().view_description(*view_id);
+        // NB: A view that the Hub made, such as that of a popup, is in the session the Hub made it in.
+        if (auto session_key = HubConnection::the().view_session_key(*view_id); session_key.has_value())
+            m_session_key = session_key.release_value();
     } else if (!open_view(initial_state)) {
         m_initial_state_to_open_view_with = move(initial_state);
     }
@@ -582,7 +585,7 @@ void RemoteView::did_change_session_history(WebView::SessionHistorySnapshot hist
     // NB: A report the Hub sent before we stopped asking for them may still arrive.
     if (!m_session_tab_id.has_value())
         return;
-    Application::session_store(m_is_private).update_tab_state({ .tab_id = *m_session_tab_id, .history = move(history), .url = move(url) });
+    Application::session_store(is_private()).update_tab_state({ .tab_id = *m_session_tab_id, .history = move(history), .url = move(url) });
 }
 
 Vector<WebView::HistoryEntry> RemoteView::recent_history_entries(size_t limit) const
@@ -852,7 +855,7 @@ void RemoteView::set_state(Hub::ViewState state)
     // A tab awaiting its first load has no session history to report yet. Remember its intended URL
     // so reopening the tab or restoring the session won't load the initial empty document.
     if (m_session_tab_id.has_value() && m_state.deferred_first_load.has_value() && !previous_state.deferred_first_load.has_value())
-        Application::session_store(m_is_private).update_tab_state({ .tab_id = *m_session_tab_id, .history = {}, .url = *m_state.deferred_first_load });
+        Application::session_store(is_private()).update_tab_state({ .tab_id = *m_session_tab_id, .history = {}, .url = *m_state.deferred_first_load });
     if (m_translate_action && m_state.is_translated != previous_state.is_translated)
         update_translation_icon();
     update_view_actions();

@@ -74,7 +74,8 @@ public:
     void did_traverse_history_from_input(u64 input_id);
     void release_input(u64 input_id) { m_input_in_hub.remove(input_id); }
 
-    WebView::IsPrivate is_private() const { return m_is_private; }
+    WebView::IsPrivate is_private() const { return WebView::is_private(m_session_key); }
+    WebView::SessionKey const& session_key() const { return m_session_key; }
     URL::Origin permission_origin() const { return *m_state.permission_origin; }
     Vector<WebView::SitePermissionRow> site_permission_rows() const { return m_state.site_permission_rows; }
     void set_site_permission(URL::Origin const& origin, Web::Permissions::PermissionName name, Optional<WebView::PermissionDecision> decision) { HubConnection::the().async_view_set_site_permission(view_id(), origin, name, decision); }
@@ -357,7 +358,7 @@ private:
     bool m_current_tab_of_window { false };
     Optional<u64> m_discarded_tab_state_id_once_opened;
     Optional<WebView::SessionHistorySnapshot> m_session_history_snapshot_once_opened;
-    WebView::IsPrivate m_is_private { WebView::IsPrivate::No };
+    WebView::SessionKey m_session_key { WebView::DefaultSession {} };
     double m_device_pixel_ratio { 1.0 };
     Optional<u64> m_display_id;
     Optional<SessionTabId> m_session_tab_id;

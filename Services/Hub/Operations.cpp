@@ -251,6 +251,11 @@ void hub_container_state(void* reply)
     return respond(reply, Application::containers(), Application::site_assignments(), Application::containers_are_read_only());
 }
 
+void hub_view_session_key(View* view, void* reply)
+{
+    return respond(reply, view ? Optional<WebView::SessionKey> { view->session_key() } : Optional<WebView::SessionKey> {});
+}
+
 void hub_add_web_ui_page(Arguments::AddWebUiPage& arguments)
 {
     auto& [host, title] = arguments;

@@ -2555,8 +2555,9 @@ void Application::focus_view_from_notification(u64 view_id)
         view->on_activate_tab_and_window();
 }
 
-void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Optional<u64> view_id, WebView::IsPrivate is_private)
+void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Optional<u64> view_id, WebView::SessionKey const& session_key)
 {
+    auto is_private = WebView::is_private(session_key);
     BrowserWindow* window = nullptr;
     if (view_id.has_value()) {
         if (auto* view = RemoteView::find(*view_id))
@@ -2577,10 +2578,13 @@ void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Opt
         }
     }
     if (!window) {
-        new_window({ url }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private);
+        if (session_key.has<WebView::ContainerId>())
+            new_window_for_container_tab([&](BrowserWindow& new_window) { new_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), session_key); });
+        else
+            new_window({ url }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private);
         return;
     }
-    window->new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end());
+    window->new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), session_key);
     window->bring_to_front();
 }
 
@@ -2652,7 +2656,7 @@ void Application::activate_or_open_tab_with_url(URL::URL const& url)
         return;
     }
 
-    open_url_in_new_tab(url, Web::HTML::ActivateTab::Yes, {}, m_active_window ? m_active_window->is_private() : WebView::IsPrivate::No);
+    open_url_in_new_tab(url, Web::HTML::ActivateTab::Yes, {}, WebView::session_key_for(m_active_window ? m_active_window->is_private() : WebView::IsPrivate::No));
 }
 
 BrowserWindow* Application::window_of_view(u64 view_id) const
@@ -2683,23 +2687,34 @@ BrowserWindow* Application::window_for_new_tab(Optional<u64> source_view_id, Web
     return nullptr;
 }
 
-void Application::open_view_in_new_tab(u64 view_id, Optional<u64> source_view_id, WebView::IsPrivate is_private, Web::HTML::ActivateTab activate_tab)
+// NB: The view that the Hub made is in its own session, which its tab takes from the Hub.
+void Application::open_view_in_new_tab(u64 view_id, Optional<u64> source_view_id, WebView::SessionKey const& session_key, Web::HTML::ActivateTab activate_tab)
 {
+    auto is_private = WebView::is_private(session_key);
     if (auto* window = window_for_new_tab(source_view_id, is_private))
         window->create_new_tab(activate_tab, view_id);
     else
         new_window({}, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private, view_id);
 }
 
-void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::IsPrivate is_private) const
+BrowserWindow& Application::new_window_for_container_tab(Function<void(BrowserWindow&)> const& add_tab)
 {
+    return new_window({}, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::No, {}, ShowWindow::Yes, {}, add_tab);
+}
+
+void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey const& session_key) const
+{
+    auto is_private = WebView::is_private(session_key);
     auto* window = window_for_new_tab(source_view_id, is_private);
     if (!window) {
-        const_cast<Application&>(*this).new_window({ url }, {}, BrowserWindow::IsPopupWindow::No, is_private);
+        if (session_key.has<WebView::ContainerId>())
+            const_cast<Application&>(*this).new_window_for_container_tab([&](BrowserWindow& new_window) { new_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), session_key); });
+        else
+            const_cast<Application&>(*this).new_window({ url }, {}, BrowserWindow::IsPopupWindow::No, is_private);
         return;
     }
 
-    window->new_tab_from_url(url, activate_tab, BrowserWindow::TabLocation::after_current_tab());
+    window->new_tab_from_url(url, activate_tab, BrowserWindow::TabLocation::after_current_tab(), session_key);
 }
 
 void Application::open_urls_in_new_tabs(ReadonlySpan<URL::URL> urls) const
@@ -2732,9 +2747,16 @@ void Application::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate
     new_window({ url }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private);
 }
 
-void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::IsPrivate is_private) const
+void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey const& session_key) const
 {
+    auto is_private = WebView::is_private(session_key);
     auto* window = window_for_new_tab(source_view_id, is_private);
+    if (!window && session_key.has<WebView::ContainerId>()) {
+        const_cast<Application&>(*this).new_window_for_container_tab([&](BrowserWindow& new_window) {
+            new_window.create_new_tab(Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), {}, session_key).view().load(move(navigation));
+        });
+        return;
+    }
     if (!window) {
         auto url = navigation.url;
         const_cast<Application&>(*this).new_window({ move(url) }, {}, BrowserWindow::IsPopupWindow::No, is_private, {}, ShowWindow::Yes, move(navigation));
@@ -2745,11 +2767,11 @@ void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescri
     //     document, and a session restore or a duplicated tab could not repeat a POST.
     auto can_wait_to_load = navigation.url.scheme().is_one_of("http"sv, "https"sv) && navigation.document_resource.has<Empty>();
     if (activate_tab == Web::HTML::ActivateTab::No && can_wait_to_load) {
-        background_tab_loader().enqueue(window->create_deferred_tab(move(navigation), BrowserWindow::TabLocation::after_current_tab()));
+        background_tab_loader().enqueue(window->create_deferred_tab(move(navigation), BrowserWindow::TabLocation::after_current_tab(), session_key));
         return;
     }
 
-    auto& tab = window->create_new_tab(activate_tab, BrowserWindow::TabLocation::after_current_tab());
+    auto& tab = window->create_new_tab(activate_tab, BrowserWindow::TabLocation::after_current_tab(), {}, session_key);
     tab.view().load(move(navigation));
 }
 
@@ -2859,7 +2881,7 @@ void Application::display_update_check_result(WebView::UpdateCheckResult::Kind k
     auto show_result_with_downloads = [&](QString const& title, QString const& text) {
         MessagePopover::Action downloads { "Go to downloads", [] {
                                               if (auto url = URL::Parser::basic_parse("https://ladybird.org/download"sv); url.has_value())
-                                                  Application::the().open_url_in_new_tab(*url, Web::HTML::ActivateTab::Yes, {}, WebView::IsPrivate::No);
+                                                  Application::the().open_url_in_new_tab(*url, Web::HTML::ActivateTab::Yes, {}, WebView::DefaultSession {});
                                           } };
         window_for_result().toolbar().show_update_check_result_popover(title, text, MessagePopover::Action { "Close", {} }, move(downloads));
     };
@@ -3008,7 +3030,7 @@ void Application::show_update_popover(BrowserWindow& window)
     auto open_url = [](Optional<URL::URL> url) {
         return [url = move(url)] {
             if (url.has_value())
-                Application::the().open_url_in_new_tab(*url, Web::HTML::ActivateTab::Yes, {}, WebView::IsPrivate::No);
+                Application::the().open_url_in_new_tab(*url, Web::HTML::ActivateTab::Yes, {}, WebView::DefaultSession {});
         };
     };
 

@@ -75,7 +75,7 @@ ExtensionSidePanel::ExtensionSidePanel(BrowserWindow& window, Optional<u64> hub_
     column_layout->addWidget(m_header);
 
     WebContentViewInitialState state {
-        .is_private = window.is_private(),
+        .session_key = WebView::session_key_for(window.is_private()),
         .maximum_frames_per_second = window.refresh_rate(),
         .display_id = window.display_id(),
         .high_dynamic_range_headroom = window.high_dynamic_range_headroom(),

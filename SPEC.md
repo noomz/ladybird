@@ -130,7 +130,7 @@ T53|x|remove container waits (bounded) for session WebContent procs to exit befo
 ### P4 Qt UI
 
 id|status|task|cites
-T26|.|per-tab session: non-private BrowserWindow/TabWidget hold mixed container tabs. private window unchanged. TestTabBar|V10,V5
+T26|x|per-tab session: non-private BrowserWindow/TabWidget hold mixed container tabs. private window unchanged. TestTabBar|V10,V5
 T27|.|private window guard: no container sessions, menus, or redirects in private windows. extend TestNewPrivateWindow|V10
 T28|.|tab color line + URL-bar container label (name, icon). palette → theme colors|V17,I.ui-qt
 T29|.|File ▸ New Container Tab ▸ + long-press/right-click new-tab button menu|I.ui-qt,V24

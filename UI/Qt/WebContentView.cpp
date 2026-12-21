@@ -159,8 +159,7 @@ WebContentView::WebContentView(QWidget* window, Optional<u64> hub_view_id, WebCo
     : WebContentViewBase(window)
     , RemoteView(*this, hub_view_id,
           {
-              // NB: A window of the UI holds tabs of one privacy, and no container tabs yet (T26).
-              .session_key = WebView::session_key_for(initial_state.is_private),
+              .session_key = initial_state.session_key,
               .device_pixel_ratio = devicePixelRatio(),
               .maximum_frames_per_second = initial_state.maximum_frames_per_second,
               .display_id = initial_state.display_id,

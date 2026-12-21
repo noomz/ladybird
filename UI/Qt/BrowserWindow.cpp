@@ -866,9 +866,9 @@ void BrowserWindow::on_devtools_disabled()
     m_devtools_banner->hide();
 }
 
-Tab& BrowserWindow::new_tab_from_url(URL::URL const& url, Web::HTML::ActivateTab activate_tab, TabLocation location)
+Tab& BrowserWindow::new_tab_from_url(URL::URL const& url, Web::HTML::ActivateTab activate_tab, TabLocation location, Optional<WebView::SessionKey> session_key)
 {
-    auto& tab = create_new_tab(activate_tab, location);
+    auto& tab = create_new_tab(activate_tab, location, {}, AK::move(session_key));
     tab.navigate(url);
     return tab;
 }
@@ -907,7 +907,7 @@ void BrowserWindow::duplicate_tab(Tab& source_tab, Web::HTML::ActivateTab activa
             fallback_url = WebView::display_url_for_session_history_entry(*top_level_entry);
     }
 
-    auto& duplicate = create_new_tab(activate_tab, TabLocation::after_tab(source_tab));
+    auto& duplicate = create_new_tab(activate_tab, TabLocation::after_tab(source_tab), {}, source_tab.session_key());
     if (!history.has_value() || duplicate.view().restore_session_history_from_snapshot(history.release_value()).is_error())
         duplicate.navigate(fallback_url);
 }
@@ -972,6 +972,9 @@ Tab& BrowserWindow::create_restored_tab(RestoredSessionTab const& restored, int 
             .history = {},
             .discarded_tab_state_id = {},
             .first_load = {},
+            // NB: The session store keeps no container of a tab until SPEC T33, so a restored tab is in the session of
+            //     the window's privacy.
+            .session_key = WebView::session_key_for(m_is_private),
         };
         auto* tab = new Tab(this, AK::move(deferred_tab));
         tab->set_pinned(restored.pinned);
@@ -1067,17 +1070,25 @@ bool BrowserWindow::has_chrome_in_titlebar()
     return use_native_macos_window_controls() || uses_client_side_decorations();
 }
 
-Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, TabLocation location, Optional<SessionStore::ReopenedTab> reopened)
+WebView::SessionKey BrowserWindow::session_key_for_new_tab(Optional<WebView::SessionKey> session_key) const
 {
-    cancel_window_close_preflight();
-    return insert_new_tab(*new Tab(this), activate_tab, location, AK::move(reopened));
+    auto key = session_key.value_or(WebView::session_key_for(m_is_private));
+    // NB: A private window holds private tabs alone, and any other window none of them (SPEC V10).
+    VERIFY(WebView::is_private(key) == m_is_private);
+    return key;
 }
 
-Tab& BrowserWindow::create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load, TabLocation location)
+Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, TabLocation location, Optional<SessionStore::ReopenedTab> reopened, Optional<WebView::SessionKey> session_key)
+{
+    cancel_window_close_preflight();
+    return insert_new_tab(*new Tab(this, {}, session_key_for_new_tab(AK::move(session_key))), activate_tab, location, AK::move(reopened));
+}
+
+Tab& BrowserWindow::create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load, TabLocation location, Optional<WebView::SessionKey> session_key)
 {
     // NB: The first tab of a window becomes its current tab, which loads at once.
     if (!m_current_tab) {
-        auto& tab = create_new_tab(Web::HTML::ActivateTab::Yes, location);
+        auto& tab = create_new_tab(Web::HTML::ActivateTab::Yes, location, {}, AK::move(session_key));
         first_load.visit(
             [&](URL::URL const& url) { tab.navigate(url); },
             [&](Web::HTML::PreparedNavigationDescriptor& navigation) { tab.view().load(AK::move(navigation)); });
@@ -1100,6 +1111,7 @@ Tab& BrowserWindow::create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNav
         .history = {},
         .discarded_tab_state_id = {},
         .first_load = AK::move(first_load),
+        .session_key = session_key_for_new_tab(AK::move(session_key)),
     };
     auto& tab = insert_new_tab(*new Tab(this, AK::move(deferred_tab)), Web::HTML::ActivateTab::No, location, {});
     tab_title_changed(m_tabs_container->index_of(&tab), tab.title());
@@ -1593,6 +1605,7 @@ void BrowserWindow::discard_tab(Tab& tab, u64 generation)
         .discarded_tab_state_id = discarded_tab_state_id,
         .allow_scripts_to_close = tab.view().allows_scripts_to_close(),
         .first_load = {},
+        .session_key = tab.session_key(),
     };
     auto* discarded_tab = new Tab(this, AK::move(deferred_tab));
     discarded_tab->set_needs_attention(tab.needs_attention());

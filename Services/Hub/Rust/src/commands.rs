@@ -346,6 +346,14 @@ impl Handler for Rc<Service> {
         Ok(message.apply())
     }
 
+    fn view_session_key(
+        &mut self,
+        message: messages::ViewSessionKey,
+    ) -> Result<messages::ViewSessionKeyResponse, Misbehavior> {
+        let view = self.browser.find(message.view_id);
+        Ok(message.apply(view))
+    }
+
     fn web_ui_consume_user_activation(
         &mut self,
         message: messages::WebUiConsumeUserActivation,

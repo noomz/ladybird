@@ -155,7 +155,8 @@ ExtensionPopover::ExtensionPopover(QWidget* parent, RemoteView const& owner_view
 
     m_screen_observer = new WindowScreenObserver(*this);
     auto view_initial_state = WebContentViewInitialState {
-        .is_private = owner_view.is_private(),
+        // NB: The popup of an extension is never in a container, as extensions see no container (SPEC V22).
+        .session_key = WebView::session_key_for(owner_view.is_private()),
         .maximum_frames_per_second = m_screen_observer->refresh_rate(),
         .display_id = m_screen_observer->display_id(),
         .high_dynamic_range_headroom = m_screen_observer->high_dynamic_range_headroom(),

@@ -77,6 +77,7 @@ struct DeferredTab {
     // A tab that the user just opened has no history yet, so it goes to its URL, or starts the navigation that opened
     // it, instead.
     Variant<Empty, URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load;
+    WebView::SessionKey session_key { WebView::DefaultSession {} };
 };
 
 class Popover;
@@ -89,7 +90,9 @@ class Tab final
 public:
     AK_ALLOC_WITH_KMALLOC;
 
-    Tab(BrowserWindow* window, Optional<u64> hub_view_id = {});
+    // NB: A tab is in the session of its window's privacy unless it is given another, and the view of a tab that the
+    //     Hub made is in the session the Hub made it in.
+    Tab(BrowserWindow* window, Optional<u64> hub_view_id = {}, Optional<WebView::SessionKey> = {});
     Tab(BrowserWindow* window, DeferredTab);
     virtual ~Tab() override;
 
@@ -105,6 +108,7 @@ public:
     }
 
     bool is_loaded() const { return m_view != nullptr; }
+    WebView::SessionKey const& session_key() const;
     bool is_pointer_over_link() const { return !m_hover_text.isEmpty(); }
     // Builds the tab's view and toolbar, and restores its history, if it hasn't loaded yet.
     void ensure_loaded();
@@ -327,6 +331,7 @@ private:
 
     Optional<SessionTabId> m_session_tab_id;
     Optional<DeferredTab> m_deferred_tab;
+    WebView::SessionKey m_session_key { WebView::DefaultSession {} };
 };
 
 }
