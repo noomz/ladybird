@@ -65,7 +65,9 @@ public:
     ErrorOr<Removal> prepare_to_remove(ContainerId const&);
     // Drops the session of the container, then, unless another browser may be using the profile, deletes its directory
     // and the container. What uses the session must be stopped first, as nothing may hold it once it is dropped.
-    ErrorOr<void> finish_removal(ContainerId const&);
+    // NB: Data that is still in use, or that another browser may be using, is deleted on the next start that has the
+    //     profile to itself, so the removal is deferred.
+    ErrorOr<RemoveContainerResult> finish_removal(ContainerId const&);
 
     // Wipes what each store of the session keeps, in memory and on disk. The disk cache is left to its RequestServers.
     static void wipe_stores(BrowsingSession&);

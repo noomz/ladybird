@@ -4272,6 +4272,8 @@ void Application::process_did_exit(Process&& process, Optional<int> exit_status)
         return;
 
     m_image_decoder_manager->process_did_exit(process.child_id());
+    if (process.type() == ProcessType::WebContent)
+        check_web_content_exit_waits();
 
     dbgln_if(WEBVIEW_PROCESS_DEBUG, "Process {} died, type: {}", process.pid(), process_name_from_type(process.type()));
 
@@ -4856,14 +4858,15 @@ NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_containe
 
     // NB: Nothing may hold the session once it is dropped, or it would keep the files of the container open, so what
     //     follows holds the ID alone.
-    auto finish = [this, promise, id, result] {
-        if (auto finished = m_container_sessions->finish_removal(id); finished.is_error()) {
+    auto finish = [this, promise, id] {
+        auto finished = m_container_sessions->finish_removal(id);
+        if (finished.is_error()) {
             promise->reject(finished.release_error());
             return;
         }
-        if (result == RemoveContainerResult::Removed)
+        if (finished.value() == RemoveContainerResult::Removed)
             m_request_server_manager->forget_dormant_caches_in(ContainerSessions::container_directory(profile().paths().data, id));
-        promise->resolve(result);
+        promise->resolve(finished.release_value());
     };
 
     if (!session) {
@@ -4871,12 +4874,69 @@ NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_containe
         return promise;
     }
 
-    // NB: What writes the data of the session is stopped before the session is dropped.
+    // NB: What writes the data of the session is stopped before the session is dropped. The process of a tab that just
+    //     closed exits a moment later, and holds the session until then.
     WorkerAgentManager::the().remove_workers_without_owners_of(*session);
-    auto clearing = m_request_server_manager->clear_cache_of_session(*session);
-    // NB: The clearing resolves from the RequestServers' handlers, which still hold the session until they return.
-    clearing->when_resolved([finish = move(finish)](Empty) { Core::deferred_invoke([finish] { finish(); }); });
+    when_web_content_of_session_exits(*session, [this, weak_session = session->make_weak_ptr(), finish = move(finish)]() mutable {
+        auto session = weak_session.strong_ref();
+        if (!session) {
+            finish();
+            return;
+        }
+        auto clearing = m_request_server_manager->clear_cache_of_session(*session);
+        // NB: The clearing resolves from the RequestServers' handlers, which still hold the session until they return.
+        clearing->when_resolved([finish = move(finish)](Empty) { Core::deferred_invoke([finish] { finish(); }); });
+    });
     return promise;
+}
+
+static bool has_running_web_content_process_of(BrowsingSession const& session)
+{
+    auto has_process = false;
+    WebContentClient::for_each_client([&](WebContentClient& client) {
+        has_process = &client.session() == &session && Application::process_manager().find_child(client.child_id()).has_value();
+        return has_process ? IterationDecision::Break : IterationDecision::Continue;
+    });
+    return has_process;
+}
+
+// NB: A process that was asked to close is made to exit within seconds, so this is only a bound.
+static constexpr auto web_content_exit_time_limit = AK::Duration::from_seconds(10);
+
+void Application::when_web_content_of_session_exits(BrowsingSession& session, Function<void()> done)
+{
+    if (!has_running_web_content_process_of(session)) {
+        done();
+        return;
+    }
+    auto wait_id = m_next_web_content_exit_wait_id++;
+    auto time_limit = Core::Timer::create_single_shot(web_content_exit_time_limit, [this, wait_id] {
+        Core::deferred_invoke([this, wait_id] { finish_web_content_exit_wait(wait_id); });
+    });
+    time_limit->start();
+    m_web_content_exit_waits.set(wait_id, { .session = session.make_weak_ptr(), .done = move(done), .time_limit = move(time_limit) });
+}
+
+void Application::check_web_content_exit_waits()
+{
+    Vector<u64> finished;
+    for (auto& [wait_id, wait] : m_web_content_exit_waits) {
+        auto session = wait.session.strong_ref();
+        if (!session || !has_running_web_content_process_of(*session))
+            finished.append(wait_id);
+    }
+    for (auto wait_id : finished)
+        finish_web_content_exit_wait(wait_id);
+}
+
+void Application::finish_web_content_exit_wait(u64 wait_id)
+{
+    auto wait = m_web_content_exit_waits.take(wait_id);
+    if (!wait.has_value())
+        return;
+    wait->time_limit->stop();
+    // NB: What waits runs outside the exit handler of the process, which still holds the process.
+    Core::deferred_invoke([done = move(wait->done)] { done(); });
 }
 
 static Vector<u64> view_ids_of(BrowsingSession const& session)

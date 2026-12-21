@@ -656,6 +656,10 @@ protected:
     ErrorOr<void> initialize(Main::Arguments const&);
 
     virtual void process_did_exit(Process&&, Optional<int> exit_status);
+    // Calls back once no WebContent process of the session runs, or once it has waited long enough for them to exit.
+    void when_web_content_of_session_exits(BrowsingSession&, Function<void()>);
+    void check_web_content_exit_waits();
+    void finish_web_content_exit_wait(u64 wait_id);
 
     virtual void create_platform_arguments(Core::ArgsParser&) { }
     virtual void create_platform_options(BrowserOptions&, RequestServerOptions&, WebContentOptions&) { }
@@ -1072,6 +1076,13 @@ private:
     RefPtr<BrowsingSession> m_default_session;
     WeakPtr<BrowsingSession> m_private_session;
     OwnPtr<ContainerSessions> m_container_sessions;
+    struct WebContentExitWait {
+        WeakPtr<BrowsingSession> session;
+        Function<void()> done;
+        RefPtr<Core::Timer> time_limit;
+    };
+    HashMap<u64, WebContentExitWait> m_web_content_exit_waits;
+    u64 m_next_web_content_exit_wait_id { 1 };
     HashMap<int, WeakPtr<BrowsingSession>> m_request_server_client_sessions;
 
     // The RequestServer clients of the UI process itself, which may use the cookies of any site.

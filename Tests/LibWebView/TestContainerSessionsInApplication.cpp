@@ -781,6 +781,64 @@ TEST_CASE(v9_remove_container_frees_session_whose_request_servers_were_running)
     EXPECT(!WebView::ContainerRegistry::load(app->profile().paths().config).find(container_id).has_value());
 }
 
+TEST_CASE(v9_remove_container_after_its_tab_with_a_page_closes)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = "<!DOCTYPE html><title>loaded</title>"sv }; } };
+    auto container_id = WebView::Application::containers()[0].id;
+    auto container_directory = WebView::ContainerSessions::container_directory(app->profile().paths().data, container_id);
+
+    // NB: The page of the tab is loaded through the RequestServer of the session, in a WebContent process of its own.
+    OwnPtr<WebView::HeadlessWebView> view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, container_id));
+    Utf16String title;
+    bool crashed = false;
+    view->on_title_change = [&](Utf16String const& new_title) { title = new_title; };
+    view->on_web_content_crashed = [&](auto) { crashed = true; };
+    view->load_from_browser_ui(server.url("127.0.0.1"sv, "/"sv));
+    Core::EventLoop::current().spin_until([&] { return crashed || title == "loaded"sv; });
+    EXPECT(!crashed);
+    EXPECT(FileSystem::exists(container_directory));
+    auto weak_session = view->session().make_weak_ptr();
+
+    // NB: The UI closes the tab later, as it deletes its tabs once back in its event loop.
+    ThroughTheUI<WebView::RemoveContainerResult> removal;
+    removal.watch(app->remove_container(container_id, [&](Vector<u64> view_ids, Function<void()> done) {
+        removal.asked_to_close = move(view_ids);
+        Core::deferred_invoke([&view, done = move(done)] {
+            view.clear();
+            done();
+        });
+    }));
+    removal.wait();
+
+    EXPECT(removal.result == WebView::RemoveContainerResult::Removed);
+    EXPECT(!weak_session.strong_ref());
+    EXPECT(!FileSystem::exists(container_directory));
+    EXPECT(!lists_container(container_id));
+    EXPECT(!WebView::ContainerRegistry::load(app->profile().paths().config).find(container_id).has_value());
+}
+
+TEST_CASE(v9_remove_container_whose_session_stays_held_is_deferred)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto container_directory = WebView::ContainerSessions::container_directory(app->profile().paths().data, container_id);
+
+    // NB: Something that still holds the session could write to the files of the container, so they stay until the
+    //     next start, and the container is gone from the list meanwhile.
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    put_data_in(session);
+    EXPECT(FileSystem::exists(container_directory));
+
+    EXPECT(TRY_OR_FAIL(remove_container(*app, container_id)) == WebView::RemoveContainerResult::Deferred);
+    EXPECT(FileSystem::exists(container_directory));
+    EXPECT(!lists_container(container_id));
+    EXPECT(WebView::ContainerRegistry::load(app->profile().paths().config).pending_delete().contains_slow(container_id));
+}
+
 TEST_CASE(app_api_changes_are_listed_and_each_is_told_of)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
