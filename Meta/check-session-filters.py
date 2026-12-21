@@ -81,10 +81,6 @@ POLICY = {
         1,
         "the system is not told which host a private page plays",
     ),
-    ("Libraries/LibWebView/ViewImplementation.cpp", "VERIFY(page().client().is_private() == is_private());"): (
-        1,
-        "an assertion, not a filter; T24 adds the identity check beside it (V5)",
-    ),
     ("Libraries/LibWebView/ViewImplementation.cpp", "website.has_value() && is_private() == IsPrivate::No"): (
         1,
         "a crash report names no website of a private page",

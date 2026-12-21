@@ -4913,7 +4913,7 @@ ErrorOr<void> ViewImplementation::initialize_tab(Web::HTML::VisibilityState syst
     display_traversable(*traversable, system_visibility_state);
     // The launched process's initial page, or the page the opener's process opened for the tab, displays it.
     VERIFY(page().is_open());
-    VERIFY(page().client().is_private() == is_private());
+    VERIFY(&page().client().session() == &session());
 
     if (m_window_handle.is_empty()) {
         m_window_handle = generate_random_uuid();

@@ -776,6 +776,42 @@ TEST_CASE(v22_container_cookie_hidden_from_extensions)
     }
 }
 
+TEST_CASE(v5_container_popup_passes_session_verify)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<OpenerTestApplication>());
+    auto theme = load_test_theme();
+    Test::PageServer server { opener_test_page };
+
+    auto tab = open_tab(theme, WebView::Application::containers()[0].id, server.url("127.0.0.1"sv, "/"sv));
+    Vector<WebView::HeadlessWebView*> popups;
+    record_popups(*tab, popups);
+    bool crashed = false;
+    tab->on_web_content_crashed = [&](auto) { crashed = true; };
+
+    // Each popup's tab checks that its page's process belongs to the tab's session, not only to a session as private.
+    tab->run_javascript(MUST(String::formatted(R"js(
+        window.open("/opened");
+        window.open("{}", "_blank", "noopener");
+        const frame = document.createElement("iframe");
+        frame.onload = () => (document.title = "framed");
+        frame.src = "{}";
+        document.body.append(frame);
+    )js",
+        server.url("localhost"sv, "/opened"sv), server.url("localhost"sv, "/frame"sv))));
+    Core::EventLoop::current().spin_until([&] { return crashed || (popups.size() == 2 && title_of(*tab) == "framed"sv); });
+    EXPECT(!crashed);
+
+    for (auto* popup : popups) {
+        expect_in_session_of(*popup, *tab);
+        wait_for_title(*popup, [](auto const& title) { return title == "ready"sv; });
+        expect_in_session_of(*popup, *tab);
+    }
+    tab->traversable().for_each_hosting_page([&](WebView::WebContentPage& page) {
+        EXPECT_EQ(&page.client().session(), &tab->session());
+    });
+}
+
 TEST_CASE(v6_popups_of_container_tab_stay_in_its_session)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
