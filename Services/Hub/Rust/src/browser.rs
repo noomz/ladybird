@@ -15,13 +15,12 @@ use std::ffi::c_void;
 use std::rc::Rc;
 
 unsafe extern "C" {
-    pub fn hub_create_blank_view(source: *const CppView, is_private: bool) -> u64;
+    pub fn hub_create_blank_view(source: *const CppView, may_be_private: bool) -> u64;
     pub fn hub_encode_new_tab(view: *const CppView, activate: bool, output: *mut c_void);
 }
 
 struct NewTab {
     source: Option<View>,
-    is_private: bool,
 }
 
 // The Hub allocates IDs locally so it never waits for the UI to answer before returning to a caller.
@@ -56,15 +55,14 @@ impl Browser {
         self.owned_view(id).filter(|view| !view.is_closed())
     }
 
-    fn new_tab(&self, related: Option<u64>, may_be_private: bool) -> Option<NewTab> {
+    fn new_tab(&self, related: Option<u64>) -> Option<NewTab> {
         // The opening page determines the browsing session even if another tab is now active.
         // Never substitute the active tab for a page that has gone away.
         let source = match related {
             Some(id) => Some(self.find(id)?),
             None => self.active_view.get().and_then(|id| self.find(id)),
         };
-        let is_private = may_be_private && source.as_ref().is_some_and(View::is_private);
-        Some(NewTab { source, is_private })
+        Some(NewTab { source })
     }
 
     pub(crate) fn tab(&self, id: u64) -> Option<View> {
@@ -176,7 +174,7 @@ pub extern "C" fn hub_open_blank_new_tab(
     abort_on_panic(|| {
         // Zero is reserved for a missing view. The UI needs the opener only when the page provided one.
         let source_view_id = (related_view_id != 0).then_some(related_view_id);
-        let Some(tab) = service.browser.new_tab(source_view_id, may_be_private) else {
+        let Some(tab) = service.browser.new_tab(source_view_id) else {
             return std::ptr::null_mut();
         };
         let source = tab
@@ -184,7 +182,7 @@ pub extern "C" fn hub_open_blank_new_tab(
             .as_ref()
             .map_or(std::ptr::null(), |view| view.as_ptr().cast_const());
         // SAFETY: The browser thread retains the source until the new view has been registered.
-        let view_id = unsafe { hub_create_blank_view(source, tab.is_private) };
+        let view_id = unsafe { hub_create_blank_view(source, may_be_private) };
         let Some(view) = service.browser.find(view_id) else {
             return std::ptr::null_mut();
         };
@@ -213,19 +211,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn new_tabs_keep_their_openers_privacy_even_if_the_active_tab_changes() {
+    fn new_tabs_keep_the_session_of_their_opener_even_if_the_active_tab_changes() {
+        // The new tab takes its session from the source view, so all that matters here is which view that is.
         let browser = Browser::default();
-        assert!(browser.register(1, View::private_tab_for_testing(), |_| true));
-        assert!(browser.register(2, View::for_testing(|| {}), |_| true));
+        let first = View::for_testing(|| {});
+        let second = View::for_testing(|| {});
+        assert!(browser.register(1, first.clone(), |_| true));
+        assert!(browser.register(2, second.clone(), |_| true));
+        let is_source = |related, view: &View| {
+            browser
+                .new_tab(related)
+                .is_some_and(|tab| tab.source.unwrap().as_ptr() == view.as_ptr())
+        };
         browser.active_view.set(Some(2));
-        assert!(browser.new_tab(Some(1), true).unwrap().is_private);
-        assert!(!browser.new_tab(Some(1), false).unwrap().is_private);
-        assert!(!browser.new_tab(None, true).unwrap().is_private);
+        assert!(is_source(Some(1), &first));
+        assert!(is_source(None, &second));
         browser.active_view.set(Some(1));
-        assert!(browser.new_tab(None, true).unwrap().is_private);
-        assert!(!browser.new_tab(Some(2), true).unwrap().is_private);
+        assert!(is_source(None, &first));
+        assert!(is_source(Some(2), &second));
         browser.remove(2);
-        assert!(browser.new_tab(Some(2), true).is_none());
+        assert!(browser.new_tab(Some(2)).is_none());
     }
 
     #[test]
@@ -260,7 +265,7 @@ mod tests {
         assert!(browser.find(41).is_none());
         assert!(browser.owned_view(41).is_some());
         assert!(hub_active_view(&browser).is_null());
-        assert!(browser.new_tab(Some(41), true).is_none());
+        assert!(browser.new_tab(Some(41)).is_none());
         assert!(!destroyed.get());
 
         browser.remove(41);

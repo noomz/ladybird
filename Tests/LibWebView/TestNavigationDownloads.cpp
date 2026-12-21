@@ -76,7 +76,7 @@ private:
     {
     }
 
-    virtual WebView::ViewImplementation* create_view_for_new_tab_or_window(WebView::IsPrivate) override { return nullptr; }
+    virtual WebView::ViewImplementation* create_view_for_new_tab_or_window(WebView::SessionKey const&) override { return nullptr; }
 };
 
 enum class AfterPause : u8 {

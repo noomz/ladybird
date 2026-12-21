@@ -1424,20 +1424,21 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
 Optional<ViewImplementation&> ViewImplementation::open_blank_new_tab_for_extension(Web::HTML::ActivateTab activate_tab, IsPrivate is_private)
 {
     // NB: A background page is in no window, so the tabs it opens go to the active one, unless that is private. A tab
-    //     opens next to this view only if it is as private, and a private tab opens only next to a private view.
+    //     opens next to this view only if it is as private, and a private tab opens only next to a private view. An
+    //     extension never opens one in a container, which it could not see (V22).
     auto const* related_view = is_extension_background_page() || is_private != this->is_private() ? nullptr : this;
     if (related_view || is_private == IsPrivate::No) {
-        if (auto view = Application::the().open_blank_new_tab(activate_tab, related_view, related_view ? Application::MayBePrivate::Yes : Application::MayBePrivate::No); view.has_value())
+        if (auto view = Application::the().open_blank_new_tab(activate_tab, related_view, is_private == IsPrivate::Yes ? Application::MayBePrivate::Yes : Application::MayBePrivate::No); view.has_value())
             return view;
     }
-    if (auto* view = create_view_for_new_tab_or_window(is_private))
+    if (auto* view = create_view_for_new_tab_or_window(session_key_for(is_private)))
         return *view;
     return {};
 }
 
 void ViewImplementation::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab)
 {
-    if (auto* view = create_view_for_new_tab_or_window(is_private())) {
+    if (auto* view = create_view_for_new_tab_or_window(session_key())) {
         view->load_from_browser_ui(url);
         return;
     }
@@ -1454,7 +1455,7 @@ void ViewImplementation::open_navigation_in_new_tab(WebContentPage::NavigationFr
         return;
     }
 
-    if (auto* view = create_view_for_new_tab_or_window(is_private())) {
+    if (auto* view = create_view_for_new_tab_or_window(session_key())) {
         view->load(move(navigation));
         return;
     }
@@ -1471,7 +1472,7 @@ void ViewImplementation::open_navigation_in_new_window(WebContentPage::Navigatio
         return;
     }
 
-    if (auto* view = create_view_for_new_tab_or_window(is_private)) {
+    if (auto* view = create_view_for_new_tab_or_window(session_key_for(is_private))) {
         view->load(move(navigation));
         return;
     }
@@ -1481,7 +1482,7 @@ void ViewImplementation::open_navigation_in_new_window(WebContentPage::Navigatio
 
 void ViewImplementation::open_url_in_new_window(URL::URL const& url, IsPrivate is_private)
 {
-    if (auto* view = create_view_for_new_tab_or_window(is_private)) {
+    if (auto* view = create_view_for_new_tab_or_window(session_key_for(is_private))) {
         view->load_from_browser_ui(url);
         return;
     }

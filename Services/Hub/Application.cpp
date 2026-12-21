@@ -125,7 +125,6 @@ View* Application::create_view(View::InitialState initial_state, WebView::Canoni
         .object = view,
         .destroy = [](View* view) { delete view; },
         .is_tab = view->is_tab(),
-        .is_private = view->is_private() == WebView::IsPrivate::Yes,
     };
     if (!FFI::hub_register_view(m_browser, view->view_id(), native, traversable))
         return nullptr;
@@ -387,12 +386,12 @@ Optional<WebView::ViewImplementation&> Application::open_blank_new_tab(Web::HTML
     return *view;
 }
 
-u64 FFI::hub_create_blank_view(View const* source, bool is_private)
+u64 FFI::hub_create_blank_view(View const* source, bool may_be_private)
 {
     auto initial_state = source ? source->initial_state_for_related_view() : View::InitialState {};
-    // NB: The UI puts a tab that is not private in a window that is not private, opening one if it has to. A tab of any
-    //     other session, such as that of a container, keeps the session of its source.
-    if (!is_private && initial_state.session_key.has<WebView::PrivateSession>())
+    // NB: A tab opened for an extension or for no page is in neither a private session nor a container, which
+    //     extensions cannot see (V22). The UI puts it in a window that is not private, opening one if it has to.
+    if (!may_be_private)
         initial_state.session_key = WebView::DefaultSession {};
     auto* view = Application::the().create_view_for_new_tab(move(initial_state));
     return view ? view->view_id() : 0;
@@ -768,7 +767,7 @@ void Application::focus_page_from_notification(WebView::WebContentPage& page)
         ui->send<Messages::HubClient::AppFocusViewFromNotification>(page.view().view_id());
 }
 
-void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Web::PageId, WebView::CanonicalTraversable* canonical_traversable, WebView::IsPrivate is_private)
+void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Web::PageId, WebView::CanonicalTraversable* canonical_traversable, WebView::SessionKey const& session_key)
 {
     Optional<u64> view_id;
     if (canonical_traversable) {
@@ -776,7 +775,7 @@ void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Web
             view_id = view->view_id();
     }
     if (auto* ui = ConnectionFromUI::the())
-        ui->send<Messages::HubClient::AppOpenUrlInNewTabFromNotification>(url, view_id, WebView::session_key_for(is_private));
+        ui->send<Messages::HubClient::AppOpenUrlInNewTabFromNotification>(url, view_id, session_key);
 }
 
 void Application::resolve_external_url_handler(URL::URL const& url, WebView::ExternalURLHandlerCallback callback) const

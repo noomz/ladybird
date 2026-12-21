@@ -77,7 +77,7 @@ void NotificationManager::show(WebContentPage& page, u64 page_notification_id, W
         .traversable = page.traversable().make_weak_ptr<CanonicalTraversable>(),
         .tag = data.tag,
         .session_id = page.view().session().id(),
-        .is_private = page.view().session().is_private(),
+        .session_key = page.view().session_key(),
     };
 
     // Same origin and same tag take the place of the earlier notification (the spec's oldNotification): Its page
@@ -417,9 +417,9 @@ void NotificationManager::backend_did_click(u64 id)
     auto origin_url = record.origin_url;
     auto page_id = record.page_id;
     auto traversable = record.traversable;
-    auto is_private = record.is_private;
+    auto session_key = record.session_key;
     m_records.remove(*index);
-    Application::the().open_url_in_new_tab_from_notification(origin_url, page_id, traversable.ptr(), is_private);
+    Application::the().open_url_in_new_tab_from_notification(origin_url, page_id, traversable.ptr(), session_key);
 }
 
 void NotificationManager::backend_did_close(u64 id, NotificationBackend::ByUser by_user)

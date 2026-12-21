@@ -42,7 +42,6 @@ pub struct NativeView {
     object: *mut CppView,
     destroy: unsafe extern "C" fn(*mut CppView),
     is_tab: bool,
-    is_private: bool,
 }
 
 impl Drop for NativeView {
@@ -91,10 +90,6 @@ impl View {
 
     pub(crate) fn is_tab(&self) -> bool {
         self.0.native.is_tab
-    }
-
-    pub(crate) fn is_private(&self) -> bool {
-        self.0.native.is_private
     }
 
     pub(crate) fn as_ptr(&self) -> *mut CppView {
@@ -220,12 +215,6 @@ pub unsafe extern "C" fn hub_send_view_state(
 
 #[cfg(test)]
 impl View {
-    pub(crate) fn private_tab_for_testing() -> Self {
-        let mut view = Self::for_testing(|| {});
-        Rc::get_mut(&mut view.0).unwrap().native.is_private = true;
-        view
-    }
-
     pub(crate) fn for_testing<F: FnOnce() + 'static>(on_destroy: F) -> Self {
         unsafe extern "C" fn destroy<F: FnOnce()>(object: *mut CppView) {
             // SAFETY: for_testing stores a box of this exact type for this destructor.
@@ -235,7 +224,6 @@ impl View {
             object: Box::into_raw(Box::new(on_destroy)).cast(),
             destroy: destroy::<F>,
             is_tab: true,
-            is_private: false,
         })
     }
 }

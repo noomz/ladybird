@@ -36,8 +36,10 @@
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/IndexedDBStore.h>
+#include <LibWebView/NotificationManager.h>
 #include <LibWebView/PermissionManager.h>
 #include <LibWebView/PersistentSession.h>
+#include <LibWebView/RecordingNotificationBackend.h>
 #include <LibWebView/ProcessManager.h>
 #include <LibWebView/SessionKey.h>
 #include <LibWebView/StorageJar.h>
@@ -489,6 +491,117 @@ pid_t wait_for_spare_web_content_process()
     return *spare_pid;
 }
 
+// Opens popups without the user's input, and keeps the session of each tab that a click on a notification whose page is
+// gone opens.
+class OpenerTestApplication : public Test::HeadlessApplication {
+    WEB_VIEW_APPLICATION(OpenerTestApplication)
+
+public:
+    explicit OpenerTestApplication(Optional<ByteString> ladybird_binary_path)
+        : Test::HeadlessApplication(move(ladybird_binary_path))
+    {
+    }
+
+    Vector<WebView::SessionKey> const& sessions_of_notification_tabs() const { return m_sessions_of_notification_tabs; }
+
+private:
+    virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions&, WebView::WebContentOptions& web_content_options) override
+    {
+        browser_options.headless_mode = WebView::HeadlessMode::Test;
+        browser_options.disable_sql_database = WebView::DisableSQLDatabase::Yes;
+        browser_options.allow_popups = WebView::AllowPopups::Yes;
+        web_content_options.is_test_mode = WebView::IsTestMode::Yes;
+    }
+
+    virtual NonnullOwnPtr<WebView::NotificationBackend> create_notification_backend() override
+    {
+        return make<WebView::RecordingNotificationBackend>();
+    }
+
+    virtual void open_url_in_new_tab_from_notification(URL::URL const&, Web::PageId, WebView::CanonicalTraversable*, WebView::SessionKey const& session_key) override
+    {
+        m_sessions_of_notification_tabs.append(session_key);
+    }
+
+    Vector<WebView::SessionKey> m_sessions_of_notification_tabs;
+};
+
+// A tab that keeps the views that the browser UI would open as new tabs or windows for it.
+class TabOpeningTabs final : public WebView::HeadlessWebView {
+public:
+    static NonnullOwnPtr<TabOpeningTabs> create(Core::AnonymousBuffer theme, WebView::SessionKey const& key)
+    {
+        auto view = adopt_own(*new TabOpeningTabs(move(theme), MUST(WebView::Application::session_for_new_view(key))));
+        MUST(view->initialize_tab(Web::HTML::VisibilityState::Visible));
+        return view;
+    }
+
+    Vector<WebView::ViewImplementation*> const& opened() const { return m_opened; }
+
+private:
+    TabOpeningTabs(Core::AnonymousBuffer theme, WebView::ViewSession session)
+        : HeadlessWebView(move(theme), { 800, 600 }, move(session))
+    {
+    }
+
+    virtual WebView::ViewImplementation* create_view_for_new_tab_or_window(WebView::SessionKey const& session_key) override
+    {
+        auto* view = HeadlessWebView::create_view_for_new_tab_or_window(session_key);
+        m_opened.append(view);
+        return view;
+    }
+
+    Vector<WebView::ViewImplementation*> m_opened;
+};
+
+// Keeps each view that a tab opens for its pages, as window.open() and a link with a target do.
+void record_popups(WebView::HeadlessWebView& tab, Vector<WebView::HeadlessWebView*>& popups)
+{
+    tab.on_new_web_view = [open_popup = move(tab.on_new_web_view), &popups](auto activate_tab, auto hints, WebView::CanonicalTraversable& traversable) mutable {
+        auto handle = open_popup(activate_tab, hints, traversable);
+        popups.append(&static_cast<WebView::HeadlessWebView&>(*WebView::ViewImplementation::find_view_by_handle(handle)));
+        return handle;
+    };
+}
+
+void expect_in_session_of(WebView::ViewImplementation& view, WebView::ViewImplementation& opener)
+{
+    EXPECT(view.session_key() == opener.session_key());
+    EXPECT_EQ(&view.session(), &opener.session());
+    EXPECT_EQ(&view.page().client().session(), &opener.session());
+}
+
+void middle_click_at(WebView::ViewImplementation& view, Web::DevicePixelPoint position)
+{
+    for (auto type : { Web::MouseEvent::Type::MouseDown, Web::MouseEvent::Type::MouseUp }) {
+        view.enqueue_input_event(Web::MouseEvent {
+            .type = type,
+            .position = position,
+            .screen_position = position,
+            .button = Web::UIEvents::MouseButton::Middle,
+            .buttons = type == Web::MouseEvent::Type::MouseDown ? Web::UIEvents::MouseButton::Middle : Web::UIEvents::MouseButton::None,
+            .click_count = 1,
+            .browser_data = nullptr,
+        });
+    }
+}
+
+// The pages the opener tests load, each titled by its path.
+Test::PageResponse opener_test_page(StringView path)
+{
+    if (path == "/link"sv)
+        return { .body = R"html(<!DOCTYPE html><title>ready</title><body style="margin: 0"><a href="/opened" style="display: block; height: 100vh">link</a>)html"sv };
+    if (path == "/notify"sv)
+        return { .body = R"html(<!DOCTYPE html><script>new Notification("v6"); document.title = "ready";</script>)html"sv };
+    if (path == "/container"sv)
+        return { .body = "<!DOCTYPE html><title>container</title>"sv };
+    if (path == "/again"sv)
+        return { .body = "<!DOCTYPE html><title>again</title>"sv };
+    if (path == "/away"sv)
+        return { .body = "<!DOCTYPE html><title>away</title>"sv };
+    return { .body = "<!DOCTYPE html><title>ready</title>"sv };
+}
+
 }
 
 TEST_CASE(v4_container_tab_skips_spare)
@@ -661,4 +774,123 @@ TEST_CASE(v22_container_cookie_hidden_from_extensions)
                 FAIL(ByteString::formatted("The extension saw the {} tab through {}", marker, channel));
         }
     }
+}
+
+TEST_CASE(v6_popups_of_container_tab_stay_in_its_session)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<OpenerTestApplication>());
+    auto theme = load_test_theme();
+    Test::PageServer server { opener_test_page };
+
+    auto tab = open_tab(theme, WebView::Application::containers()[0].id, server.url("127.0.0.1"sv, "/"sv));
+    Vector<WebView::HeadlessWebView*> popups;
+    record_popups(*tab, popups);
+
+    // A window with an opener, one without, and a link with target=_blank.
+    tab->run_javascript(R"js(
+        window.open("about:blank");
+        window.open("about:blank", "_blank", "noopener");
+        const link = document.createElement("a");
+        link.href = "about:blank";
+        link.target = "_blank";
+        document.body.append(link);
+        link.click();
+    )js"_string);
+    Core::EventLoop::current().spin_until([&] { return popups.size() == 3; });
+    for (auto* popup : popups)
+        expect_in_session_of(*popup, *tab);
+}
+
+TEST_CASE(v6_named_target_stays_in_its_session)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<OpenerTestApplication>());
+    auto theme = load_test_theme();
+    Test::PageServer server { opener_test_page };
+
+    auto default_tab = open_tab(theme, WebView::DefaultSession {}, server.url("127.0.0.1"sv, "/"sv));
+    auto container_tab = open_tab(theme, WebView::Application::containers()[0].id, server.url("127.0.0.1"sv, "/"sv));
+    Vector<WebView::HeadlessWebView*> default_popups;
+    Vector<WebView::HeadlessWebView*> container_popups;
+    record_popups(*default_tab, default_popups);
+    record_popups(*container_tab, container_popups);
+
+    default_tab->run_javascript(R"js(window.open("about:blank", "shared");)js"_string);
+    Core::EventLoop::current().spin_until([&] { return default_popups.size() == 1; });
+
+    // The container's tab does not find the window of the default session by its name, so it gets a window of its own.
+    container_tab->run_javascript(R"js(window.open("/container", "shared");)js"_string);
+    Core::EventLoop::current().spin_until([&] { return container_popups.size() == 1 || title_of(*default_popups[0]) == "container"sv; });
+    EXPECT_EQ(container_popups.size(), 1u);
+    if (container_popups.is_empty())
+        return;
+    expect_in_session_of(*container_popups[0], *container_tab);
+    wait_for_title(*container_popups[0], [](auto const& title) { return title == "container"sv; });
+
+    // Within its own session, the name finds the window it named.
+    container_tab->run_javascript(R"js(window.open("/again", "shared");)js"_string);
+    Core::EventLoop::current().spin_until([&] { return container_popups.size() > 1 || title_of(*container_popups[0]) == "again"sv; });
+    EXPECT_EQ(container_popups.size(), 1u);
+    EXPECT_EQ(default_popups.size(), 1u);
+    EXPECT_NE(title_of(*default_popups[0]), "container"sv);
+    EXPECT_NE(title_of(*default_popups[0]), "again"sv);
+}
+
+TEST_CASE(v6_new_tab_from_container_tab_stays_in_its_session)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<OpenerTestApplication>());
+    auto theme = load_test_theme();
+    Test::PageServer server { opener_test_page };
+
+    auto tab = TabOpeningTabs::create(theme, WebView::Application::containers()[0].id);
+    tab->load_from_browser_ui(server.url("127.0.0.1"sv, "/link"sv));
+    wait_for_title(*tab, [](auto const& title) { return title == "ready"sv; });
+
+    // The user middle-clicks a link of the page, and opens a URL in a new tab beside it.
+    middle_click_at(*tab, { 10, 10 });
+    Core::EventLoop::current().spin_until([&] { return tab->opened().size() == 1; });
+    tab->open_url_in_new_tab(server.url("127.0.0.1"sv, "/opened"sv), Web::HTML::ActivateTab::Yes);
+    EXPECT_EQ(tab->opened().size(), 2u);
+    for (auto* view : tab->opened()) {
+        EXPECT(view);
+        if (view)
+            expect_in_session_of(*view, *tab);
+    }
+
+    // A tab that an extension opens is never in a container, which the extension could not see (V22).
+    auto extension_tab = tab->open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes);
+    EXPECT(extension_tab.has_value());
+    if (!extension_tab.has_value())
+        return;
+    EXPECT(extension_tab->session_key().has<WebView::DefaultSession>());
+    EXPECT_EQ(&extension_tab->session(), &WebView::Application::default_session());
+}
+
+TEST_CASE(v6_notification_click_opens_site_in_session_of_notification)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<OpenerTestApplication>());
+    auto theme = load_test_theme();
+    Test::PageServer server { opener_test_page };
+
+    WebView::SessionKey key = WebView::Application::containers()[0].id;
+    auto url = server.url("127.0.0.1"sv, "/notify"sv);
+    MUST(WebView::Application::session_for(key))->permission_manager->set_decision(Web::Permissions::PermissionName::Notifications, url.origin(), WebView::PermissionDecision::Allow);
+    auto tab = open_tab(theme, key, url);
+    auto page_id = tab->page().id();
+    auto& backend = *WebView::NotificationManager::the().backend().as_recording_backend();
+    Core::EventLoop::current().spin_until([&] {
+        return any_of(backend.shown(), [&](auto const& notification) { return notification.page_id == page_id; });
+    });
+
+    // The tab leaves the page, and the notification stays up without it.
+    tab->load_from_browser_ui(server.url("127.0.0.1"sv, "/away"sv));
+    wait_for_title(*tab, [](auto const& title) { return title == "away"sv; });
+    Core::EventLoop::current().spin_until([&] { return !WebView::NotificationManager::the().ids_without_a_page_for_testing(page_id).is_empty(); });
+
+    backend.click(WebView::NotificationManager::the().ids_without_a_page_for_testing(page_id).first());
+    Core::EventLoop::current().spin_until([&] { return !app->sessions_of_notification_tabs().is_empty(); });
+    EXPECT(app->sessions_of_notification_tabs().first() == key);
 }

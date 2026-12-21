@@ -25,6 +25,7 @@
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/Forward.h>
 #include <LibWebView/NotificationBackend.h>
+#include <LibWebView/SessionKey.h>
 
 namespace WebView {
 
@@ -81,7 +82,7 @@ private:
         // close one of another. The ID outlives the session, and no later session takes it.
         u64 session_id { 0 };
         // What a click opens the site in once the page is gone.
-        IsPrivate is_private { IsPrivate::No };
+        SessionKey session_key { DefaultSession {} };
     };
 
     // An extension notification belongs to the loaded extension, independent of the page that created it.
