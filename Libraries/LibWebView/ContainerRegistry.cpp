@@ -316,6 +316,9 @@ ErrorOr<void> ContainerRegistry::mutate(Function<ErrorOr<void>(State&)> change)
         warnln("Unable to read {}, so containers cannot be changed until it is fixed: {}", m_path, read_result.error());
         m_load_result = LoadResult::Malformed;
         m_is_read_only = true;
+        // NB: Whoever shows the containers learns that they cannot be changed any more.
+        if (on_change)
+            on_change();
         return read_result.release_error();
     }
 
@@ -363,8 +366,9 @@ ErrorOr<void> ContainerRegistry::update_container(Container const& container)
         return Error::from_string_literal("Container has no name");
 
     return mutate([&](State& state) -> ErrorOr<void> {
+        // NB: A container that is being deleted is no longer listed, so it is not there to change.
         auto index = index_of(state, container.id);
-        if (!index.has_value())
+        if (!index.has_value() || state.pending_delete.contains_slow(container.id))
             return Error::from_string_literal("Container does not exist");
 
         state.containers[*index] = container;

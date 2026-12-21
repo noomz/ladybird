@@ -67,6 +67,7 @@ ConnectionFromUI::ConnectionFromUI(FFI::Service const& service)
     auto& browser_process = Application::the().browser_process();
     browser_process.on_new_tab = [this](auto const& urls) { send<Messages::HubClient::AppOpenNewTab>(urls); };
     browser_process.on_new_window = [this](auto const& urls, WebView::IsPrivate is_private) { send<Messages::HubClient::AppOpenNewWindow>(urls, is_private); };
+    observe_containers();
 }
 
 ConnectionFromUI::~ConnectionFromUI()
@@ -78,6 +79,7 @@ ConnectionFromUI::~ConnectionFromUI()
     browser_process.on_new_tab = nullptr;
     browser_process.on_new_window = nullptr;
     WebView::ExtensionTabs::set_ui_tab_successor_handler({});
+    stop_observing_containers();
     WebView::ExtensionTabs::set_ui_window_request_handler({});
     WebView::ExtensionIdle::set_ui({});
     WebView::ExtensionPlaces::set_ui({});

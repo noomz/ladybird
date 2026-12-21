@@ -61,6 +61,7 @@
 #include <LibWebView/BrowserProcess.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/SessionKey.h>
+#include <LibWebView/SiteAssignment.h>
 #include <LibWebView/DownloadStore.h>
 #include <LibWebView/ExternalURLHandler.h>
 #include <LibWebView/FileDownloader.h>
@@ -373,6 +374,19 @@ public:
     NonnullRefPtr<Core::Promise<ClearContainerDataResult>> clear_container_data(ContainerId const&);
     // Removes the container, its sites, and what it keeps. Its tabs must be closed first.
     NonnullRefPtr<Core::Promise<RemoveContainerResult>> remove_container(ContainerId const&);
+    static ErrorOr<Container> create_container(String name, ContainerColor, ContainerIcon, bool is_isolated);
+    // NB: A container that is being deleted can be neither changed nor given sites.
+    static ErrorOr<void> update_container(Container const&);
+    // NB: The sites of a container that is being deleted are not listed, and no URL matches them.
+    static Vector<SiteAssignment> site_assignments();
+    static Optional<SiteAssignment> assignment_for(URL::URL const&);
+    static ErrorOr<void> set_assignment(StringView host_key, ContainerId const&, bool never_ask);
+    static ErrorOr<void> remove_assignment(StringView host_key);
+    // A containers file that could not be read is left alone, and nothing is changed until it is fixed.
+    static bool containers_are_read_only();
+    // Called after each change to the containers or their sites, also one that another browser on the profile made and
+    // this one read, and when they become read-only.
+    Function<void()> on_containers_changed;
 
     // Whether the windows and tabs of this run are kept for the next one. A headless run, a browser that WebDriver drives,
     // and one that logs process statistics never join a browser already running on their profile, so they keep none.

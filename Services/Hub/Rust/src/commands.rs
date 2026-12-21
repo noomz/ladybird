@@ -339,6 +339,13 @@ impl Handler for Rc<Service> {
         Ok(message.apply(view))
     }
 
+    fn container_state(
+        &mut self,
+        message: messages::ContainerState,
+    ) -> Result<messages::ContainerStateResponse, Misbehavior> {
+        Ok(message.apply())
+    }
+
     fn web_ui_consume_user_activation(
         &mut self,
         message: messages::WebUiConsumeUserActivation,
@@ -561,6 +568,10 @@ impl Handler for Rc<Service> {
         closed_tabs_changed => ClosedTabsChanged,
         update_settings => UpdateSettings,
         set_private_force_dark_for_host => SetPrivateForceDarkForHost,
+        create_container => CreateContainer,
+        update_container => UpdateContainer,
+        set_site_assignment => SetSiteAssignment,
+        remove_site_assignment => RemoveSiteAssignment,
         destroy_view => DestroyView,
         release_backing_store => ReleaseBackingStore,
         did_refresh_display => DidRefreshDisplay,

@@ -109,6 +109,13 @@ DOWNLOAD_METHODS = {
     "cancel_unresumable_downloads",
 }
 
+CONTAINER_METHODS = {
+    "create_container",
+    "update_container",
+    "set_site_assignment",
+    "remove_site_assignment",
+}
+
 EXTENSION_PLACES_METHODS = {
     "history_page_visited",
     "history_pages_removed",
@@ -296,6 +303,8 @@ def write_operation(rust, cpp, message, prefix, fields):
         target = f"Application::the().{method}"
     elif message.name in DOWNLOAD_METHODS:
         target = f"Application::the().file_downloader().{method}"
+    elif message.name in CONTAINER_METHODS:
+        target = f"ConnectionFromUI::{method}"
     elif message.name in EXTENSION_PLACES_METHODS:
         target = f"WebView::ExtensionPlaces::{method.removeprefix('extension_')}"
     if target:

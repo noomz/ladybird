@@ -28,6 +28,7 @@
 #include <LibWebCommon/WebView/AccessibilityNodeData.h>
 #include <LibWebView/CaptureAuthorizer.h>
 #include <Hub/NewViewRequest.h>
+#include <LibWebView/ContainerIPC.h>
 #include <LibWebView/SessionKey.h>
 #include <LibWebView/DefaultBrowser.h>
 #include <LibWebView/ExtensionPlaces.h>
@@ -156,6 +157,14 @@ endpoint HubServer
     crash_compositor_process() =|
     launch_devtools_client() =|
     reset_private_browsing_session() =|
+
+    // The containers and their sites, which the UI asks for once and then hears of with containers_changed. A change
+    // that fails is logged, and the containers stay as they were.
+    container_state() => (Vector<WebView::Container> containers, Vector<WebView::SiteAssignment> site_assignments, bool is_read_only)
+    create_container(String name, WebView::ContainerColor color, WebView::ContainerIcon icon, bool is_isolated) =|
+    update_container(WebView::Container container) =|
+    set_site_assignment(String host_key, WebView::ContainerId container_id, bool never_ask) =|
+    remove_site_assignment(String host_key) =|
     ui_info_changed(Hub::UIInfo info) =|
 
     process_snapshots() => (Vector<WebView::ProcessSnapshot> processes)

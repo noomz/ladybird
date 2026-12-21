@@ -120,7 +120,7 @@ T20|x|remove container session side per V9 (terminate procs, IndexedDB remove, d
 
 id|status|task|cites
 T21|x|Hub NewViewRequest, `InitialState` (`Services/Hub/View.cpp:136-139`), `app_open_*` carry SessionKey. IPC round-trip test|I.hub-ipc,V5,V6
-T22|.|Hub msgs: container list/CRUD/assignments + change notifications to UI|I.hub-ipc,I.app-api
+T22|x|Hub msgs: container list/CRUD/assignments + change notifications to UI|I.hub-ipc,I.app-api
 T23|.|popups + new tabs inherit opener SessionKey: `open_url_in_new_tab`/`open_navigation_in_new_tab`, notification click (`Services/Hub/Application.cpp:697-705`), `open_blank_new_tab` (`Services/Hub/Application.cpp:343`). tests window.open, target=_blank, named target|V6,V24
 T24|.|session identity VERIFY at `ViewImplementation.cpp:4214`. tests: popup + child frame in container tab survive VERIFY|V5,V6
 T25|.|remove container UI side: Hub tells UI to close container tabs + waits ack before V9 session side. test|V9,I.hub-ipc

@@ -1,0 +1,120 @@
+/*
+ * Copyright (c) 2026-present, the Ladybird developers.
+ *
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include <AK/Queue.h>
+#include <Hub/HubClientEndpoint.h>
+#include <Hub/HubServerEndpoint.h>
+#include <LibIPC/Attachment.h>
+#include <LibTest/TestCase.h>
+#include <LibWebView/Container.h>
+#include <LibWebView/ContainerRegistry.h>
+#include <LibWebView/SiteAssignment.h>
+
+// Decodes a message as the endpoint that receives it does, from all of its bytes.
+template<typename Endpoint>
+static ErrorOr<NonnullOwnPtr<IPC::Message>> receive(IPC::MessageDataType const& data)
+{
+    Queue<IPC::Attachment> attachments;
+    return Endpoint::decode_message(data.span(), attachments);
+}
+
+template<typename MessageType, typename Endpoint>
+static NonnullOwnPtr<MessageType> receive_as(IPC::MessageDataType const& data)
+{
+    auto message = MUST(receive<Endpoint>(data));
+    VERIFY(message->message_id() == MessageType::static_message_id());
+    return adopt_own(static_cast<MessageType&>(*message.leak_ptr()));
+}
+
+static IPC::MessageDataType bytes_of(IPC::MessageBuffer buffer)
+{
+    return buffer.take_data();
+}
+
+// The bytes with the first occurrence of one string replaced by another of the same length.
+static IPC::MessageDataType with_replaced(IPC::MessageDataType data, StringView from, StringView to)
+{
+    VERIFY(from.length() == to.length());
+    for (size_t offset = 0; offset + from.length() <= data.size(); ++offset) {
+        if (data.span().slice(offset, from.length()) == from.bytes()) {
+            for (size_t i = 0; i < to.length(); ++i)
+                data[offset + i] = to[i];
+            return data;
+        }
+    }
+    VERIFY_NOT_REACHED();
+}
+
+static WebView::Container test_container()
+{
+    return { .id = WebView::ContainerId::generate(), .name = "Work"_string, .color = WebView::ContainerColor::Purple, .icon = WebView::ContainerIcon::Briefcase, .is_isolated = true };
+}
+
+TEST_CASE(hub_ipc_containers_changed_carries_containers_and_sites)
+{
+    auto containers = WebView::ContainerRegistry::default_containers();
+    containers.append(test_container());
+    Vector<WebView::SiteAssignment> assignments {
+        { .host_key = "work.example.test"_string, .container = containers.last().id, .never_ask = true },
+        { .host_key = "[::1]:8080"_string, .container = containers.first().id, .never_ask = false },
+    };
+
+    using Message = Messages::HubClient::ContainersChanged;
+    auto message = receive_as<Message, HubClientEndpoint>(bytes_of(MUST(Message::static_encode(containers, assignments, true))));
+    EXPECT(message->containers() == containers);
+    EXPECT(message->site_assignments() == assignments);
+    EXPECT(message->is_read_only());
+}
+
+TEST_CASE(hub_ipc_container_changes_reach_the_hub)
+{
+    using namespace Messages::HubServer;
+    auto container = test_container();
+
+    auto created = receive_as<CreateContainer, HubServerEndpoint>(bytes_of(MUST(CreateContainer::static_encode("Shopping"_string, WebView::ContainerColor::Toolbar, WebView::ContainerIcon::Fence, false))));
+    EXPECT_EQ(created->name(), "Shopping"sv);
+    EXPECT(created->color() == WebView::ContainerColor::Toolbar);
+    EXPECT(created->icon() == WebView::ContainerIcon::Fence);
+    EXPECT(!created->is_isolated());
+
+    auto updated = receive_as<UpdateContainer, HubServerEndpoint>(bytes_of(MUST(UpdateContainer::static_encode(container))));
+    EXPECT(updated->container() == container);
+
+    auto assigned = receive_as<SetSiteAssignment, HubServerEndpoint>(bytes_of(MUST(SetSiteAssignment::static_encode("work.example.test"_string, container.id, true))));
+    EXPECT_EQ(assigned->host_key(), "work.example.test"sv);
+    EXPECT(assigned->container_id() == container.id);
+    EXPECT(assigned->never_ask());
+
+    auto unassigned = receive_as<RemoveSiteAssignment, HubServerEndpoint>(bytes_of(MUST(RemoveSiteAssignment::static_encode("work.example.test"_string))));
+    EXPECT_EQ(unassigned->host_key(), "work.example.test"sv);
+}
+
+TEST_CASE(hub_ipc_container_message_with_unknown_value_fails_to_decode)
+{
+    using namespace Messages::HubServer;
+    auto container = test_container();
+
+    auto created = bytes_of(MUST(CreateContainer::static_encode("Shopping"_string, WebView::ContainerColor::Purple, WebView::ContainerIcon::Briefcase, false)));
+    auto updated = bytes_of(MUST(UpdateContainer::static_encode(container)));
+    auto changed = bytes_of(MUST(Messages::HubClient::ContainersChanged::static_encode(Vector { container }, Vector<WebView::SiteAssignment> { { .host_key = "work.example.test"_string, .container = container.id, .never_ask = false } }, false)));
+
+    // Positive control: the bytes as sent decode.
+    EXPECT(!receive<HubServerEndpoint>(created).is_error());
+    EXPECT(!receive<HubServerEndpoint>(updated).is_error());
+    EXPECT(!receive<HubClientEndpoint>(changed).is_error());
+
+    // A color or an icon that has no name, as a value cast to the enum would be, never reaches the receiver.
+    EXPECT(receive<HubServerEndpoint>(with_replaced(created, "purple"sv, "purplx"sv)).is_error());
+    EXPECT(receive<HubServerEndpoint>(with_replaced(created, "briefcase"sv, "briefcasx"sv)).is_error());
+    EXPECT(receive<HubServerEndpoint>(with_replaced(updated, "purple"sv, "purplx"sv)).is_error());
+    EXPECT(receive<HubServerEndpoint>(with_replaced(updated, "briefcase"sv, "briefcasx"sv)).is_error());
+
+    // Nor does a container ID that is not a canonical UUID, nor a host key that is not in its canonical form.
+    auto id = container.id.to_string();
+    auto malformed_id = MUST(String::formatted("{}x{}", id.bytes_as_string_view().substring_view(0, 8), id.bytes_as_string_view().substring_view(9)));
+    EXPECT(receive<HubServerEndpoint>(with_replaced(updated, id, malformed_id)).is_error());
+    EXPECT(receive<HubClientEndpoint>(with_replaced(changed, "work.example"sv, "WORK.example"sv)).is_error());
+}

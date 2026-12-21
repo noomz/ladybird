@@ -20,6 +20,7 @@
 #include <UI/Qt/ExtensionPopover.h>
 #include <UI/Qt/ExtensionSidePanel.h>
 #include <UI/Qt/HubConnection.h>
+#include <UI/Qt/RemoteContainers.h>
 #include <UI/Qt/RemoteDownloads.h>
 #include <UI/Qt/RemoteView.h>
 #include <UI/Qt/SessionStore.h>
@@ -996,6 +997,11 @@ void HubConnection::web_ui_message(u64 web_ui_id, String name, JsonValue data)
 void HubConnection::web_ui_closed(u64 web_ui_id)
 {
     Application::web_ui_pages().page_closed(web_ui_id);
+}
+
+void HubConnection::containers_changed(Vector<WebView::Container> containers, Vector<WebView::SiteAssignment> site_assignments, bool is_read_only)
+{
+    RemoteContainers::the().set_state(move(containers), move(site_assignments), is_read_only);
 }
 
 void HubConnection::settings_changed(ByteString settings_json, u64 last_applied_change_id)

@@ -29,6 +29,7 @@
 #include <LibWebCommon/HTML/SelectItem.h>
 #include <LibWebView/AccessibilityTreeManager.h>
 #include <LibWebView/CaptureAuthorizer.h>
+#include <LibWebView/ContainerIPC.h>
 #include <LibWebView/SessionKey.h>
 #include <LibWebView/ContextMenuRequest.h>
 #include <LibWebView/DefaultBrowser.h>
@@ -535,6 +536,8 @@ endpoint HubClient
     app_ask_user_for_download_path(ByteString file) => async (Optional<ByteString> path)
     app_did_handle_download_path() =|
     settings_changed(ByteString settings_json, u64 last_applied_change_id) =|
+    // All of the containers and their sites, after any of them changed. A container that is being deleted is left out.
+    containers_changed(Vector<WebView::Container> containers, Vector<WebView::SiteAssignment> site_assignments, bool is_read_only) =|
     private_host_settings_forgotten() =|
     web_ui_opened(u64 web_ui_id, String host, WebView::IsPrivate is_private) =|
     web_ui_message(u64 web_ui_id, String name, JsonValue data) =|

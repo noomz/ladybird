@@ -8,6 +8,7 @@
 
 #include <Hub/HubClientEndpoint.h>
 #include <LibIPC/ReplyScope.h>
+#include <LibWebView/Container.h>
 #include <LibWebView/CrashReportOutbox.h>
 #include <LibWebView/FileDownloader.h>
 
@@ -50,8 +51,19 @@ public:
     // Lets what made a request that the generated functions sent cancel it.
     static void did_send_request(FFI::Service const&, u64 call_id, IPC::RequestTerms const&);
 
+    // The requests of the UI about containers, to which generate_bindings.py binds the messages of the same names.
+    // NB: These live in ConnectionFromUIContainers.cpp.
+    static void create_container(String name, WebView::ContainerColor, WebView::ContainerIcon, bool is_isolated);
+    static void update_container(WebView::Container);
+    static void set_site_assignment(String host_key, WebView::ContainerId, bool never_ask);
+    static void remove_site_assignment(String host_key);
+
 private:
     void post(IPC::MessageBuffer);
+
+    // NB: These live in ConnectionFromUIContainers.cpp.
+    void observe_containers();
+    void stop_observing_containers();
 
     virtual void crash_reports_changed() override;
     virtual void download_added(WebView::FileDownloader::Download const&) override;

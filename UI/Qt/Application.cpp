@@ -81,6 +81,7 @@
 #include <UI/Qt/PlainText.h>
 #include <UI/Qt/Popover.h>
 #include <UI/Qt/ProcessManagerWindow.h>
+#include <UI/Qt/RemoteContainers.h>
 #include <UI/Qt/RemoteDownloads.h>
 #include <UI/Qt/SessionStore.h>
 #include <UI/Qt/StringUtils.h>
@@ -837,6 +838,8 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
 
     RemoteDownloads::the().set_has_detached_downloads(state.has_detached_downloads);
     RemoteDownloads::the().set_downloads(state.downloads);
+    auto container_state = m_hub_connection->container_state();
+    RemoteContainers::the().set_state(container_state.take_containers(), container_state.take_site_assignments(), container_state.is_read_only());
 
     initialize_platform_actions({
         .user_agent = move(state.user_agent),

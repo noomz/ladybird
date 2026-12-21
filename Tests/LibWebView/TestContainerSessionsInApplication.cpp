@@ -11,6 +11,7 @@
 #include <LibCore/EventLoop.h>
 #include <LibCore/Timer.h>
 #include <LibCore/Directory.h>
+#include <LibCore/File.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibHTTP/HSTS/ParsedHSTSPolicy.h>
@@ -661,4 +662,120 @@ TEST_CASE(v9_remove_container_frees_session_whose_request_servers_were_running)
     EXPECT(!weak_session.strong_ref());
     EXPECT(!FileSystem::exists(container_directory));
     EXPECT(!WebView::ContainerRegistry::load(app->profile().paths().config).find(container_id).has_value());
+}
+
+TEST_CASE(app_api_changes_are_listed_and_each_is_told_of)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    size_t changes = 0;
+    app->on_containers_changed = [&] { ++changes; };
+
+    auto created = TRY_OR_FAIL(WebView::Application::create_container("Work"_string, WebView::ContainerColor::Red, WebView::ContainerIcon::Briefcase, true));
+    EXPECT_EQ(changes, 1u);
+    EXPECT(WebView::Application::containers().last() == created);
+
+    auto renamed = created;
+    renamed.name = "Office"_string;
+    TRY_OR_FAIL(WebView::Application::update_container(renamed));
+    EXPECT_EQ(changes, 2u);
+    EXPECT(WebView::Application::containers().last() == renamed);
+
+    auto url = URL::Parser::basic_parse("https://work.example.test/path"sv).release_value();
+    TRY_OR_FAIL(WebView::Application::set_assignment("work.example.test"sv, created.id, true));
+    EXPECT_EQ(changes, 3u);
+    auto assignment = WebView::Application::assignment_for(url);
+    EXPECT(assignment.has_value());
+    EXPECT(assignment->container == created.id);
+    EXPECT(assignment->never_ask);
+    EXPECT_EQ(WebView::Application::site_assignments().size(), 1u);
+
+    // What changed is in the containers file, where another browser on the profile reads it.
+    auto registry = WebView::ContainerRegistry::load(app->profile().paths().config);
+    EXPECT(registry.find(created.id).has_value());
+    EXPECT(*registry.find(created.id) == renamed);
+    EXPECT(registry.assignment_for(url).has_value());
+
+    TRY_OR_FAIL(WebView::Application::remove_assignment("work.example.test"sv));
+    EXPECT_EQ(changes, 4u);
+    EXPECT(!WebView::Application::assignment_for(url).has_value());
+    EXPECT(WebView::Application::site_assignments().is_empty());
+
+    // A change that is refused changes nothing, so nobody is told of it.
+    EXPECT(WebView::Application::create_container(String {}, WebView::ContainerColor::Blue, WebView::ContainerIcon::Circle, false).is_error());
+    EXPECT(WebView::Application::set_assignment("not a host"sv, created.id, false).is_error());
+    EXPECT(WebView::Application::set_assignment("other.example.test"sv, WebView::ContainerId::generate(), false).is_error());
+    auto unknown = renamed;
+    unknown.id = WebView::ContainerId::generate();
+    EXPECT(WebView::Application::update_container(unknown).is_error());
+    EXPECT_EQ(changes, 4u);
+    EXPECT(WebView::Application::containers().last() == renamed);
+
+    app->on_containers_changed = nullptr;
+}
+
+TEST_CASE(v9_container_being_removed_is_neither_listed_with_its_sites_nor_changed)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<PersistentTestApplication>());
+    auto const& paths = app->profile().paths();
+    auto removed = WebView::Application::containers()[0];
+    auto kept = WebView::Application::containers()[1];
+    auto removed_url = URL::Parser::basic_parse("https://removed.example.test/"sv).release_value();
+    auto kept_url = URL::Parser::basic_parse("https://kept.example.test/"sv).release_value();
+    TRY_OR_FAIL(WebView::Application::set_assignment("removed.example.test"sv, removed.id, true));
+    TRY_OR_FAIL(WebView::Application::set_assignment("kept.example.test"sv, kept.id, true));
+    put_data_in(*TRY_OR_FAIL(WebView::Application::session_for(removed.id)));
+
+    size_t changes = 0;
+    app->on_containers_changed = [&] { ++changes; };
+    EXPECT(TRY_OR_FAIL(remove_container(*app, removed.id)) == WebView::RemoveContainerResult::Deferred);
+    EXPECT(changes >= 1u);
+
+    // The containers file keeps the site until a browser that has the profile to itself finishes the removal.
+    EXPECT(WebView::ContainerRegistry::load(paths.config).assignment_for(removed_url).has_value());
+    EXPECT(!WebView::Application::assignment_for(removed_url).has_value());
+    EXPECT(WebView::Application::assignment_for(kept_url).has_value());
+    auto assignments = WebView::Application::site_assignments();
+    EXPECT_EQ(assignments.size(), 1u);
+    EXPECT_EQ(assignments[0].container, kept.id);
+
+    changes = 0;
+    auto renamed = removed;
+    renamed.name = "Renamed"_string;
+    EXPECT(WebView::Application::update_container(renamed).is_error());
+    EXPECT(WebView::Application::set_assignment("other.example.test"sv, removed.id, false).is_error());
+    EXPECT_EQ(changes, 0u);
+    auto in_file = WebView::ContainerRegistry::load(paths.config);
+    EXPECT(in_file.find(removed.id).has_value());
+    EXPECT_EQ(in_file.find(removed.id)->name, removed.name);
+
+    app->on_containers_changed = nullptr;
+}
+
+TEST_CASE(v14_unreadable_containers_file_makes_containers_read_only_and_tells_of_it)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto containers = WebView::Application::containers();
+    size_t changes = 0;
+    app->on_containers_changed = [&] { ++changes; };
+    EXPECT(!WebView::Application::containers_are_read_only());
+
+    auto path = WebView::ContainerRegistry::load(app->profile().paths().config).path();
+    {
+        auto file = TRY_OR_FAIL(Core::File::open(path, Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
+        TRY_OR_FAIL(file->write_until_depleted("not json"sv.bytes()));
+    }
+
+    EXPECT(WebView::Application::create_container("Work"_string, WebView::ContainerColor::Red, WebView::ContainerIcon::Briefcase, false).is_error());
+    EXPECT(WebView::Application::containers_are_read_only());
+    EXPECT_EQ(changes, 1u);
+    EXPECT(WebView::Application::containers() == containers);
+
+    // Once read-only, a change is refused before the file is read again.
+    EXPECT(WebView::Application::set_assignment("work.example.test"sv, containers[0].id, false).is_error());
+    EXPECT_EQ(changes, 1u);
+
+    app->on_containers_changed = nullptr;
 }

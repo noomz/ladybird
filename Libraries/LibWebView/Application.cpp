@@ -2256,6 +2256,51 @@ Vector<Container> Application::containers()
     return containers;
 }
 
+ErrorOr<Container> Application::create_container(String name, ContainerColor color, ContainerIcon icon, bool is_isolated)
+{
+    return the().m_container_sessions->registry().create_container(move(name), color, icon, is_isolated);
+}
+
+ErrorOr<void> Application::update_container(Container const& container)
+{
+    return the().m_container_sessions->registry().update_container(container);
+}
+
+Vector<SiteAssignment> Application::site_assignments()
+{
+    auto const& registry = the().m_container_sessions->registry();
+    Vector<SiteAssignment> assignments;
+    for (auto const& assignment : registry.assignments()) {
+        if (!registry.pending_delete().contains_slow(assignment.container))
+            assignments.append(assignment);
+    }
+    return assignments;
+}
+
+Optional<SiteAssignment> Application::assignment_for(URL::URL const& url)
+{
+    auto const& registry = the().m_container_sessions->registry();
+    auto assignment = registry.assignment_for(url);
+    if (!assignment.has_value() || registry.pending_delete().contains_slow(assignment->container))
+        return {};
+    return *assignment;
+}
+
+ErrorOr<void> Application::set_assignment(StringView host_key, ContainerId const& container, bool never_ask)
+{
+    return the().m_container_sessions->registry().set_assignment(host_key, container, never_ask);
+}
+
+ErrorOr<void> Application::remove_assignment(StringView host_key)
+{
+    return the().m_container_sessions->registry().remove_assignment(host_key);
+}
+
+bool Application::containers_are_read_only()
+{
+    return the().m_container_sessions->registry().is_read_only();
+}
+
 void Application::did_connect_request_server_client(int client_id, BrowsingSession& session, RequestServer::SiteBinding site_binding)
 {
     m_request_server_client_sessions.set(client_id, session.make_weak_ptr());
@@ -3130,6 +3175,10 @@ ErrorOr<void> Application::launch_services()
         session.permission_manager->on_deadlines_changed = [this] { schedule_permission_expiry(); };
         // NB: A container's file may hold one-time grants whose time runs out.
         schedule_permission_expiry();
+    };
+    m_container_sessions->registry().on_change = [this] {
+        if (on_containers_changed)
+            on_containers_changed();
     };
 
     m_settings_observer = make<ApplicationSettingsObserver>();

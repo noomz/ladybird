@@ -20,6 +20,7 @@ test_rust_crate(MANIFEST_PATH Rust/Cargo.toml CRATE_NAME hub_service)
 set(SOURCES
     Application.cpp
     ConnectionFromUI.cpp
+    ConnectionFromUIContainers.cpp
     Operations.cpp
     Proxies.cpp
     View.cpp
