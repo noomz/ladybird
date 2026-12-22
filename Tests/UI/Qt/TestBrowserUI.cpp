@@ -75,6 +75,7 @@
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QShortcut>
+#include <QShortcutEvent>
 #include <QStyle>
 #include <QTimer>
 #include <QToolButton>
@@ -1197,6 +1198,121 @@ TEST_CASE(v10_private_tabs_stay_private_when_a_site_is_assigned)
 
     hub.async_remove_site_assignment(assignment.host_key);
     EXPECT(QTest::qWaitFor([&] { return !regular.container_state().site_assignments.contains_slow(assignment); }));
+}
+
+static QShortcut* find_container_shortcut(BrowserWindow& window, Qt::Key key)
+{
+    auto sequence = QKeySequence(Qt::ControlModifier | Qt::ShiftModifier | key);
+    for (auto* shortcut : window.findChildren<QShortcut*>(Qt::FindDirectChildrenOnly)) {
+        if (shortcut->key() == sequence)
+            return shortcut;
+    }
+    return nullptr;
+}
+
+static void trigger_shortcut(QShortcut& shortcut)
+{
+    QShortcutEvent event(shortcut.key(), &shortcut);
+    QApplication::sendEvent(&shortcut, &event);
+}
+
+TEST_CASE(v24_container_shortcuts_open_tabs_in_numbered_containers)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto initial_containers = window.container_state().containers;
+    VERIFY(initial_containers.size() >= 4);
+
+    // Start in container 1 so pressing Ctrl+Shift+2 proves the shortcut overrides the current container.
+    window.open_new_tab(BrowserWindow::TabLocation::end(), initial_containers[0].id);
+    EXPECT_EQ(window.tab_count(), 2);
+
+    auto* shortcut_2 = find_container_shortcut(window, Qt::Key_2);
+    VERIFY(shortcut_2);
+    EXPECT(shortcut_2->isEnabled());
+    trigger_shortcut(*shortcut_2);
+    VERIFY(window.tab_count() == 3);
+    auto& tab_2 = *window.current_tab();
+    WebView::SessionKey expected_2 { initial_containers[1].id };
+    EXPECT(tab_2.session_key() == expected_2);
+    EXPECT(session_in_hub(tab_2) == expected_2);
+    EXPECT_EQ(window.focusWidget(), &tab_2.location_edit());
+    EXPECT(tab_2.url_is_hidden());
+
+    for (size_t i = 0; i < CONTAINER_SHORTCUT_KEYS.size(); ++i) {
+        auto* shortcut = find_container_shortcut(window, CONTAINER_SHORTCUT_KEYS[i]);
+        VERIFY(shortcut);
+        EXPECT_EQ(shortcut->isEnabled(), i < initial_containers.size());
+    }
+
+    // Triggering a disabled slot beyond the current container count opens no tab.
+    auto* shortcut_0 = find_container_shortcut(window, Qt::Key_0);
+    VERIFY(shortcut_0);
+    EXPECT(!shortcut_0->isEnabled());
+    trigger_shortcut(*shortcut_0);
+    EXPECT_EQ(window.tab_count(), 3);
+
+    // Add containers up to 10 so Ctrl+Shift+0 targets the 10th container, then clean them up.
+    auto& hub = HubConnection::the();
+    auto needed = 10 - initial_containers.size();
+    for (size_t i = 0; i < needed; ++i) {
+        hub.async_create_container(
+            MUST(String::formatted("Extra {}", i + 1)),
+            WebView::ContainerColor::Purple,
+            WebView::ContainerIcon::Circle,
+            false);
+    }
+    EXPECT(QTest::qWaitFor([&] { return window.container_state().containers.size() == 10; }));
+
+    EXPECT(shortcut_0->isEnabled());
+    auto tenth_id = window.container_state().containers[9].id;
+    trigger_shortcut(*shortcut_0);
+    VERIFY(window.tab_count() == 4);
+    auto& tab_10 = *window.current_tab();
+    WebView::SessionKey expected_10 { tenth_id };
+    EXPECT(tab_10.session_key() == expected_10);
+    EXPECT(session_in_hub(tab_10) == expected_10);
+
+    Vector<WebView::ContainerId> extra_ids;
+    for (size_t i = initial_containers.size(); i < window.container_state().containers.size(); ++i)
+        extra_ids.append(window.container_state().containers[i].id);
+    for (auto const& id : extra_ids)
+        hub.async_remove_container(id);
+    EXPECT(QTest::qWaitFor([&] { return window.container_state().containers.size() == initial_containers.size(); }));
+    EXPECT(!shortcut_0->isEnabled());
+}
+
+TEST_CASE(v24_web_content_does_not_override_active_container_shortcuts)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto count = window.container_state().containers.size();
+    VERIFY(count >= 4 && count < CONTAINER_SHORTCUT_KEYS.size());
+    // NB: A page claims no shortcut while its view has no focus.
+    window.view().setFocus();
+    VERIFY(QTest::qWaitFor([&] { return window.view().hasFocus(); }));
+
+    for (size_t i = 0; i < CONTAINER_SHORTCUT_KEYS.size(); ++i) {
+        QKeyEvent shortcut(QEvent::ShortcutOverride, CONTAINER_SHORTCUT_KEYS[i], Qt::ControlModifier | Qt::ShiftModifier);
+        QApplication::sendEvent(&window.view(), &shortcut);
+        if (i < count) {
+            if (shortcut.isAccepted())
+                FAIL(ByteString::formatted("Web content overrode active container shortcut {}", i + 1));
+        } else {
+            EXPECT(shortcut.isAccepted());
+        }
+    }
+}
+
+TEST_CASE(v10_private_window_has_no_container_shortcuts)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+    window.view().setFocus();
+    VERIFY(QTest::qWaitFor([&] { return window.view().hasFocus(); }));
+    for (auto key : CONTAINER_SHORTCUT_KEYS) {
+        EXPECT(!find_container_shortcut(window, key));
+        QKeyEvent shortcut(QEvent::ShortcutOverride, key, Qt::ControlModifier | Qt::ShiftModifier);
+        QApplication::sendEvent(&window.view(), &shortcut);
+        EXPECT(shortcut.isAccepted());
+    }
 }
 
 TEST_CASE(web_content_does_not_override_tab_selection_shortcuts)

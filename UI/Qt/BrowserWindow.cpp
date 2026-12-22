@@ -612,10 +612,18 @@ static void for_each_tab_shortcut(Function<void(QKeySequence const&, Optional<in
     }
 }
 
+static QKeySequence container_shortcut(size_t index)
+{
+    return QKeySequence(Qt::ControlModifier | Qt::ShiftModifier | CONTAINER_SHORTCUT_KEYS[index]);
+}
+
 QList<QKeySequence> BrowserWindow::window_shortcuts()
 {
     QList<QKeySequence> shortcuts;
     for_each_tab_shortcut([&](auto const& key, auto) { shortcuts.append(key); });
+    // NB: These are the browser's in every window, so that the keys of an extension do not depend on the containers.
+    for (size_t i = 0; i < CONTAINER_SHORTCUT_KEYS.size(); ++i)
+        shortcuts.append(container_shortcut(i));
 #if defined(AK_OS_MACOS)
     shortcuts.append(minimize_shortcut);
 #endif
@@ -634,6 +642,25 @@ void BrowserWindow::initialize_application_actions()
                 m_tabs_container->set_current_index(min(index.value_or(last), last));
         });
     });
+
+    if (m_is_private == WebView::IsPrivate::No) {
+        Array<QShortcut*, CONTAINER_SHORTCUT_KEYS.size()> shortcuts {};
+        for (size_t i = 0; i < CONTAINER_SHORTCUT_KEYS.size(); ++i) {
+            shortcuts[i] = new QShortcut(container_shortcut(i), this, [this, i] {
+                auto const& containers = container_state().containers;
+                if (i < containers.size())
+                    open_new_tab(TabLocation::end(), containers[i].id);
+            });
+        }
+
+        auto update_container_shortcuts = [this, shortcuts] {
+            auto count = container_state().containers.size();
+            for (size_t i = 0; i < shortcuts.size(); ++i)
+                shortcuts[i]->setEnabled(i < count);
+        };
+        connect(&RemoteContainers::the(), &RemoteContainers::containers_changed, this, update_container_shortcuts);
+        update_container_shortcuts();
+    }
 }
 
 void BrowserWindow::update_extension_shortcuts()

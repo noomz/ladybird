@@ -59,6 +59,7 @@
 #include <UI/Qt/Menu.h>
 #include <UI/Qt/PlainText.h>
 #include <UI/Qt/PlatformColors.h>
+#include <UI/Qt/RemoteContainers.h>
 #include <UI/Qt/SelectDropdown.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/SystemAppearance.h>
@@ -849,7 +850,58 @@ static bool is_menu_bar_mnemonic(QKeyEvent const& event, QWidget const& window)
     });
 }
 
-static bool is_browser_reserved_shortcut(QKeyEvent const& event, QWidget const& window)
+static Web::UIEvents::KeyCode get_physical_key_from_qt_key_event(QKeyEvent const&);
+
+static Optional<size_t> container_shortcut_index_for_event(QKeyEvent const& event)
+{
+    constexpr auto relevant_modifiers = Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier;
+    constexpr auto shortcut_modifiers = Qt::ControlModifier | Qt::ShiftModifier;
+    if ((event.modifiers() & relevant_modifiers) != shortcut_modifiers)
+        return {};
+
+    if (auto index = container_shortcut_index(static_cast<Qt::Key>(event.key())); index.has_value())
+        return index;
+
+#ifdef LADYBIRD_QT_HAS_KEY_MAPPER
+    // NB: Shifted digits can arrive as layout symbols (such as '!' for Shift+1), so ask Qt's key mapper too.
+    for (auto const& combination : QKeyMapper::possibleKeys(&event)) {
+        if ((combination.keyboardModifiers() & relevant_modifiers) != shortcut_modifiers)
+            continue;
+        if (auto index = container_shortcut_index(combination.key()); index.has_value())
+            return index;
+    }
+#endif
+
+    if (event.nativeScanCode() == 0 && event.nativeVirtualKey() == 0)
+        return {};
+
+    switch (get_physical_key_from_qt_key_event(event)) {
+    case Web::UIEvents::Key_1:
+        return 0;
+    case Web::UIEvents::Key_2:
+        return 1;
+    case Web::UIEvents::Key_3:
+        return 2;
+    case Web::UIEvents::Key_4:
+        return 3;
+    case Web::UIEvents::Key_5:
+        return 4;
+    case Web::UIEvents::Key_6:
+        return 5;
+    case Web::UIEvents::Key_7:
+        return 6;
+    case Web::UIEvents::Key_8:
+        return 7;
+    case Web::UIEvents::Key_9:
+        return 8;
+    case Web::UIEvents::Key_0:
+        return 9;
+    default:
+        return {};
+    }
+}
+
+static bool is_browser_reserved_shortcut(QKeyEvent const& event, QWidget const& window, WebView::IsPrivate is_private)
 {
     // Browser chrome shortcuts that manage tabs, windows, focus, or chrome visibility should not wait for
     // WebContent to decide whether the page wants to suppress them.
@@ -857,6 +909,11 @@ static bool is_browser_reserved_shortcut(QKeyEvent const& event, QWidget const& 
         || event.matches(QKeySequence::StandardKey::New)
         || event.matches(QKeySequence::StandardKey::Quit)
         || is_menu_bar_mnemonic(event, window)) {
+        return true;
+    }
+
+    if (auto index = container_shortcut_index_for_event(event);
+        index.has_value() && *index < RemoteContainers::the().state_for(is_private).containers.size()) {
         return true;
     }
 
@@ -3461,7 +3518,7 @@ bool WebContentView::event(QEvent* event)
 
     if (event->type() == QEvent::ShortcutOverride) {
         auto* key_event = static_cast<QKeyEvent*>(event);
-        if (!hasFocus() || is_browser_reserved_shortcut(*key_event, *window())) {
+        if (!hasFocus() || is_browser_reserved_shortcut(*key_event, *window(), is_private())) {
             event->ignore();
             return false;
         }

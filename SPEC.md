@@ -136,7 +136,7 @@ T28|x|tab color line + URL-bar container label (name, icon). palette → theme c
 T29|x|File ▸ New Container Tab ▸ + long-press/right-click new-tab button menu|I.ui-qt,V24
 T30|x|link ctx menu + bookmark menu: Open Link in New Container Tab ▸ (`ContextMenus.cpp:65-97`, `Bookmarks.cpp:248`)|I.ui-qt,V6,V24
 T31|x|tab ctx menu Reopen in Container ▸. http(s) only|V11,I.ui-qt
-T32|.|shortcuts Ctrl+Shift+1…9,0 → new tab in container n|I.ui-qt,V24
+T32|x|shortcuts Ctrl+Shift+1…9,0 → new tab in container n|I.ui-qt,V24
 
 ### P5 session restore
 
