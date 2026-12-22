@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/Random.h>
 #include <LibCore/EventLoop.h>
 #include <LibFetch/ContentSecurityPolicy/Directives/DirectiveOperations.h>
 #include <LibFetch/ContentSecurityPolicy/RequestViolation.h>
@@ -328,6 +329,37 @@ void NavigationParamsCreation::create_navigation_params_from_a_srcdoc_resource()
     };
 }
 
+bool NavigationParamsCreation::reopen_in_assigned_container()
+{
+    if (!m_navigable.is_top_level_traversable() || m_navigable.active_browsing_context().opener_browsing_context())
+        return false;
+    auto view = m_navigable.top_level_traversable().view();
+    if (!view.has_value() || !view->on_reopen_in_container)
+        return false;
+
+    if (m_navigable.ongoing_navigation() != m_expected_ongoing_navigation)
+        return false;
+    ContainerNavigation chain;
+    if (auto const& id = m_population_request.navigation_id; id.has_value()) {
+        auto navigation = m_navigable.navigation_with_id(*id);
+        if (navigation && navigation->container_navigation.has_value())
+            chain = *navigation->container_navigation;
+        else
+            chain.chain_id = *id;
+    }
+
+    auto target = chain.target_for(view->session_key(), m_current_url, m_request->method(), !m_request->body().has<Empty>());
+    if (!target.has_value())
+        return false;
+
+    // A traversal may populate an entry without a navigation ID.
+    if (chain.chain_id.is_empty())
+        chain.chain_id = Utf16String::from_utf8(generate_random_uuid());
+    chain.reopened_in.append(*target);
+    view->on_reopen_in_container(m_current_url, *target, move(chain));
+    return true;
+}
+
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#create-navigation-params-by-fetching
 void NavigationParamsCreation::fetch_the_next_response()
 {
@@ -358,6 +390,17 @@ void NavigationParamsCreation::fetch_the_next_response()
     if (should_the_request_be_blocked_by_content_security_policy()) {
         m_response = Web::Fetch::Infrastructure::Response::network_error("Blocked by Content Security Policy"_string);
         finish();
+        return;
+    }
+
+    // NB: Check the destination before both the initial fetch and each manual redirect. A redirected request
+    //     still has its previous method and body here, so a POST cannot be replayed in a different session.
+    if (reopen_in_assigned_container()) {
+        cancel();
+        auto result = null_navigation_population_result();
+        result.was_canceled_by_embedder = true;
+        auto completion_steps = move(m_completion_steps);
+        completion_steps(move(result));
         return;
     }
 

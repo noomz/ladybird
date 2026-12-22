@@ -96,7 +96,7 @@ void ConnectionFromUI::open_context_menu_link_in_container(u64 view_id, u64 cont
     auto navigation = view->take_context_menu_link(context_menu_id);
     if (!navigation.has_value())
         return;
-    ui->send<Messages::HubClient::AppOpenNavigationInNewTab>(navigation->descriptor, Web::HTML::ActivateTab::No, view_id, WebView::SessionKey { move(container_id) });
+    ui->send<Messages::HubClient::AppOpenNavigationInNewTab>(navigation->descriptor, Web::HTML::ActivateTab::No, view_id, WebView::SessionKey { move(container_id) }, true);
     WebView::WebContentPage::hold_navigation(navigation.release_value());
 }
 

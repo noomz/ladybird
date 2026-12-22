@@ -237,7 +237,7 @@ static QMenu& create_selected_text_link_context_menu(WebContentView& view, Conte
         view.open_url_in_new_tab(url, Web::HTML::ActivateTab::No);
     }));
     add_open_link_in_container_menu(*menu, view, url, [view_id, url](auto const& container_id) {
-        Application::the().open_url_in_new_tab(url, Web::HTML::ActivateTab::No, view_id, container_id);
+        Application::the().open_url_in_new_tab(url, Web::HTML::ActivateTab::No, view_id, container_id, WebView::SessionChoice::Explicit);
     });
     if (view.is_private() == WebView::IsPrivate::No) {
         add_menu_action(*menu, "Open Link in New Window"sv, on_view(view_id, [url](RemoteView& view) {

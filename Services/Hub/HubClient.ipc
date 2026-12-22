@@ -508,7 +508,7 @@ endpoint HubClient
     download_removed(u64 id, WebView::IsPrivate is_private) =|
     app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key) =|
     app_open_url_in_new_window(URL::URL url, WebView::SessionKey session_key) =|
-    app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key) =|
+    app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key, bool explicit_session) =|
     app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::SessionKey session_key) =|
     app_set_clipboard_text(String text, WebView::Application::ClipboardType type) =|
     app_insert_clipboard_item(Web::Clipboard::SystemClipboardItem item) =|
@@ -565,6 +565,7 @@ endpoint HubClient
     view_show_passkey_message(u64 view_id, WebView::PasskeyMessage message, String rp_id) =|
     view_request_date_picker(u64 view_id, Utf16String input_type, Utf16String value, Utf16String minimum, Utf16String maximum) => async (Optional<Utf16String> picked_value)
     view_request_dictionary_lookup(u64 view_id, WebView::DictionaryLookup lookup, Gfx::IntPoint position) =|
+    view_replace_tab(u64 view_id, u64 new_view_id) =|
     view_open_new_view(u64 view_id, u64 new_view_id, Hub::ViewState new_view_state, Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints) =|
     view_update_zoom(u64 view_id) =|
     view_navigation_load_start(u64 view_id, URL::URL url) =|

@@ -53,6 +53,14 @@ static WebView::Container test_container()
     return { .id = WebView::ContainerId::generate(), .name = "Work"_string, .color = WebView::ContainerColor::Purple, .icon = WebView::ContainerIcon::Briefcase, .is_isolated = true };
 }
 
+TEST_CASE(v11_hub_replaces_only_the_source_tab)
+{
+    using Message = Messages::HubClient::ViewReplaceTab;
+    auto message = receive_as<Message, HubClientEndpoint>(bytes_of(MUST(Message::static_encode(17, 42))));
+    EXPECT_EQ(message->view_id(), 17u);
+    EXPECT_EQ(message->new_view_id(), 42u);
+}
+
 TEST_CASE(hub_ipc_containers_changed_carries_containers_and_sites)
 {
     auto containers = WebView::ContainerRegistry::default_containers();

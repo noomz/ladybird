@@ -20,6 +20,7 @@
 #include <LibWebView/BlobURLStore.h>
 #include <LibWebView/CanonicalDocument.h>
 #include <LibWebView/CanonicalSessionHistoryEntry.h>
+#include <LibWebView/ContainerNavigation.h>
 #include <LibWebView/FetchController.h>
 #include <LibWebView/NavigationLoader.h>
 #include <LibWebView/NavigationParamsCreation.h>
@@ -101,6 +102,7 @@ public:
 
     URL::URL url;
     Utf16String navigation_id;
+    Optional<ContainerNavigation> container_navigation;
     // Holds the navigation's initiator. The evaluation of a javascript: URL has none, and is not retried.
     Optional<NavigationToRetry> retry {};
     u64 sequence_number { 0 };

@@ -110,13 +110,13 @@ public:
     // What the view shows, from the Compositor, scaled down to fit within the size given.
     void take_frame_snapshot(Function<void(Optional<Gfx::ShareableBitmap>)>);
     void set_has_system_focus(bool has_system_focus) { HubConnection::the().async_view_set_has_system_focus(view_id(), has_system_focus); }
-    void load(URL::URL const& url, Web::Bindings::NavigationHistoryBehavior navigation_history_behavior = Web::Bindings::NavigationHistoryBehavior::Auto);
-    void load_from_user_input(URL::URL const&);
+    void load(URL::URL const& url, Web::Bindings::NavigationHistoryBehavior navigation_history_behavior = Web::Bindings::NavigationHistoryBehavior::Auto, WebView::SessionChoice = WebView::SessionChoice::Automatic);
+    void load_from_user_input(URL::URL const&, WebView::SessionChoice = WebView::SessionChoice::Automatic);
     void open_external_url_from_address_bar(URL::URL const&, Function<void()> on_handler_unavailable);
     void cancel_external_url_from_address_bar() { ++m_address_bar_request_id; }
     void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab);
     void open_url_in_new_window(URL::URL const&, WebView::IsPrivate);
-    void load(Web::HTML::PreparedNavigationDescriptor navigation);
+    void load(Web::HTML::PreparedNavigationDescriptor navigation, WebView::SessionChoice = WebView::SessionChoice::Automatic);
     void set_next_history_visit_transition(WebView::HistoryVisitTransition transition) { HubConnection::the().async_view_set_next_history_visit_transition(view_id(), move(transition)); }
     void reload(WebView::BypassCache bypass_cache = WebView::BypassCache::No);
     void stop_loading() { HubConnection::the().async_view_stop_loading(view_id()); }
@@ -354,6 +354,7 @@ private:
     void release_navigation_once_opened();
     Optional<Variant<DeferredLoad, Web::HTML::PreparedNavigationDescriptor>> m_navigation_once_opened;
     bool m_allow_scripts_to_close { false };
+    WebView::SessionChoice m_session_choice_once_opened { WebView::SessionChoice::Automatic };
     bool m_pinned { false };
     bool m_current_tab_of_window { false };
     Optional<u64> m_discarded_tab_state_id_once_opened;
@@ -402,6 +403,7 @@ public:
     decltype(Hub::View::on_ready_to_paint) on_ready_to_paint;
     decltype(Hub::View::on_performance_stats) on_performance_stats;
     decltype(Hub::View::on_compositor_layers_change) on_compositor_layers_change;
+    Function<bool(u64 new_view_id)> on_replace_tab;
     Function<void(Web::HTML::ActivateTab, Web::HTML::WebViewHints, u64 view_id)> on_open_new_view;
     decltype(Hub::View::on_activate_tab) on_activate_tab;
     decltype(Hub::View::on_activate_tab_and_window) on_activate_tab_and_window;

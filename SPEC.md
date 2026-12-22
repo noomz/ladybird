@@ -154,7 +154,7 @@ T36|x|page actions: clear data, delete w/ confirm dialog (shows open tab count)|
 ### P7 assignments
 
 id|status|task|cites
-T37|.|top-level navigation hook (CanonicalNavigable / Application): assigned host in other session → reopen per V11 + V24, w/ redirect chain guard + hop cap. tests: reopen, POST stays, redirect loop bounded|V12,V11,V10,V24,V16
+T37|x|top-level navigation hook (CanonicalNavigable / Application): assigned host in other session → reopen per V11 + V24, w/ redirect chain guard + hop cap. tests: reopen, POST stays, redirect loop bounded|V12,V11,V10,V24,V16
 T38|.|confirm page w/ opaque token: assigned / stay / no container + remember → never_ask. confirm URL ⊥ history, ⊥ session restore|I.confirm-page,V20,V24
 T39|.|URL-bar container menu: "Always open this site in…" toggle|I.ui-qt,I.site-assignment
 T40|-|redirect guard. merged into hook task above (guard must exist before first reopen)|V16

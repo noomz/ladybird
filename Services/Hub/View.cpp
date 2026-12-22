@@ -380,6 +380,21 @@ void View::forward_callbacks_to_ui(bool is_tab)
     }
 
     if (is_tab) {
+        on_reopen_in_container = [this](URL::URL const& url, WebView::ContainerId const& target, WebView::ContainerNavigation chain) {
+            auto* ui = ConnectionFromUI::the();
+            if (!ui)
+                return;
+            auto state = initial_state_for_related_view();
+            state.session_key = target;
+            auto* replacement = Application::the().create_view_for_new_tab(move(state));
+            if (!replacement)
+                return;
+
+            // NB: The UI must learn of this view before it hears about any of its loads, including another reopen.
+            ui->send<Messages::HubClient::ViewReplaceTab>(view_id(), replacement->view_id());
+            replacement->load_from_browser_ui(url, Web::Bindings::NavigationHistoryBehavior::Auto, move(chain));
+        };
+
         on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints, WebView::CanonicalTraversable& traversable) {
             auto& view = Application::the().create_view(initial_state_for_related_view(), traversable);
             if (auto* ui = ConnectionFromUI::the()) {

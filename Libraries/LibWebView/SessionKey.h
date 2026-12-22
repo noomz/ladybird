@@ -13,6 +13,12 @@
 
 namespace WebView {
 
+// A session picked by the user takes precedence over a site assignment for that navigation.
+enum class SessionChoice : u8 {
+    Automatic,
+    Explicit,
+};
+
 // The ordinary session, which keeps its data in the profile.
 struct DefaultSession {
     bool operator==(DefaultSession const&) const = default;

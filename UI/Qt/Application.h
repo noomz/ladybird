@@ -139,8 +139,8 @@ public:
     WindowConfiguration configuration_for_new_window() const;
     void open_view_in_new_tab(u64 view_id, Optional<u64> source_view_id, WebView::SessionKey const&, Web::HTML::ActivateTab);
     // NB: The tab goes to a window of its session's privacy, where tabs of the default session and of containers mix.
-    void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab, Optional<u64> source_view_id, WebView::SessionKey const&) const;
-    void open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor, Web::HTML::ActivateTab, Optional<u64> source_view_id, WebView::SessionKey const&) const;
+    void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab, Optional<u64> source_view_id, WebView::SessionKey const&, WebView::SessionChoice = WebView::SessionChoice::Automatic) const;
+    void open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor, Web::HTML::ActivateTab, Optional<u64> source_view_id, WebView::SessionKey const&, WebView::SessionChoice = WebView::SessionChoice::Automatic) const;
     static HubWindow* window_with_hub_key(u64 key);
     // Does a request of extensions for the tabs and windows, and answers it once it did, after the windows that changed
     // reported to the Hub.

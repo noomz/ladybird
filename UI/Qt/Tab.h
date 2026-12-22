@@ -77,6 +77,7 @@ struct DeferredTab {
     // A tab that the user just opened has no history yet, so it goes to its URL, or starts the navigation that opened
     // it, instead.
     Variant<Empty, URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load;
+    WebView::SessionChoice session_choice { WebView::SessionChoice::Automatic };
     WebView::SessionKey session_key { WebView::DefaultSession {} };
 };
 
@@ -128,7 +129,7 @@ public:
     bool has_had_real_size() const { return m_has_had_real_size; }
     void did_get_real_size() { m_has_had_real_size = true; }
 
-    void navigate(URL::URL const&);
+    void navigate(URL::URL const&, WebView::SessionChoice = WebView::SessionChoice::Automatic);
 
     void open_file();
 

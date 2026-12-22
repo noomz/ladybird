@@ -2754,19 +2754,19 @@ BrowserWindow& Application::new_window_for_container_tab(Function<void(BrowserWi
     return new_window({}, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::No, {}, ShowWindow::Yes, {}, add_tab);
 }
 
-void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey const& session_key) const
+void Application::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey const& session_key, WebView::SessionChoice choice) const
 {
     auto is_private = WebView::is_private(session_key);
     auto* window = window_for_new_tab(source_view_id, is_private);
     if (!window) {
         if (session_key.has<WebView::ContainerId>())
-            const_cast<Application&>(*this).new_window_for_container_tab([&](BrowserWindow& new_window) { new_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), session_key); });
+            const_cast<Application&>(*this).new_window_for_container_tab([&](BrowserWindow& new_window) { new_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), session_key, choice); });
         else
             const_cast<Application&>(*this).new_window({ url }, {}, BrowserWindow::IsPopupWindow::No, is_private);
         return;
     }
 
-    window->new_tab_from_url(url, activate_tab, BrowserWindow::TabLocation::after_current_tab(), session_key);
+    window->new_tab_from_url(url, activate_tab, BrowserWindow::TabLocation::after_current_tab(), session_key, choice);
 }
 
 void Application::open_urls_in_new_tabs(ReadonlySpan<URL::URL> urls) const
@@ -2799,13 +2799,13 @@ void Application::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate
     new_window({ url }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private);
 }
 
-void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey const& session_key) const
+void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey const& session_key, WebView::SessionChoice choice) const
 {
     auto is_private = WebView::is_private(session_key);
     auto* window = window_for_new_tab(source_view_id, is_private);
     if (!window && session_key.has<WebView::ContainerId>()) {
         const_cast<Application&>(*this).new_window_for_container_tab([&](BrowserWindow& new_window) {
-            new_window.create_new_tab(Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), {}, session_key).view().load(move(navigation));
+            new_window.create_new_tab(Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), {}, session_key).view().load(move(navigation), choice);
         });
         return;
     }
@@ -2819,12 +2819,12 @@ void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescri
     //     document, and a session restore or a duplicated tab could not repeat a POST.
     auto can_wait_to_load = navigation.url.scheme().is_one_of("http"sv, "https"sv) && navigation.document_resource.has<Empty>();
     if (activate_tab == Web::HTML::ActivateTab::No && can_wait_to_load) {
-        background_tab_loader().enqueue(window->create_deferred_tab(move(navigation), BrowserWindow::TabLocation::after_current_tab(), session_key));
+        background_tab_loader().enqueue(window->create_deferred_tab(move(navigation), BrowserWindow::TabLocation::after_current_tab(), session_key, choice));
         return;
     }
 
     auto& tab = window->create_new_tab(activate_tab, BrowserWindow::TabLocation::after_current_tab(), {}, session_key);
-    tab.view().load(move(navigation));
+    tab.view().load(move(navigation), choice);
 }
 
 void Application::open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private)

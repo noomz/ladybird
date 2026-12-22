@@ -26,6 +26,7 @@ set(SOURCES
     CompositorPresentationClient.cpp
     Container.cpp
     ContainerIPC.cpp
+    ContainerNavigation.cpp
     ContainerRegistry.cpp
     ContainerSessions.cpp
     SessionKey.cpp

@@ -812,6 +812,38 @@ TEST_CASE(v5_container_popup_passes_session_verify)
     });
 }
 
+TEST_CASE(v6_v12_assignments_skip_child_frames_and_popups_with_an_opener)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<OpenerTestApplication>());
+    Test::PageServer server { opener_test_page };
+    auto tab = open_tab(load_test_theme(), WebView::DefaultSession {}, server.url("127.0.0.1"sv, "/"sv));
+    auto assigned = server.url("localhost"sv, "/opened"sv);
+    TRY_OR_FAIL(WebView::Application::set_assignment(*WebView::host_key_for_url(assigned), WebView::Application::containers()[0].id, true));
+
+    bool reopened = false;
+    tab->on_reopen_in_container = [&](auto const&, auto const&, auto) { reopened = true; };
+    Vector<WebView::HeadlessWebView*> popups;
+    record_popups(*tab, popups);
+    tab->run_javascript(MUST(String::formatted(R"js(
+        window.open("about:blank");
+        const frame = document.createElement("iframe");
+        frame.onload = () => (document.title = "framed");
+        frame.src = "{}";
+        document.body.append(frame);
+    )js",
+        assigned)));
+    Core::EventLoop::current().spin_until([&] { return reopened || (popups.size() == 1 && title_of(*tab) == "framed"sv); });
+    EXPECT(!reopened);
+    VERIFY(popups.size() == 1);
+    auto& popup = *popups.first();
+    popup.on_reopen_in_container = [&](auto const&, auto const&, auto) { reopened = true; };
+    popup.load_from_browser_ui(assigned);
+    Core::EventLoop::current().spin_until([&] { return reopened || title_of(popup) == "ready"sv; });
+    EXPECT(!reopened);
+    expect_in_session_of(popup, *tab);
+}
+
 TEST_CASE(v6_popups_of_container_tab_stay_in_its_session)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };

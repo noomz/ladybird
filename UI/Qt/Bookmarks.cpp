@@ -261,7 +261,7 @@ QMenu& Bookmarks::create_context_menu(QWidget& parent, WebContentView& view, Con
             add_open_link_in_container_menu(*menu, view, item->bookmark().url, [this, id, view_id = view.view_id()](auto const& container_id) {
                 auto bookmark = m_store.find_item_by_id(id);
                 if (bookmark.has_value() && bookmark->is_bookmark() && WebView::is_url_handled_internally(bookmark->bookmark().url))
-                    Application::the().open_url_in_new_tab(bookmark->bookmark().url, Web::HTML::ActivateTab::Yes, view_id, container_id);
+                    Application::the().open_url_in_new_tab(bookmark->bookmark().url, Web::HTML::ActivateTab::Yes, view_id, container_id, WebView::SessionChoice::Explicit);
             });
         }
         if (view.is_private() == WebView::IsPrivate::No) {

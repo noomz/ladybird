@@ -200,7 +200,7 @@ endpoint HubServer
     view_set_site_permission(u64 view_id, URL::Origin origin, Web::Permissions::PermissionName name, Optional<WebView::PermissionDecision> decision) =|
     view_did_show_permission_prompt(u64 view_id, WebView::PermissionPromptRequest request) =|
     view_did_choose_permission_prompt_device(u64 view_id, WebView::PermissionPromptRequest request, ByteString device_id) =|
-    view_load_held_navigation(u64 view_id, Utf16String navigation_id) =|
+    view_load_held_navigation(u64 view_id, Utf16String navigation_id, bool explicit_session) =|
     view_traverse_the_history_to_step(u64 view_id, i32 step) =|
     view_traverse_the_history_by_delta(u64 view_id, i32 delta) =|
     view_translate_to(u64 view_id, String target_language) =|
@@ -288,7 +288,7 @@ endpoint HubServer
     view_enqueue_mouse_event(u64 view_id, u64 input_id, Web::MouseEvent event) =|
     view_enqueue_drag_event(u64 view_id, u64 input_id, Web::DragEvent event) =|
     view_enqueue_pinch_event(u64 view_id, Web::PinchEvent event) =|
-    view_load(u64 view_id, URL::URL url, Web::Bindings::NavigationHistoryBehavior history_behavior) =|
+    view_load(u64 view_id, URL::URL url, Web::Bindings::NavigationHistoryBehavior history_behavior, bool explicit_session) =|
     view_check_single_word_search(u64 view_id, String input) => async (URL::URL url)
     view_find_in_page(u64 view_id, Utf16String query, AK::CaseSensitivity case_sensitivity) =|
     view_set_window_position(u64 view_id, Gfx::IntPoint position) =|

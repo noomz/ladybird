@@ -912,10 +912,10 @@ void BrowserWindow::on_devtools_disabled()
     m_devtools_banner->hide();
 }
 
-Tab& BrowserWindow::new_tab_from_url(URL::URL const& url, Web::HTML::ActivateTab activate_tab, TabLocation location, Optional<WebView::SessionKey> session_key)
+Tab& BrowserWindow::new_tab_from_url(URL::URL const& url, Web::HTML::ActivateTab activate_tab, TabLocation location, Optional<WebView::SessionKey> session_key, WebView::SessionChoice choice)
 {
     auto& tab = create_new_tab(activate_tab, location, {}, AK::move(session_key));
-    tab.navigate(url);
+    tab.navigate(url, choice);
     return tab;
 }
 
@@ -924,10 +924,11 @@ void BrowserWindow::open_new_tab(TabLocation location, Optional<WebView::Session
     // NB: With the focus already in the selected tab's address field, its focus ring moves to the new tab's field as it
     //     is, rather than fading in again.
     auto focus_ring_transition = focus_is_in_location_edit_of(*this) ? Tab::FocusRingTransition::Immediate : Tab::FocusRingTransition::FadeIn;
+    auto choice = session_key.has_value() ? WebView::SessionChoice::Explicit : WebView::SessionChoice::Automatic;
     auto& tab = create_new_tab(Web::HTML::ActivateTab::Yes, location, {}, AK::move(session_key));
     if (allow_scripts_to_close)
         tab.view().allow_scripts_to_close();
-    tab.navigate(Application::settings().new_tab_page_url());
+    tab.navigate(Application::settings().new_tab_page_url(), choice);
     tab.set_url_is_hidden(true);
     tab.focus_location_editor(focus_ring_transition);
 }
@@ -963,10 +964,6 @@ void BrowserWindow::reopen_tab_in_session(Tab& source_tab, WebView::SessionKey s
     if (m_is_private == WebView::IsPrivate::Yes || WebView::is_private(session_key) == WebView::IsPrivate::Yes)
         return;
 
-    auto old_index = tab_index(&source_tab);
-    if (old_index < 0)
-        return;
-
     auto target_url = source_tab.url();
     if (!target_url.scheme().is_one_of("http"sv, "https"sv))
         return;
@@ -975,19 +972,30 @@ void BrowserWindow::reopen_tab_in_session(Tab& source_tab, WebView::SessionKey s
     if (auto const* id = session_key.get_pointer<WebView::ContainerId>(); id && !RemoteContainers::the().container_for(*id).has_value())
         return;
 
+    replace_tab(source_tab, [&](auto activate, auto location) -> Tab& {
+        return new_tab_from_url(target_url, activate, location, AK::move(session_key), WebView::SessionChoice::Explicit);
+    });
+}
+
+bool BrowserWindow::replace_tab(Tab& source_tab, Function<Tab&(Web::HTML::ActivateTab, TabLocation)> const& create_replacement)
+{
+    auto old_index = tab_index(&source_tab);
+    if (old_index < 0)
+        return false;
     auto activate_tab = &source_tab == m_current_tab ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No;
     auto was_pinned = source_tab.is_pinned();
     QPointer<Tab> old_tab { &source_tab };
 
     // NB: Open the new view on the target session before closing the old tab so a page, process, or session history
     //     never crosses sessions (SPEC V11) and reopening the sole tab keeps the window open.
-    auto& new_tab = new_tab_from_url(target_url, activate_tab, TabLocation::after_tab(source_tab), AK::move(session_key));
+    auto& new_tab = create_replacement(activate_tab, TabLocation::after_tab(source_tab));
     if (old_tab) {
         if (auto index_to_close = tab_index(old_tab); index_to_close >= 0)
             close_tab_without_keeping_it(index_to_close);
     }
     if (was_pinned)
         pin_tab(new_tab, old_index);
+    return true;
 }
 
 void BrowserWindow::open_history_entry_in_new_tab(Tab& source_tab, int delta, Web::HTML::ActivateTab activate_tab)
@@ -1183,14 +1191,14 @@ Tab& BrowserWindow::create_new_tab(Web::HTML::ActivateTab activate_tab, TabLocat
     return insert_new_tab(*new Tab(this, {}, session_key_for_new_tab(AK::move(session_key))), activate_tab, location, AK::move(reopened));
 }
 
-Tab& BrowserWindow::create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load, TabLocation location, Optional<WebView::SessionKey> session_key)
+Tab& BrowserWindow::create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load, TabLocation location, Optional<WebView::SessionKey> session_key, WebView::SessionChoice choice)
 {
     // NB: The first tab of a window becomes its current tab, which loads at once.
     if (!m_current_tab) {
         auto& tab = create_new_tab(Web::HTML::ActivateTab::Yes, location, {}, AK::move(session_key));
         first_load.visit(
-            [&](URL::URL const& url) { tab.navigate(url); },
-            [&](Web::HTML::PreparedNavigationDescriptor& navigation) { tab.view().load(AK::move(navigation)); });
+            [&](URL::URL const& url) { tab.navigate(url, choice); },
+            [&](Web::HTML::PreparedNavigationDescriptor& navigation) { tab.view().load(AK::move(navigation), choice); });
         return tab;
     }
 
@@ -1210,6 +1218,7 @@ Tab& BrowserWindow::create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNav
         .history = {},
         .discarded_tab_state_id = {},
         .first_load = AK::move(first_load),
+        .session_choice = choice,
         .session_key = session_key_for_new_tab(AK::move(session_key)),
     };
     auto& tab = insert_new_tab(*new Tab(this, AK::move(deferred_tab)), Web::HTML::ActivateTab::No, location, {});
@@ -1334,6 +1343,14 @@ void BrowserWindow::initialize_tab_view(Tab* tab)
                 m_current_tab->view().open_url_in_new_tab(url, Web::HTML::ActivateTab::No);
         }
     });
+
+    tab->view().on_replace_tab = [this, tab](u64 new_view_id) {
+        if (m_is_private == WebView::IsPrivate::Yes)
+            return false;
+        return replace_tab(*tab, [&](auto activate, auto location) -> Tab& {
+            return insert_new_tab(*new Tab(this, new_view_id), activate, location, {});
+        });
+    };
 
     tab->view().on_open_new_view = [this, tab](auto activate_tab, Web::HTML::WebViewHints hints, u64 hub_view_id) {
         if (hints.popup) {

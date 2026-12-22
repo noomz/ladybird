@@ -20,6 +20,7 @@
 #include <LibWebCommon/Loader/UserAgent.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CanonicalTraversable.h>
+#include <LibWebView/ContainerNavigation.h>
 #include <LibWebView/CrashReportStore.h>
 #include <LibWebView/DefaultBrowser.h>
 #include <LibWebView/ExtensionActions.h>
@@ -490,12 +491,18 @@ void hub_view_page_description(View* view, void* reply)
     return respond(reply, page.url, page.user_agent, page.viewport_size, page.device_pixel_ratio, page.zoom_level);
 }
 
+static Optional<WebView::ContainerNavigation> container_navigation(bool explicit_session)
+{
+    if (explicit_session)
+        return WebView::ContainerNavigation { .chain_id = {}, .explicit_session = true };
+    return {};
+}
+
 void hub_view_load_held_navigation(View* view, Arguments::ViewLoadHeldNavigation& arguments)
 {
-    auto& navigation_id = arguments.navigation_id;
-    auto navigation = WebView::WebContentPage::take_held_navigation(navigation_id);
+    auto navigation = WebView::WebContentPage::take_held_navigation(arguments.navigation_id);
     if (view && navigation.has_value())
-        view->load(navigation.release_value());
+        view->load(navigation.release_value(), container_navigation(arguments.explicit_session));
 }
 
 void hub_view_translate_to(View* view, Arguments::ViewTranslateTo& arguments)
@@ -807,7 +814,7 @@ void hub_view_enqueue_pinch_event(View* view, Arguments::ViewEnqueuePinchEvent& 
 
 void hub_view_load(View* view, Arguments::ViewLoad& arguments)
 {
-    auto& [url, history_behavior] = arguments;
+    auto& [url, history_behavior, explicit_session] = arguments;
 
     // WebDriver starts the UI with about:blank. The new tab already has its initial blank document,
     // and a second navigation can still be committing when WebDriver navigates the tab.
@@ -816,7 +823,7 @@ void hub_view_load(View* view, Arguments::ViewLoad& arguments)
             return;
     }
 
-    view->load_from_browser_ui(url, history_behavior);
+    view->load_from_browser_ui(url, history_behavior, container_navigation(explicit_session));
 }
 
 void hub_view_check_single_word_search(View* view, Arguments::ViewCheckSingleWordSearch& arguments, PendingReply* reply)

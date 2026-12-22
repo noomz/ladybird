@@ -18,6 +18,7 @@
 #include <LibWebCommon/Page/PageId.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/Forward.h>
+#include <LibWebView/SessionKey.h>
 #include <LibWebView/Settings.h>
 #include <UI/Qt/FullscreenDebounce.h>
 #include <UI/Qt/HubWindow.h>
@@ -241,7 +242,7 @@ public:
     // NB: A tab that is given no session is in that of the window's privacy.
     Tab& create_new_tab(Web::HTML::ActivateTab activate_tab, TabLocation, Optional<SessionStore::ReopenedTab> = {}, Optional<WebView::SessionKey> = {});
     // A tab opened in the background waits to load until it's selected, or until the background tab loader gets to it.
-    Tab& create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load, TabLocation, Optional<WebView::SessionKey> = {});
+    Tab& create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load, TabLocation, Optional<WebView::SessionKey> = {}, WebView::SessionChoice = WebView::SessionChoice::Automatic);
     void duplicate_tab(Tab&, Web::HTML::ActivateTab = Web::HTML::ActivateTab::Yes, Optional<i32> history_step = {});
     void reopen_tab_in_session(Tab&, WebView::SessionKey);
     void open_history_entry_in_new_tab(Tab&, int delta, Web::HTML::ActivateTab);
@@ -329,7 +330,7 @@ public slots:
     void tab_title_changed(int index, QString const&);
     void tab_favicon_changed(int index, QIcon const& icon);
     void tab_audio_state_changed(int index);
-    Tab& new_tab_from_url(URL::URL const&, Web::HTML::ActivateTab, TabLocation, Optional<WebView::SessionKey> = {});
+    Tab& new_tab_from_url(URL::URL const&, Web::HTML::ActivateTab, TabLocation, Optional<WebView::SessionKey> = {}, WebView::SessionChoice = WebView::SessionChoice::Automatic);
     void open_new_tab(TabLocation = TabLocation::end(), Optional<WebView::SessionKey> = {}, bool allow_scripts_to_close = false);
     void activate_tab(int index);
     bool definitely_close_tab(int index);
@@ -375,6 +376,7 @@ private:
     virtual void config_variable_changed(WebView::ConfigVariableID) override;
 
     Tab& create_restored_tab(RestoredSessionTab const&, int index, bool defer);
+    bool replace_tab(Tab&, Function<Tab&(Web::HTML::ActivateTab, TabLocation)> const&);
     Tab& insert_new_tab(Tab&, Web::HTML::ActivateTab, TabLocation, Optional<SessionStore::ReopenedTab>);
     void initialize_tab(Tab*, Optional<SessionStore::ReopenedTab> = {});
     void initialize_tab_view(Tab*);

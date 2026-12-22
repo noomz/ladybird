@@ -193,6 +193,13 @@ void HubConnection::view_release_input(u64 view_id, u64 input_id)
         view->release_input(input_id);
 }
 
+void HubConnection::view_replace_tab(u64 view_id, u64 new_view_id)
+{
+    auto* view = RemoteView::find(view_id);
+    if (!view || !view->on_replace_tab || !view->on_replace_tab(new_view_id))
+        async_destroy_view(new_view_id);
+}
+
 void HubConnection::view_open_new_view(u64 view_id, u64 new_view_id, Hub::ViewState, Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints)
 {
     if (auto* view = RemoteView::find(view_id); view && view->on_open_new_view)
@@ -324,9 +331,10 @@ void HubConnection::app_open_url_in_new_window(URL::URL url, WebView::SessionKey
     Application::the().open_url_in_new_window(move(url), WebView::is_private(session_key));
 }
 
-void HubConnection::app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key)
+void HubConnection::app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key, bool explicit_session)
 {
-    Application::the().open_navigation_in_new_tab(move(navigation), activate_tab, source_view_id, session_key);
+    auto choice = explicit_session ? WebView::SessionChoice::Explicit : WebView::SessionChoice::Automatic;
+    Application::the().open_navigation_in_new_tab(move(navigation), activate_tab, source_view_id, session_key, choice);
 }
 
 void HubConnection::app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::SessionKey session_key)

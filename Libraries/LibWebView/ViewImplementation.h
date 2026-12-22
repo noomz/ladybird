@@ -349,7 +349,7 @@ public:
     Optional<URL::URL> const& deferred_first_load() const { return m_deferred_first_load; }
     void load_if_deferred();
 
-    void load_from_browser_ui(URL::URL const&, Web::Bindings::NavigationHistoryBehavior = Web::Bindings::NavigationHistoryBehavior::Auto);
+    void load_from_browser_ui(URL::URL const&, Web::Bindings::NavigationHistoryBehavior = Web::Bindings::NavigationHistoryBehavior::Auto, Optional<ContainerNavigation> = {});
     void load_for_extension(URL::URL const&, Web::Bindings::NavigationHistoryBehavior = Web::Bindings::NavigationHistoryBehavior::Auto);
 
     // Shown by about:certificate so only the user, never a web page, can answer it.
@@ -370,8 +370,8 @@ public:
     // Opens a blank tab that an extension asked for from this view: one of the application's, or a view of this view's
     // own if the application has none, as in a headless browser.
     Optional<ViewImplementation&> open_blank_new_tab_for_extension(Web::HTML::ActivateTab, IsPrivate);
-    void load(Web::HTML::PreparedNavigationDescriptor, WebContentPage::NavigationInitiator);
-    void load(WebContentPage::NavigationFromPage);
+    void load(Web::HTML::PreparedNavigationDescriptor, WebContentPage::NavigationInitiator, Optional<ContainerNavigation> = {});
+    void load(WebContentPage::NavigationFromPage, Optional<ContainerNavigation> = {});
     void open_navigation_in_new_tab(WebContentPage::NavigationFromPage, Web::HTML::ActivateTab);
     void open_navigation_in_new_window(WebContentPage::NavigationFromPage, IsPrivate);
     void set_next_history_visit_transition(HistoryVisitTransition transition) { m_history_visit_transition_for_next_load = transition; }
@@ -815,6 +815,7 @@ public:
     Function<void()> on_ready_to_paint;
     Function<void(TabPerformanceStats const&)> on_performance_stats;
     Function<void(Compositing::CompositorLayersDescription const&)> on_compositor_layers_change;
+    Function<void(URL::URL const&, ContainerId const&, ContainerNavigation)> on_reopen_in_container;
     Function<String(Web::HTML::ActivateTab, Web::HTML::WebViewHints, CanonicalTraversable&)> on_new_web_view;
     Function<void()> on_activate_tab;
     // Makes the tab the current tab of its window, and brings the window to the front.
@@ -1135,7 +1136,7 @@ protected:
     void update_audibility();
     void update_capture(CaptureDevice);
 
-    void load(Web::HTML::PreparedNavigationDescriptor, WebContentPage::NavigationInitiator, ShowPendingURL);
+    void load(Web::HTML::PreparedNavigationDescriptor, WebContentPage::NavigationInitiator, ShowPendingURL, Optional<ContainerNavigation> = {});
     void clear_deferred_first_load();
     Optional<NavigationToRetry> navigation_to_retry_for(CanonicalNavigation const&) const;
     void retry_navigation(NavigationToRetry, Web::Bindings::NavigationHistoryBehavior);

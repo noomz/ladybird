@@ -1350,10 +1350,10 @@ void ViewImplementation::load_if_deferred()
     traversable().reload(BypassCache::No);
 }
 
-void ViewImplementation::load_from_browser_ui(URL::URL const& url, Web::Bindings::NavigationHistoryBehavior history_handling)
+void ViewImplementation::load_from_browser_ui(URL::URL const& url, Web::Bindings::NavigationHistoryBehavior history_handling, Optional<ContainerNavigation> chain)
 {
     auto page_url = Application::extension_registry().resolve_new_tab_page_url(is_private(), url);
-    load(traversable().prepare_navigation(page_url, {}, history_handling), WebContentPage::BrowserUI {});
+    load(traversable().prepare_navigation(page_url, {}, history_handling), WebContentPage::BrowserUI {}, move(chain));
 }
 
 void ViewImplementation::load_for_extension(URL::URL const& url, Web::Bindings::NavigationHistoryBehavior history_handling)
@@ -1364,15 +1364,15 @@ void ViewImplementation::load_for_extension(URL::URL const& url, Web::Bindings::
 
 // A navigation a page asked the browser's UI to start for it — a link opened with a middle-click, e.g. — whose
 // source is still that page.
-void ViewImplementation::load(WebContentPage::NavigationFromPage navigation)
+void ViewImplementation::load(WebContentPage::NavigationFromPage navigation, Optional<ContainerNavigation> chain)
 {
-    load(move(navigation.descriptor), move(navigation.source));
+    load(move(navigation.descriptor), move(navigation.source), move(chain));
 }
 
-void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation, WebContentPage::NavigationInitiator initiator)
+void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation, WebContentPage::NavigationInitiator initiator, Optional<ContainerNavigation> chain)
 {
     auto show_pending_url = initiator.has<WebContentPage::SourceOfNavigation>() ? ShowPendingURL::No : ShowPendingURL::Yes;
-    load(move(navigation), move(initiator), show_pending_url);
+    load(move(navigation), move(initiator), show_pending_url, move(chain));
 }
 
 // A navigation to another URL supersedes the deferred one without requesting it.
@@ -1384,7 +1384,7 @@ void ViewImplementation::clear_deferred_first_load()
     ExtensionTabs::view_did_change(*this);
 }
 
-void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation, WebContentPage::NavigationInitiator initiator, ShowPendingURL show_pending_url)
+void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation, WebContentPage::NavigationInitiator initiator, ShowPendingURL show_pending_url, Optional<ContainerNavigation> chain)
 {
     // AD-HOC: See is_url_too_long_to_navigate_to(). The navigation only fails, and the view stays as it is.
     if (!WebContentPage::may_navigate_to(initiator, navigation.url) || Web::HTML::is_url_too_long_to_navigate_to(navigation.url)) {
@@ -1415,7 +1415,12 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
             m_browser_ui_load_timer->stop();
         start_browser_ui_load_timer();
     }
+    auto navigation_id = navigation.navigation_id;
     traversable().begin_navigation(move(navigation), move(initiator));
+    if (chain.has_value()) {
+        if (auto admitted = traversable().navigation_with_id(navigation_id))
+            admitted->container_navigation = move(chain);
+    }
     if (traversable().has_uncommitted_navigation())
         set_loading_state(true);
     dump_session_history("load"sv);

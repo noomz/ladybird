@@ -693,6 +693,7 @@ void Tab::ensure_loaded()
     auto history = AK::move(m_deferred_tab->history);
     auto discarded_tab_state_id = m_deferred_tab->discarded_tab_state_id;
     auto first_load = AK::move(m_deferred_tab->first_load);
+    auto choice = m_deferred_tab->session_choice;
     initialize({});
     if (m_deferred_tab->allow_scripts_to_close)
         view().allow_scripts_to_close();
@@ -714,11 +715,11 @@ void Tab::ensure_loaded()
     emit loaded();
 
     if (auto* navigation = first_load.get_pointer<Web::HTML::PreparedNavigationDescriptor>()) {
-        view().load(AK::move(*navigation));
+        view().load(AK::move(*navigation), choice);
         return;
     }
     if (auto* url = first_load.get_pointer<URL::URL>()) {
-        navigate(*url);
+        navigate(*url, choice);
         return;
     }
 
@@ -822,9 +823,9 @@ void Tab::set_pinned(bool pinned)
         view().set_pinned(pinned);
 }
 
-void Tab::navigate(URL::URL const& url)
+void Tab::navigate(URL::URL const& url, WebView::SessionChoice choice)
 {
-    view().load_from_user_input(url);
+    view().load_from_user_input(url, choice);
 }
 
 void Tab::did_start_user_navigation()

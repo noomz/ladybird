@@ -121,8 +121,8 @@ void RemoteView::retry_opening_view()
     }
     if (auto navigation = exchange(m_navigation_once_opened, {}); navigation.has_value())
         navigation->visit(
-            [this](DeferredLoad& load) { this->load(load.url, load.navigation_history_behavior); },
-            [this](Web::HTML::PreparedNavigationDescriptor& navigation) { load(move(navigation)); });
+            [this](DeferredLoad& load) { this->load(load.url, load.navigation_history_behavior, m_session_choice_once_opened); },
+            [this](Web::HTML::PreparedNavigationDescriptor& navigation) { load(move(navigation), m_session_choice_once_opened); });
 }
 
 // NB: The Hub holds the navigation until a view loads it, or it is released.
@@ -135,24 +135,26 @@ void RemoteView::release_navigation_once_opened()
     m_navigation_once_opened.clear();
 }
 
-void RemoteView::load(URL::URL const& url, Web::Bindings::NavigationHistoryBehavior navigation_history_behavior)
+void RemoteView::load(URL::URL const& url, Web::Bindings::NavigationHistoryBehavior navigation_history_behavior, WebView::SessionChoice choice)
 {
     if (m_view_id == 0) {
         release_navigation_once_opened();
+        m_session_choice_once_opened = choice;
         m_navigation_once_opened = DeferredLoad { url, navigation_history_behavior };
         return;
     }
-    HubConnection::the().async_view_load(view_id(), url, navigation_history_behavior);
+    HubConnection::the().async_view_load(view_id(), url, navigation_history_behavior, choice == WebView::SessionChoice::Explicit);
 }
 
-void RemoteView::load(Web::HTML::PreparedNavigationDescriptor navigation)
+void RemoteView::load(Web::HTML::PreparedNavigationDescriptor navigation, WebView::SessionChoice choice)
 {
     if (m_view_id == 0) {
         release_navigation_once_opened();
+        m_session_choice_once_opened = choice;
         m_navigation_once_opened = move(navigation);
         return;
     }
-    HubConnection::the().async_view_load_held_navigation(view_id(), navigation.navigation_id);
+    HubConnection::the().async_view_load_held_navigation(view_id(), navigation.navigation_id, choice == WebView::SessionChoice::Explicit);
 }
 
 void RemoteView::traverse_the_history_to_step(i32 step)
@@ -869,7 +871,7 @@ void RemoteView::did_make_link_to_highlight(Optional<URL::URL> url)
     m_copy_link_to_highlight_action->setEnabled(m_link_to_highlight.has_value());
 }
 
-void RemoteView::load_from_user_input(URL::URL const& url)
+void RemoteView::load_from_user_input(URL::URL const& url, WebView::SessionChoice choice)
 {
     if (on_load_from_user_input)
         on_load_from_user_input();
@@ -878,7 +880,7 @@ void RemoteView::load_from_user_input(URL::URL const& url)
         open_external_url_from_user_input(url);
         return;
     }
-    load(url);
+    load(url, Web::Bindings::NavigationHistoryBehavior::Auto, choice);
 }
 
 void RemoteView::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab activate_tab)
