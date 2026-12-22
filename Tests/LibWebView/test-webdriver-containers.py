@@ -188,6 +188,36 @@ def v12_manage_exact_hosts_in_the_selected_container(webdriver_binary):
             """, unknown) == {"id": unknown}
 
 
+def v27_reopen_sites_before_close_event(webdriver_binary):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "config" / "Containers.json"
+        with open_containers(webdriver_binary, directory) as script:
+            second = json.loads(path.read_text())["containers"][1]["id"]
+            script("""
+                const loaded = nextMessage("containerPermissions");
+                rows()[0].querySelector(".sites").click();
+                return loaded;
+            """)
+            # Open the next dialog in the same task, then let the first dialog's close event run.
+            script("""
+                const closed = new Promise(resolve => {
+                    document.querySelector("#sites").addEventListener("close", () => resolve(true), { once: true });
+                });
+                document.querySelector("#done").click();
+                rows()[1].querySelector(".sites").click();
+                return closed;
+            """)
+            assert script("""
+                const added = nextMessage("containerSiteAdded");
+                document.querySelector("#host").value = "example.org";
+                document.querySelector("#add-site button").click();
+                return added;
+            """)
+            assert json.loads(path.read_text())["assignments"] == [
+                {"host_key": "example.org", "container": second, "never_ask": False}
+            ]
+
+
 def v14_read_only_registry_disables_edits(webdriver_binary):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "config" / "Containers.json"
@@ -229,5 +259,6 @@ if __name__ == "__main__":
     parser.add_argument("webdriver_binary")
     binary = parser.parse_args().webdriver_binary
     v8_edit_and_reorder_keep_container_ids(binary)
+    v27_reopen_sites_before_close_event(binary)
     v12_manage_exact_hosts_in_the_selected_container(binary)
     v14_read_only_registry_disables_edits(binary)

@@ -369,6 +369,8 @@
             };
             document.querySelector("#done").onclick = () => sites.close();
             sites.onclose = () => {
+                // The close event is queued. The dialog may already be showing another container.
+                if (sites.open) return;
                 ladybird.sendMessage("closeContainerPermissions");
                 list.querySelector(`[data-id="${sitesId}"] .sites`)?.focus();
                 sitesId = undefined;

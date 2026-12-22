@@ -81,6 +81,7 @@ V23: shared-profile mode → container IndexedDB + SW stores memory-only (= defa
 V24: session choice precedence for new top-level load: explicit user pick (menu, shortcut, confirm page) > assignment (never_ask → direct, else confirm page) > isolate mode > opener inheritance (V6) > default. [test: v24_*]
 V25: ∀ cross-client filter or lookup (`client.is_private() ==/!=`, `view.is_private() !=`) compares session identity. `is_private()` kept only for privacy policy (UI, extension gating). enforced by `Meta/check-session-filters.py` allow-list, run in tests. [test: check_session_filters]
 V26: `session_for(ContainerId)` w/ unknown or pending_delete id → error. id check ! before any `create_persistent_session` call: factory + `Database::create` + `FileSystemStore::create` mkdir missing dirs. ⊥ create dir, ⊥ fall back to default session. callers (download retry, restore, IPC) surface error. [test: v26_retry_after_delete_fails_closed]
+V27: about:containers dialog reopened for B before A’s queued close event → B stays selected, actions target B. [test: v27_reopen_sites_before_close_event]
 
 ## §T tasks
 
@@ -181,3 +182,4 @@ T51|-|sync containers + assignments. dropped: no account system|-
 
 id|date|cause|fix
 B1|2026-12-21|remove container right after its tab w/ page closed → rejected: tab's WebContent proc exits async, its client holds session → finish_removal sees ref_count > 1; T20/T25 tests used ViewWithoutPage only|V9
+B2|2026-12-22|queued Sites dialog close clears newly opened container selection → add site fails|V27
