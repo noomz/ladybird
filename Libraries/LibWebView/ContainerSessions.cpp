@@ -129,27 +129,30 @@ RefPtr<BrowsingSession> ContainerSessions::loaded_session(ContainerId const& id)
     return nullptr;
 }
 
-ErrorOr<ContainerSessions::DataToClear> ContainerSessions::prepare_to_clear_data(ContainerId const& id)
+ErrorOr<RefPtr<BrowsingSession>> ContainerSessions::session_with_data(ContainerId const& id)
 {
     if (!m_registry.find(id).has_value())
         return Error::from_string_literal("Container does not exist");
     if (m_registry.pending_delete().contains_slow(id))
         return Error::from_string_literal("Container is being deleted");
 
+    if (auto session = loaded_session(id))
+        return session;
+
+    if (keeps_data_in_memory_only() || !FileSystem::is_directory(container_directory(m_data_directory, id)))
+        return RefPtr<BrowsingSession> {};
+
+    return RefPtr<BrowsingSession> { TRY(session_for(id)) };
+}
+
+ErrorOr<ContainerSessions::DataToClear> ContainerSessions::prepare_to_clear_data(ContainerId const& id)
+{
     if (defers_deleting_data()) {
         TRY(m_registry.mark_pending_clear(id));
         return DataToClear { .result = ClearContainerDataResult::Deferred, .session = nullptr };
     }
 
-    if (auto session = loaded_session(id))
-        return DataToClear { .result = ClearContainerDataResult::Cleared, .session = move(session) };
-
-    // NB: A container without a directory has nothing to clear, and does not get one.
-    if (keeps_data_in_memory_only() || !FileSystem::is_directory(container_directory(m_data_directory, id)))
-        return DataToClear { .result = ClearContainerDataResult::Cleared, .session = nullptr };
-
-    auto session = TRY(session_for(id));
-    return DataToClear { .result = ClearContainerDataResult::Cleared, .session = move(session) };
+    return DataToClear { .result = ClearContainerDataResult::Cleared, .session = TRY(session_with_data(id)) };
 }
 
 ErrorOr<ContainerSessions::Removal> ContainerSessions::prepare_to_remove(ContainerId const& id)

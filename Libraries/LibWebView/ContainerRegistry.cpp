@@ -434,7 +434,7 @@ ErrorOr<void> ContainerRegistry::set_assignment(StringView host_key, ContainerId
     });
 }
 
-ErrorOr<void> ContainerRegistry::remove_assignment(StringView host_key)
+ErrorOr<void> ContainerRegistry::remove_assignment(StringView host_key, Optional<ContainerId> expected_container)
 {
     auto canonical_host_key = parse_host_key(host_key);
     if (!canonical_host_key.has_value())
@@ -444,6 +444,11 @@ ErrorOr<void> ContainerRegistry::remove_assignment(StringView host_key)
         auto index = state.assignments.find_first_index_if([&](auto const& assignment) { return assignment.host_key == *canonical_host_key; });
         if (!index.has_value())
             return Error::from_string_literal("Site assignment does not exist");
+
+        // NB: The site may have moved while the container's site list was open.
+        auto const& container = state.assignments[*index].container;
+        if (expected_container.has_value() && (container != *expected_container || state.pending_delete.contains_slow(container)))
+            return Error::from_string_literal("Site is no longer assigned to this container");
 
         state.assignments.remove(*index);
         return {};

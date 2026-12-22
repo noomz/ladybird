@@ -63,6 +63,40 @@
                 background: rgba(0, 0, 0, 0.25);
             }
 
+            #sites {
+                width: min(520px, 95vw);
+                overflow-wrap: anywhere;
+            }
+
+            #sites h3 {
+                margin: 18px 0 6px;
+                font-size: 14px;
+            }
+
+            #sites form {
+                margin-top: 12px;
+                gap: 8px;
+            }
+
+            #host {
+                min-width: 0;
+                flex: 1;
+            }
+
+            .site-list {
+                list-style: none;
+                padding: 0;
+                margin: 10px 0 16px;
+            }
+
+            .site-list li {
+                display: flex;
+                gap: 12px;
+                align-items: center;
+                padding: 8px 0;
+                border-bottom: 1px solid var(--border-color);
+            }
+
             form {
                 display: grid;
                 gap: 16px;
@@ -135,6 +169,7 @@
                 <div class="actions">
                     <button class="secondary-button up">Move up</button>
                     <button class="secondary-button down">Move down</button>
+                    <button class="secondary-button sites">Sites and Permissions…</button>
                     <button class="secondary-button edit">Edit…</button>
                 </div>
             </section>
@@ -179,6 +214,37 @@
             </form>
         </dialog>
 
+        <dialog id="sites" aria-labelledby="sites-title">
+            <h2 id="sites-title" dir="auto"></h2>
+            <h3>Assigned sites</h3>
+            <p class="description">
+                Adding a site moves it from any other container. Assignments are saved but do not yet change how links
+                open.
+            </p>
+            <form id="add-site">
+                <label for="host">Host and optional port</label>
+                <div class="heading">
+                    <input
+                        id="host"
+                        type="text"
+                        placeholder="example.com or example.com:8443"
+                        required
+                        autofocus
+                        spellcheck="false"
+                    />
+                    <button class="primary-button" type="submit">Add</button>
+                </div>
+                <label class="check"><input id="never-ask" type="checkbox" /> Open without asking</label>
+            </form>
+            <ul id="assigned" class="site-list"></ul>
+            <h3>Site permissions</h3>
+            <ul id="permissions" class="site-list" aria-live="polite"></ul>
+            <p id="site-error" role="alert"></p>
+            <div class="actions">
+                <button id="done" class="secondary-button">Done</button>
+            </div>
+        </dialog>
+
         <script>
             const list = document.querySelector("#containers");
             const template = document.querySelector("#row");
@@ -192,6 +258,15 @@
             const isolated = document.querySelector("#isolated");
             const save = document.querySelector("#save");
             const saveError = document.querySelector("#save-error");
+            const sites = document.querySelector("#sites");
+            const addSite = document.querySelector("#add-site");
+            const host = document.querySelector("#host");
+            const neverAsk = document.querySelector("#never-ask");
+            const assigned = document.querySelector("#assigned");
+            const permissions = document.querySelector("#permissions");
+            const siteError = document.querySelector("#site-error");
+            let sitesId;
+            let assignments;
             let iconPaths;
             let editingId;
             let saving = false;
@@ -222,7 +297,90 @@
                 dialog.showModal();
             }
 
-            function render({ containers, readOnly }) {
+            function siteRow(title, detail, action, onClick) {
+                const row = document.createElement("li");
+                const identity = document.createElement("div");
+                identity.className = "identity";
+                identity.textContent = title;
+                const description = document.createElement("div");
+                description.className = "description";
+                description.textContent = detail;
+                identity.append(description);
+                const button = document.createElement("button");
+                button.className = "secondary-button";
+                button.textContent = action;
+                button.setAttribute("aria-label", `${action} ${title}, ${detail}`);
+                button.onclick = onClick;
+                row.append(identity, button);
+                return row;
+            }
+
+            function renderSites(container) {
+                document.querySelector("#sites-title").textContent = `Sites and Permissions for ${container.name}`;
+                assigned.replaceChildren();
+                for (const { container: id, host_key, never_ask } of assignments) {
+                    if (id !== sitesId) continue;
+                    const description = never_ask ? "Open without asking" : "Ask before opening";
+                    assigned.append(
+                        siteRow(host_key, description, "Remove", () => {
+                            ladybird.sendMessage("removeContainerSite", { id: sitesId, host_key });
+                        })
+                    );
+                }
+                if (!assigned.children.length) assigned.textContent = "No assigned sites.";
+            }
+
+            function renderPermissions({ id, permissions: decisions }) {
+                if (!sites.open || id !== sitesId) return;
+                permissions.replaceChildren();
+                if (!decisions) {
+                    permissions.textContent = "Could not load site permissions.";
+                    return;
+                }
+                const labels = { allow: "Allowed", "allow-once": "Allowed once", block: "Blocked" };
+                for (const { origin, name, decision } of decisions) {
+                    const detail = `${label(name)} · ${labels[decision]}`;
+                    permissions.append(
+                        siteRow(origin, detail, "Revoke", () => {
+                            ladybird.sendMessage("revokeContainerPermission", { id, origin, name });
+                        })
+                    );
+                }
+                if (!decisions.length) permissions.textContent = "No site permissions.";
+            }
+
+            function manageSites(container) {
+                sitesId = container.id;
+                addSite.reset();
+                siteError.textContent = "";
+                permissions.textContent = "Loading…";
+                renderSites(container);
+                sites.showModal();
+                ladybird.sendMessage("loadContainerPermissions", { id: sitesId });
+            }
+
+            addSite.onsubmit = event => {
+                event.preventDefault();
+                ladybird.sendMessage("addContainerSite", {
+                    id: sitesId,
+                    host_key: host.value.trim(),
+                    never_ask: neverAsk.checked,
+                });
+            };
+            document.querySelector("#done").onclick = () => sites.close();
+            sites.onclose = () => {
+                ladybird.sendMessage("closeContainerPermissions");
+                list.querySelector(`[data-id="${sitesId}"] .sites`)?.focus();
+                sitesId = undefined;
+            };
+
+            function render({ containers, readOnly, assignments: updatedAssignments }) {
+                assignments = updatedAssignments;
+                if (sites.open) {
+                    const selected = containers.find(container => container.id === sitesId);
+                    if (selected && !readOnly) renderSites(selected);
+                    else sites.close();
+                }
                 notice.textContent = readOnly
                     ? "Ladybird could not read Containers.json. Changes are disabled until the file is fixed."
                     : "Each container keeps its own cookies and site data. The order here sets the order in the tab menu.";
@@ -244,6 +402,10 @@
                     row.querySelector(".description").textContent = details.join(" · ");
                     const up = row.querySelector(".up");
                     const down = row.querySelector(".down");
+                    const sitesButton = row.querySelector(".sites");
+                    sitesButton.disabled = readOnly;
+                    sitesButton.onclick = () => manageSites(container);
+                    sitesButton.setAttribute("aria-label", `Sites and permissions for ${container.name}`);
                     const editButton = row.querySelector(".edit");
                     up.disabled = readOnly || index === 0;
                     down.disabled = readOnly || index === containers.length - 1;
@@ -257,7 +419,9 @@
                     editButton.setAttribute("aria-label", `Edit ${container.name}`);
                     list.append(row);
                     if (container.id === focusedId) {
-                        const button = [up, down, editButton].find(button => button.className === focused.className);
+                        const button = [up, down, sitesButton, editButton].find(
+                            button => button.className === focused.className
+                        );
                         (button?.disabled ? editButton : button)?.focus();
                     }
                 });
@@ -295,6 +459,20 @@
                     for (const key of Object.keys(data)) icon.add(new Option(label(key), key));
                 } else if (name === "loadContainers") {
                     render(data);
+                } else if (name === "containerPermissions") {
+                    renderPermissions(data);
+                } else if (name === "containerSiteAdded") {
+                    siteError.textContent = data
+                        ? ""
+                        : "Could not add the site. Enter an exact host without a scheme, path, or wildcard.";
+                    if (data) addSite.reset();
+                    host.focus();
+                } else if (name === "containerSiteRemoved") {
+                    siteError.textContent = data ? "" : "Could not remove the site. Reload the page and try again.";
+                } else if (name === "containerPermissionRevoked") {
+                    siteError.textContent = data
+                        ? ""
+                        : "Could not revoke the permission. Reopen this dialog and try again.";
                 } else if (name === "containerSaved") {
                     saving = false;
                     save.disabled = createButton.disabled;

@@ -89,7 +89,7 @@ public:
 
     // A host has at most one assignment. Assigning it again replaces the assignment where it is in the list.
     ErrorOr<void> set_assignment(StringView host_key, ContainerId const&, bool never_ask);
-    ErrorOr<void> remove_assignment(StringView host_key);
+    ErrorOr<void> remove_assignment(StringView host_key, Optional<ContainerId> expected_container = {});
 
     // A container that is being deleted cannot have its data cleared.
     ErrorOr<void> mark_pending_clear(ContainerId const&);

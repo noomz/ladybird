@@ -47,6 +47,9 @@ public:
     // The session of the container if it was created, without creating it.
     RefPtr<BrowsingSession> loaded_session(ContainerId const&);
 
+    // Load a dormant container's data without creating a directory for an unused container.
+    ErrorOr<RefPtr<BrowsingSession>> session_with_data(ContainerId const&);
+
     // What clearing the data of a container needs: the session whose stores are to be wiped, which is created for a
     // container that has data on disk, or none if there is nothing to clear now. Clearing a profile that may be in use
     // by another browser is deferred.

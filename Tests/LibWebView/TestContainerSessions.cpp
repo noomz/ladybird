@@ -93,6 +93,29 @@ TEST_CASE(v1_container_state_under_container_dir)
     EXPECT(session->is_private() == WebView::IsPrivate::No);
 }
 
+TEST_CASE(v19_permission_lookup_loads_only_the_selected_container_with_data)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    auto origin = URL::Parser::basic_parse("https://example.com"sv)->origin();
+    auto camera = Web::Permissions::PermissionName::Camera;
+    {
+        auto sessions = sessions_in(directory);
+        auto session = TRY_OR_FAIL(sessions.session_for(sessions.registry().containers()[0].id));
+        session->permission_manager->set_decision(camera, origin, WebView::PermissionDecision::Block);
+    }
+
+    auto sessions = sessions_in(directory);
+    auto used = sessions.registry().containers()[0].id;
+    auto unused = sessions.registry().containers()[1].id;
+    EXPECT(!TRY_OR_FAIL(sessions.session_with_data(unused)));
+    EXPECT(!FileSystem::exists(ContainerSessions::container_directory(data_directory(directory), unused)));
+    EXPECT(!sessions.loaded_session(used));
+    auto session = TRY_OR_FAIL(sessions.session_with_data(used));
+    VERIFY(session);
+    EXPECT(session->permission_manager->site_permission(camera, origin).decision == WebView::PermissionDecision::Block);
+    EXPECT_EQ(TRY_OR_FAIL(sessions.session_with_data(used)).ptr(), session.ptr());
+}
+
 TEST_CASE(v1_each_container_has_one_session_of_its_own)
 {
     Test::TemporaryDirectory directory { "TestContainerSessions"sv };
@@ -121,6 +144,7 @@ TEST_CASE(v26_unknown_container_fails_without_creating_directory)
     auto sessions = sessions_in(directory);
 
     EXPECT(sessions.session_for(id(unknown_id)).is_error());
+    EXPECT(sessions.session_with_data(id(unknown_id)).is_error());
     EXPECT(!FileSystem::exists(ContainerSessions::container_directory(data_directory(directory), id(unknown_id))));
     EXPECT(!FileSystem::exists(data_directory(directory)));
 }
@@ -134,6 +158,7 @@ TEST_CASE(v26_pending_delete_container_fails_without_creating_directory)
     EXPECT(sessions.registry().find(id(deleted_id)).has_value());
 
     EXPECT(sessions.session_for(id(deleted_id)).is_error());
+    EXPECT(sessions.session_with_data(id(deleted_id)).is_error());
     EXPECT(!FileSystem::exists(data_directory(directory)));
 
     // The containers beside it are unaffected.
@@ -161,6 +186,7 @@ TEST_CASE(v26_created_session_fails_once_pending_delete)
     TRY_OR_FAIL(sessions.registry().reload());
 
     EXPECT(sessions.session_for(id(work_id)).is_error());
+    EXPECT(sessions.session_with_data(id(work_id)).is_error());
 }
 
 TEST_CASE(v19_dormant_containers_with_data_load_for_clearing)

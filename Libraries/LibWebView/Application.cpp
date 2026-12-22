@@ -2246,6 +2246,11 @@ ErrorOr<NonnullRefPtr<BrowsingSession>> Application::session_for(SessionKey cons
         [](ContainerId const& id) { return the().m_container_sessions->session_for(id); });
 }
 
+ErrorOr<RefPtr<BrowsingSession>> Application::container_session_with_data(ContainerId const& id)
+{
+    return the().m_container_sessions->session_with_data(id);
+}
+
 Vector<Container> Application::containers()
 {
     auto const& registry = the().m_container_sessions->registry();
@@ -2297,9 +2302,9 @@ ErrorOr<void> Application::set_assignment(StringView host_key, ContainerId const
     return the().m_container_sessions->registry().set_assignment(host_key, container, never_ask);
 }
 
-ErrorOr<void> Application::remove_assignment(StringView host_key)
+ErrorOr<void> Application::remove_assignment(StringView host_key, Optional<ContainerId> expected_container)
 {
-    return the().m_container_sessions->registry().remove_assignment(host_key);
+    return the().m_container_sessions->registry().remove_assignment(host_key, move(expected_container));
 }
 
 bool Application::containers_are_read_only()

@@ -464,6 +464,27 @@ TEST_CASE(v12_remove_assignment)
     EXPECT(!reloaded.assignment_for(url("https://example.com/"sv)).has_value());
 }
 
+TEST_CASE(v14_removing_a_site_checks_its_container_after_rereading)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    auto first = ContainerRegistry::load(config_directory(directory));
+    auto work = first.containers()[0].id;
+    auto other = first.containers()[1].id;
+    TRY_OR_FAIL(first.set_assignment("example.com"sv, work, false));
+
+    auto second = ContainerRegistry::load(config_directory(directory));
+    TRY_OR_FAIL(second.set_assignment("example.com"sv, other, true));
+    EXPECT(first.remove_assignment("example.com"sv, work).is_error());
+    TRY_OR_FAIL(first.reload());
+    EXPECT_EQ(first.assignments(), second.assignments());
+    TRY_OR_FAIL(first.remove_assignment("Example.com"sv, other));
+    EXPECT(first.assignments().is_empty());
+
+    TRY_OR_FAIL(first.set_assignment("example.com"sv, work, false));
+    TRY_OR_FAIL(second.mark_pending_delete(work));
+    EXPECT(first.remove_assignment("example.com"sv, work).is_error());
+}
+
 TEST_CASE(v12_set_assignment_rejects_bad_hosts)
 {
     Test::TemporaryDirectory directory { "TestContainerRegistry"sv };

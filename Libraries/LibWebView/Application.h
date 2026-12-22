@@ -368,6 +368,7 @@ public:
     static ErrorOr<ViewSession> session_for_new_view(SessionKey const&);
     // NB: A container that does not exist or is being deleted has no session, and is never replaced by another one.
     static ErrorOr<NonnullRefPtr<BrowsingSession>> session_for(SessionKey const&);
+    static ErrorOr<RefPtr<BrowsingSession>> container_session_with_data(ContainerId const&);
     // NB: A container that is being deleted is not listed, though another browser may be using it until it is gone.
     static Vector<Container> containers();
     // Clears what the container keeps, but neither the container nor its sites. Its tabs must be closed first.
@@ -388,7 +389,7 @@ public:
     static Vector<SiteAssignment> site_assignments();
     static Optional<SiteAssignment> assignment_for(URL::URL const&);
     static ErrorOr<void> set_assignment(StringView host_key, ContainerId const&, bool never_ask);
-    static ErrorOr<void> remove_assignment(StringView host_key);
+    static ErrorOr<void> remove_assignment(StringView host_key, Optional<ContainerId> expected_container = {});
     // A containers file that could not be read is left alone, and nothing is changed until it is fixed.
     static bool containers_are_read_only();
     // Called after each change to the containers or their sites, also one that another browser on the profile made and

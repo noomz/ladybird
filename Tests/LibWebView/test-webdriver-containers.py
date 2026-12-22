@@ -123,6 +123,71 @@ def v8_edit_and_reorder_keep_container_ids(webdriver_binary):
             assert script('return rows().at(-2).querySelector(".name").textContent') == "Garden"
 
 
+def v12_manage_exact_hosts_in_the_selected_container(webdriver_binary):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "config" / "Containers.json"
+
+        def open_sites(index):
+            return script("""
+                const loaded = nextMessage("containerPermissions");
+                rows()[arguments[0]].querySelector(".sites").click();
+                return loaded;
+            """, index)
+
+        def add(host, never_ask=False):
+            return script("""
+                const added = nextMessage("containerSiteAdded");
+                document.querySelector("#host").value = arguments[0];
+                document.querySelector("#never-ask").checked = arguments[1];
+                document.querySelector("#add-site button").click();
+                return added;
+            """, host, never_ask)
+
+        with open_containers(webdriver_binary, directory) as script:
+            first, second = [entry["id"] for entry in json.loads(path.read_text())["containers"][:2]]
+            assert open_sites(0) == {"id": first, "permissions": []}
+            for invalid in ("*.example.com", "not a host", "https://example.com", "example.com/path", "example.com:65536"):
+                assert not add(invalid)
+                assert script('return document.querySelector("#site-error").textContent.length > 0')
+            assert json.loads(path.read_text())["assignments"] == []
+            assert add("  BÜCHER.example:8443  ", True)
+            assert add("[2001:0db8::1]")
+            domain = {"host_key": "xn--bcher-kva.example:8443", "container": first, "never_ask": True}
+            address = {"host_key": "[2001:db8::1]", "container": first, "never_ask": False}
+            assert json.loads(path.read_text())["assignments"] == [domain, address]
+            assert script('return document.querySelectorAll("#assigned li").length') == 2
+            assert script('return document.querySelector("#assigned li").textContent.includes("Open without asking")')
+            script('document.querySelector("#done").click()')
+            assert open_sites(1) == {"id": second, "permissions": []}
+            assert script('return document.querySelectorAll("#assigned li").length') == 0
+            assert add("xn--bcher-kva.example:8443")
+            moved = dict(domain, container=second, never_ask=False)
+            assert json.loads(path.read_text())["assignments"] == [moved, address]
+            assert not script("""
+                const removed = nextMessage("containerSiteRemoved");
+                ladybird.sendMessage("removeContainerSite", { id: arguments[0], host_key: arguments[1] });
+                return removed;
+            """, first, moved["host_key"])
+
+        with open_containers(webdriver_binary, directory) as script:
+            open_sites(1)
+            assert script('return document.querySelectorAll("#assigned li").length') == 1
+            assert script('return document.querySelector("#assigned li").textContent.includes("xn--bcher-kva.example:8443")')
+            assert script("""
+                const removed = nextMessage("containerSiteRemoved");
+                document.querySelector("#assigned button").click();
+                return removed;
+            """)
+            assert script('return document.querySelectorAll("#assigned li").length') == 0
+            assert json.loads(path.read_text())["assignments"] == [address]
+            unknown = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+            assert script("""
+                const loaded = nextMessage("containerPermissions");
+                ladybird.sendMessage("loadContainerPermissions", { id: arguments[0] });
+                return loaded;
+            """, unknown) == {"id": unknown}
+
+
 def v14_read_only_registry_disables_edits(webdriver_binary):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "config" / "Containers.json"
@@ -146,6 +211,11 @@ def v14_read_only_registry_disables_edits(webdriver_binary):
             assert script('return rows().length === 4 && !document.querySelector(".row button:enabled")')
             assert script('return document.querySelector("#notice").textContent.includes("Containers.json")')
             assert not script("""
+                const added = nextMessage("containerSiteAdded");
+                ladybird.sendMessage("addContainerSite", { id: rows()[0].dataset.id, host_key: "example.org", never_ask: false });
+                return added;
+            """)
+            assert not script("""
                 const saved = nextMessage("containerSaved");
                 const entry = { name: "Work", color: "blue", icon: "tree", is_isolated: false };
                 ladybird.sendMessage("saveContainer", entry);
@@ -159,4 +229,5 @@ if __name__ == "__main__":
     parser.add_argument("webdriver_binary")
     binary = parser.parse_args().webdriver_binary
     v8_edit_and_reorder_keep_container_ids(binary)
+    v12_manage_exact_hosts_in_the_selected_container(binary)
     v14_read_only_registry_disables_edits(binary)

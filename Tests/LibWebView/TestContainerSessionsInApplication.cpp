@@ -157,9 +157,17 @@ TEST_CASE(v10_private_page_cannot_list_or_change_containers)
     Core::EventLoop::current().spin_until([&] { return loaded || timed_out; });
     VERIFY(loaded);
 
-    // Send a write directly, then wait for the next read on the same connection.
+    // Send writes directly, then wait for the next read on the same connection.
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(original[0].id));
+    auto origin = URL::Parser::basic_parse("https://example.com"sv)->origin();
+    auto camera = Web::Permissions::PermissionName::Camera;
+    session->permission_manager->set_decision(camera, origin, WebView::PermissionDecision::Block);
+    view->run_javascript(MUST(String::formatted("window.testId = '{}';", original[0].id.to_string())));
     view->run_javascript(R"js(
         ladybird.sendMessage("saveContainer", { name: "Private", color: "blue", icon: "cart", is_isolated: false });
+        ladybird.sendMessage("addContainerSite", { id: window.testId, host_key: "example.com", never_ask: true });
+        ladybird.sendMessage("loadContainerPermissions", { id: window.testId });
+        ladybird.sendMessage("revokeContainerPermission", { id: window.testId, origin: "https://example.com", name: "camera" });
         document.addEventListener("WebUIMessage", event => {
             if (event.detail.name === "containersUnavailable" || event.detail.name === "loadContainers")
                 document.title = event.detail.name;
@@ -169,6 +177,92 @@ TEST_CASE(v10_private_page_cannot_list_or_change_containers)
     Core::EventLoop::current().spin_until([&] { return timed_out || title == "containersUnavailable"sv || title == "loadContainers"sv; });
     EXPECT(title == "containersUnavailable"sv);
     EXPECT_EQ(WebView::Application::containers(), original);
+    EXPECT(WebView::Application::site_assignments().is_empty());
+    EXPECT(session->permission_manager->site_permission(camera, origin).decision == WebView::PermissionDecision::Block);
+}
+
+TEST_CASE(v19_container_permissions_list_and_revoke_only_the_selected_sessions_decision)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto containers = WebView::Application::containers();
+    auto first = TRY_OR_FAIL(WebView::Application::session_for(containers[0].id));
+    auto other = TRY_OR_FAIL(WebView::Application::session_for(containers[1].id));
+    auto& ordinary = *WebView::Application::default_session().permission_manager;
+    auto origin = URL::Parser::basic_parse("https://example.com:8443"sv)->origin();
+    auto camera = Web::Permissions::PermissionName::Camera;
+    auto microphone = Web::Permissions::PermissionName::Microphone;
+    ordinary.set_decision(camera, origin, WebView::PermissionDecision::Block);
+    other->permission_manager->set_decision(camera, origin, WebView::PermissionDecision::Allow);
+    first->permission_manager->set_decision(camera, origin, WebView::PermissionDecision::AllowOnce);
+    first->permission_manager->set_decision(microphone, origin, WebView::PermissionDecision::Block);
+
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, WebView::DefaultSession {}));
+    auto url = URL::Parser::basic_parse("about:containers"sv).release_value();
+    bool loaded = false;
+    bool timed_out = false;
+    Utf16String title;
+    auto timeout = Core::Timer::create_single_shot(AK::Duration::from_seconds(10), [&] { timed_out = true; });
+    timeout->start();
+    view->on_load_finish = [&](auto const& loaded_url) { loaded = loaded_url == url; };
+    view->on_title_change = [&](Utf16String const& new_title) { title = new_title; };
+    view->load_from_browser_ui(url);
+    Core::EventLoop::current().spin_until([&] { return loaded || timed_out; });
+    VERIFY(loaded);
+    view->run_javascript(R"js(
+        let opened = false;
+        let checkedOther = false;
+        document.addEventListener("WebUIMessage", ({ detail: { name, data } }) => {
+            if (name === "loadContainers" && !opened) {
+                opened = true;
+                document.querySelector(".sites").click();
+            } else if (name === "containerPermissions" && !checkedOther) {
+                const rows = document.querySelectorAll("#permissions li");
+                if (rows.length !== 2 || !rows[0].textContent.includes("https://example.com:8443") ||
+                    !rows[0].textContent.includes("Camera · Allowed once") || !rows[1].textContent.includes("Microphone · Blocked")) {
+                    document.title = "failed";
+                    return;
+                }
+                const id = document.querySelectorAll(".row")[1].dataset.id;
+                ladybird.sendMessage("revokeContainerPermission", { id, origin: "https://example.com:8443", name: "camera" });
+            } else if (name === "containerPermissionRevoked") {
+                if (!checkedOther && !data) {
+                    checkedOther = true;
+                    document.querySelector("#permissions button").click();
+                } else {
+                    const rows = document.querySelectorAll("#permissions li");
+                    document.title = checkedOther && data && rows.length === 1 && rows[0].textContent.includes("Microphone") ? "done" : "failed";
+                }
+            }
+        });
+        ladybird.sendMessage("loadContainers");
+    )js"_string);
+    Core::EventLoop::current().spin_until([&] { return timed_out || title == "done"sv || title == "failed"sv; });
+    EXPECT(title == "done"sv);
+    EXPECT(!first->permission_manager->site_permission(camera, origin).decision.has_value());
+    EXPECT(first->permission_manager->site_permission(microphone, origin).decision == WebView::PermissionDecision::Block);
+    EXPECT(other->permission_manager->site_permission(camera, origin).decision == WebView::PermissionDecision::Allow);
+    EXPECT(ordinary.site_permission(camera, origin).decision == WebView::PermissionDecision::Block);
+
+    // The Settings page should still list only the ordinary session's block.
+    url = URL::Parser::basic_parse("about:settings"sv).release_value();
+    loaded = false;
+    view->load_from_browser_ui(url);
+    Core::EventLoop::current().spin_until([&] { return loaded || timed_out; });
+    VERIFY(loaded);
+    view->run_javascript(R"js(
+        document.addEventListener("WebUIMessage", ({ detail: { name, data } }) => {
+            if (name !== "loadSettings" || !data.siteSettings) return;
+            const { camera, microphone } = data.siteSettings;
+            const sites = camera.siteFilters;
+            document.title = sites.length === 1 && sites[0].filter === "https://example.com:8443" &&
+                sites[0].policy === "block" && !microphone.siteFilters.length ? "ordinary" : "unexpected";
+        });
+        ladybird.sendMessage("loadCurrentSettings");
+    )js"_string);
+    Core::EventLoop::current().spin_until([&] { return timed_out || title == "ordinary"sv || title == "unexpected"sv; });
+    EXPECT(title == "ordinary"sv);
 }
 
 TEST_CASE(v6_pages_and_child_frames_of_a_tab_stay_in_its_session)
