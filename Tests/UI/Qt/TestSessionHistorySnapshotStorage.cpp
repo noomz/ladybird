@@ -662,6 +662,7 @@ TEST_CASE(snapshot_entries_saved_before_the_user_agent_initiated_column_load_as_
         ALTER TABLE Sessions DROP COLUMN restore_at_launch;
         ALTER TABLE Sessions DROP COLUMN activation_sequence;
         DROP TABLE SessionLifecycle;
+        ALTER TABLE SessionTabs DROP COLUMN container_id;
         ALTER TABLE SessionTabs DROP COLUMN pinned;
         ALTER TABLE SessionPolicyContainers DROP COLUMN force_load_at_top;
         ALTER TABLE SessionEntries DROP COLUMN directive_state_value;
@@ -672,7 +673,7 @@ TEST_CASE(snapshot_entries_saved_before_the_user_agent_initiated_column_load_as_
     )#"sv));
 
     auto migrated_statements = prepare_snapshot_tables(*database);
-    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 14u });
+    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 15u });
 
     auto loaded = TRY_OR_FAIL(load_session_history_snapshot(*database, migrated_statements, 42, 0));
     EXPECT_EQ(loaded.entries.size(), 1uz);
@@ -701,6 +702,7 @@ TEST_CASE(snapshot_policy_containers_saved_before_the_insecure_requests_policy_l
 
     // Take the database back to the schema before the insecure requests policy, keeping the container's row.
     TRY_OR_FAIL(database->execute_raw(R"#(
+        ALTER TABLE SessionTabs DROP COLUMN container_id;
         ALTER TABLE SessionEntries DROP COLUMN held_local_file_content;
         DROP TABLE SessionUpgradeInsecureNavigations;
         ALTER TABLE SessionPolicyContainers DROP COLUMN insecure_requests_policy;
@@ -709,7 +711,7 @@ TEST_CASE(snapshot_policy_containers_saved_before_the_insecure_requests_policy_l
     )#"sv));
 
     auto migrated_statements = prepare_snapshot_tables(*database);
-    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 14u });
+    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 15u });
 
     auto loaded = TRY_OR_FAIL(load_session_history_snapshot(*database, migrated_statements, 27, 0));
     auto const* container = loaded.entries[0].document_state.history_policy_container.get_pointer<Web::HTML::SerializedPolicyContainer>();

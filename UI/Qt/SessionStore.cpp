@@ -32,6 +32,7 @@ static constexpr u32 SESSIONS_SCHEMA_LOCAL_FILE_CONTENT_VERSION = 11u;
 static constexpr u32 SESSIONS_SCHEMA_LOCAL_FILE_ROOTS_VERSION = 12u;
 static constexpr u32 SESSIONS_SCHEMA_LOCAL_FILE_CONTENT_AGAIN_VERSION = 13u;
 static constexpr u32 SESSIONS_SCHEMA_LOCAL_FILE_CONTENT_FROM_ORIGIN_VERSION = 14u;
+static constexpr u32 SESSIONS_SCHEMA_CONTAINER_ID_VERSION = 15u;
 
 // After this many unclean exits in a row, launch restore stops, so a session that crashes the browser doesn't restore
 // into the same crash every time.
@@ -39,7 +40,33 @@ static constexpr u32 UNCLEAN_EXITS_THAT_STOP_LAUNCH_RESTORE = 2;
 static constexpr u32 MAX_CLOSED_TABS = 25;
 static constexpr u32 MAX_CLOSED_WINDOWS = 5;
 static constexpr size_t MAX_ACTIVE_URL_BYTES = 8uz * 1024 * 1024;
+static constexpr size_t MAX_CONTAINER_ID_BYTES = 64;
 static constexpr int FLUSH_TIMER_INTERVAL_MILLISECONDS = 30'000;
+
+static Optional<String> serialized_container_id(Optional<WebView::ContainerId> const& container_id)
+{
+    if (!container_id.has_value())
+        return {};
+    return container_id->to_string();
+}
+
+static ErrorOr<Optional<WebView::ContainerId>> read_container_id(Database::ResultRow& row)
+{
+    auto raw = TRY(row.read_optional_text("container_id"sv, MAX_CONTAINER_ID_BYTES));
+    if (!raw.has_value())
+        return Optional<WebView::ContainerId> {};
+    auto id = WebView::ContainerId::from_string(*raw);
+    if (!id.has_value())
+        return Error::from_string_literal("Session tab has an invalid container id");
+    return id;
+}
+
+static bool container_is_available(Optional<WebView::ContainerId> const& container_id, SessionStore::ContainerAvailability const& is_container_available)
+{
+    if (!container_id.has_value() || !is_container_available)
+        return true;
+    return is_container_available(*container_id);
+}
 
 static i64 index_as_i64(size_t index)
 {
@@ -335,6 +362,12 @@ ErrorOr<Database::MigrationOutcome> SessionStore::PersistedStorage::migrate_sche
                 WHERE url LIKE 'file:%' AND (origin_kind IN (2, 4) OR (origin_kind = 3 AND origin_scheme IN ('file', 'resource')));
             )#"sv,
         },
+        {
+            .version = SESSIONS_SCHEMA_CONTAINER_ID_VERSION,
+            .sql = R"#(
+                ALTER TABLE SessionTabs ADD COLUMN container_id TEXT;
+            )#"sv,
+        },
     });
 
     return database.migrate("Sessions"sv, migrations, mode);
@@ -352,8 +385,8 @@ ErrorOr<SessionStore::PersistedStorage> SessionStore::PersistedStorage::create(D
 
     Statements statements {};
     statements.insert_session = TRY(database.prepare_statement("INSERT INTO Sessions (id, kind, closed_time, close_sequence, source_window_id, source_tab_index, origin, active_tab_index) VALUES (:id, :kind, :closed_time, :close_sequence, :source_window_id, :source_tab_index, :origin, :active_tab_index);"sv));
-    statements.insert_tab = TRY(database.prepare_statement("INSERT INTO SessionTabs (id, session_id, tab_ordinal, active_url, current_used_step_index) VALUES (:id, :session_id, :tab_ordinal, :active_url, :current_used_step_index);"sv));
-    statements.insert_tab_if_missing = TRY(database.prepare_statement("INSERT OR IGNORE INTO SessionTabs (id, session_id, tab_ordinal, active_url, current_used_step_index) VALUES (:id, :session_id, :tab_ordinal, :active_url, :current_used_step_index);"sv));
+    statements.insert_tab = TRY(database.prepare_statement("INSERT INTO SessionTabs (id, session_id, tab_ordinal, active_url, current_used_step_index, container_id) VALUES (:id, :session_id, :tab_ordinal, :active_url, :current_used_step_index, :container_id);"sv));
+    statements.insert_tab_if_missing = TRY(database.prepare_statement("INSERT OR IGNORE INTO SessionTabs (id, session_id, tab_ordinal, active_url, current_used_step_index, container_id) VALUES (:id, :session_id, :tab_ordinal, :active_url, :current_used_step_index, :container_id);"sv));
     statements.update_tab_row = TRY(database.prepare_statement("UPDATE SessionTabs SET active_url = :active_url, current_used_step_index = :current_used_step_index, pinned = :pinned WHERE id = :id;"sv));
     statements.update_tab_placement = TRY(database.prepare_statement("UPDATE SessionTabs SET session_id = :session_id, tab_ordinal = :tab_ordinal, pinned = :pinned WHERE id = :id;"sv));
     statements.update_tab_parent = TRY(database.prepare_statement("UPDATE SessionTabs SET session_id = :session_id, tab_ordinal = :tab_ordinal WHERE id = :id;"sv));
@@ -372,7 +405,7 @@ ErrorOr<SessionStore::PersistedStorage> SessionStore::PersistedStorage::create(D
     statements.select_max_tab_id = TRY(database.prepare_statement("SELECT MAX(id) AS maximum_id FROM SessionTabs;"sv));
     statements.select_max_close_sequence = TRY(database.prepare_statement("SELECT MAX(close_sequence) AS maximum_id FROM Sessions;"sv));
     statements.select_closed_sessions = TRY(database.prepare_statement("SELECT id, closed_time, close_sequence, source_window_id, source_tab_index, origin, active_tab_index, x, y, width, height, maximized FROM Sessions WHERE kind = :kind ORDER BY close_sequence DESC, closed_time DESC, id DESC LIMIT :max_units;"sv));
-    statements.select_session_tabs = TRY(database.prepare_statement("SELECT id, tab_ordinal, active_url, current_used_step_index, pinned FROM SessionTabs WHERE session_id = :session_id ORDER BY tab_ordinal;"sv));
+    statements.select_session_tabs = TRY(database.prepare_statement("SELECT id, tab_ordinal, active_url, current_used_step_index, pinned, container_id FROM SessionTabs WHERE session_id = :session_id ORDER BY tab_ordinal;"sv));
     statements.select_max_activation_sequence = TRY(database.prepare_statement("SELECT MAX(activation_sequence) AS maximum_id FROM Sessions;"sv));
     statements.update_session_geometry = TRY(database.prepare_statement("UPDATE Sessions SET x = :x, y = :y, width = :width, height = :height, maximized = :maximized WHERE id = :id;"sv));
     statements.select_open_sessions = TRY(database.prepare_statement("SELECT id, active_tab_index, activation_sequence, x, y, width, height, maximized FROM Sessions WHERE kind = :open_window_kind ORDER BY activation_sequence, id;"sv));
@@ -392,10 +425,10 @@ ErrorOr<SessionStore::PersistedStorage> SessionStore::PersistedStorage::create(D
     return PersistedStorage { database, move(statements) };
 }
 
-ErrorOr<NonnullOwnPtr<SessionStore>> SessionStore::create(Database::Database& database, SessionLaunchPolicy policy)
+ErrorOr<NonnullOwnPtr<SessionStore>> SessionStore::create(Database::Database& database, SessionLaunchPolicy policy, ContainerAvailability is_container_available)
 {
     auto persisted_storage = TRY(PersistedStorage::create(database));
-    auto store = adopt_own(*new SessionStore(move(persisted_storage)));
+    auto store = adopt_own(*new SessionStore(move(persisted_storage), move(is_container_available)));
     TRY(store->run_startup_recovery(UnixDateTime::now(), policy));
 
     store->m_flush_timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(FLUSH_TIMER_INTERVAL_MILLISECONDS), [store = store.ptr()]() {
@@ -406,14 +439,20 @@ ErrorOr<NonnullOwnPtr<SessionStore>> SessionStore::create(Database::Database& da
     return store;
 }
 
-NonnullOwnPtr<SessionStore> SessionStore::create()
+NonnullOwnPtr<SessionStore> SessionStore::create(ContainerAvailability is_container_available)
 {
-    return adopt_own(*new SessionStore({}));
+    return adopt_own(*new SessionStore({}, move(is_container_available)));
 }
 
-SessionStore::SessionStore(Optional<PersistedStorage> persisted_storage)
+SessionStore::SessionStore(Optional<PersistedStorage> persisted_storage, ContainerAvailability is_container_available)
     : m_persisted_storage(move(persisted_storage))
+    , m_is_container_available(move(is_container_available))
 {
+}
+
+bool SessionStore::is_container_available(Optional<WebView::ContainerId> const& container_id) const
+{
+    return container_is_available(container_id, m_is_container_available);
 }
 
 SessionStore::~SessionStore()
@@ -788,6 +827,7 @@ ErrorOr<bool> SessionStore::PersistedStorage::open_tab(OpenTabWrite const& write
                 TRY(bind("tab_ordinal"sv, write.tab.tab_ordinal));
                 TRY(bind("active_url"sv, persistable_active_url(write.tab.url)));
                 TRY(bind("current_used_step_index"sv, write.tab.current_used_step_index));
+                TRY(bind("container_id"sv, serialized_container_id(write.tab.container_id)));
                 return {};
             }));
         }
@@ -826,6 +866,7 @@ ErrorOr<void> SessionStore::PersistedStorage::close_tab(ClosedTabWrite const& wr
             TRY(bind("tab_ordinal"sv, 0));
             TRY(bind("active_url"sv, persistable_active_url(write.tab.url)));
             TRY(bind("current_used_step_index"sv, write.tab.current_used_step_index));
+            TRY(bind("container_id"sv, serialized_container_id(write.tab.container_id)));
             return {};
         }));
         TRY(database->try_execute_bound_statement(statements.update_tab_parent, [&](auto& bind) -> ErrorOr<void> {
@@ -963,11 +1004,12 @@ ErrorOr<void> SessionStore::PersistedStorage::reopen_session(SessionWindowId win
     });
 }
 
-// A row that fails validation is deleted, so the window keeps only tabs it can restore.
-ErrorOr<Vector<SessionStore::RecoveredTab>> SessionStore::PersistedStorage::read_recovered_tabs(SessionWindowId window_id)
+// A row that fails validation, or belongs to a container that is gone, is deleted so the window keeps only tabs it can
+// restore (SPEC V18).
+ErrorOr<Vector<SessionStore::RecoveredTab>> SessionStore::PersistedStorage::read_recovered_tabs(SessionWindowId window_id, ContainerAvailability const& is_container_available)
 {
     Vector<RecoveredTab> tabs;
-    Vector<SessionTabId> corrupt_tabs;
+    Vector<SessionTabId> dropped_tabs;
     TRY(database->try_execute_bound_statement(
         statements.select_session_tabs,
         [&](auto& bind) -> ErrorOr<void> {
@@ -977,27 +1019,31 @@ ErrorOr<Vector<SessionStore::RecoveredTab>> SessionStore::PersistedStorage::read
             auto tab_id = row.read_integer<SessionTabId>("id"sv);
             if (tab_id.is_error())
                 return {};
-            auto tab = [&]() -> ErrorOr<RecoveredTab> {
+            auto tab = [&]() -> ErrorOr<Optional<RecoveredTab>> {
                 auto url = URL::Parser::basic_parse(TRY(row.read_text("active_url"sv, MAX_ACTIVE_URL_BYTES)));
                 if (!url.has_value())
                     return Error::from_string_literal("Session tab has an unparseable active url");
-                return RecoveredTab {
+                auto container_id = TRY(read_container_id(row));
+                if (!container_is_available(container_id, is_container_available))
+                    return Optional<RecoveredTab> {};
+                return Optional<RecoveredTab> { RecoveredTab {
                     .id = tab_id.value(),
                     .ordinal = TRY(row.read_integer<i64>("tab_ordinal"sv)),
                     .url = url.release_value(),
                     .current_used_step_index = TRY(row.read_integer<size_t>("current_used_step_index"sv)),
                     .pinned = TRY(row.read_integer<i64>("pinned"sv)) != 0,
-                };
+                    .container_id = move(container_id),
+                } };
             }();
-            if (tab.is_error())
-                corrupt_tabs.append(tab_id.value());
+            if (tab.is_error() || !tab.value().has_value())
+                dropped_tabs.append(tab_id.value());
             else
-                tabs.append(tab.release_value());
+                tabs.append(tab.release_value().release_value());
             return {};
         }));
 
     // Buffered so the deletes never run while the select is still stepping.
-    for (auto tab_id : corrupt_tabs)
+    for (auto tab_id : dropped_tabs)
         TRY(delete_tab_rows(tab_id));
     return tabs;
 }
@@ -1017,7 +1063,7 @@ ErrorOr<void> SessionStore::PersistedStorage::reparent_tabs(SessionWindowId wind
     return {};
 }
 
-ErrorOr<SessionStore::RecoveryResult> SessionStore::PersistedStorage::recover_open_windows(RecoveryWrite const& write, IdAllocator& session_id_allocator, IdAllocator& close_sequence_allocator)
+ErrorOr<SessionStore::RecoveryResult> SessionStore::PersistedStorage::recover_open_windows(RecoveryWrite const& write, IdAllocator& session_id_allocator, IdAllocator& close_sequence_allocator, ContainerAvailability const& is_container_available)
 {
     RecoveryResult result;
     TRY(database->transaction([&]() -> ErrorOr<void> {
@@ -1075,12 +1121,21 @@ ErrorOr<SessionStore::RecoveryResult> SessionStore::PersistedStorage::recover_op
 
         for (auto const& candidate : candidates) {
             if (policy == SessionLaunchPolicy::None) {
-                if (candidate.was_open)
+                if (candidate.was_open) {
+                    auto tabs = TRY(read_recovered_tabs(candidate.id, is_container_available));
+                    if (tabs.is_empty()) {
+                        TRY(delete_session_rows(candidate.id));
+                        continue;
+                    }
+                    auto active_tab = tabs.find_first_index_if([&](auto const& tab) { return tab.ordinal == candidate.active_tab_index; });
+                    TRY(reparent_tabs(candidate.id, tabs));
+                    TRY(write_session_metadata(candidate.id, index_as_i64(active_tab.value_or(0)), candidate.activation_sequence));
                     TRY(demote_to_startup_recovery_unit(candidate.id, write.recovered_at, close_sequence_allocator));
+                }
                 continue;
             }
 
-            auto tabs = TRY(read_recovered_tabs(candidate.id));
+            auto tabs = TRY(read_recovered_tabs(candidate.id, is_container_available));
             auto active_tab = tabs.find_first_index_if([&](auto const& tab) { return tab.ordinal == candidate.active_tab_index; });
 
             Vector<RecoveredTab> pinned_tabs;
@@ -1265,7 +1320,7 @@ ErrorOr<WebView::SessionHistorySnapshot> SessionStore::PersistedStorage::load_ta
     return load_session_history_snapshot(database, statements.snapshot_statements, tab_id, current_used_step_index);
 }
 
-ErrorOr<Vector<SessionStore::ClosedUnit>> SessionStore::PersistedStorage::load_closed_units()
+ErrorOr<Vector<SessionStore::ClosedUnit>> SessionStore::PersistedStorage::load_closed_units(ContainerAvailability const& is_container_available)
 {
     // Buffered so the invalid-unit deletes below never run while this select is still stepping.
     struct SessionRow {
@@ -1326,6 +1381,9 @@ ErrorOr<Vector<SessionStore::ClosedUnit>> SessionStore::PersistedStorage::load_c
                 continue;
 
             Vector<ClosedTab> tabs;
+            Vector<SessionTabId> dropped_container_tabs;
+            Optional<size_t> surviving_active_tab;
+            size_t expected_ordinal = 0;
             bool unit_invalid = false;
             auto tabs_result = database->try_execute_bound_statement(
                 statements.select_session_tabs,
@@ -1334,19 +1392,30 @@ ErrorOr<Vector<SessionStore::ClosedUnit>> SessionStore::PersistedStorage::load_c
                 },
                 [&](Database::ResultRow& row) -> ErrorOr<void> {
                     auto row_result = [&]() -> ErrorOr<void> {
-                        if (TRY(row.read_integer<size_t>("tab_ordinal"sv)) != tabs.size())
+                        auto ordinal = TRY(row.read_integer<size_t>("tab_ordinal"sv));
+                        if (ordinal != expected_ordinal)
                             return Error::from_string_literal("Closed session tab ordinals are not contiguous");
+                        ++expected_ordinal;
+                        auto tab_id = TRY(row.read_integer<i64>("id"sv));
                         auto current_used_step_index = TRY(row.read_integer<size_t>("current_used_step_index"sv));
                         auto url = URL::Parser::basic_parse(TRY(row.read_text("active_url"sv, MAX_ACTIVE_URL_BYTES)));
                         if (!url.has_value())
                             return Error::from_string_literal("Closed session tab has an unparseable active url");
                         auto pinned = TRY(row.read_integer<i64>("pinned"sv)) != 0;
+                        auto container_id = TRY(read_container_id(row));
+                        if (!container_is_available(container_id, is_container_available)) {
+                            dropped_container_tabs.append(tab_id);
+                            return {};
+                        }
+                        if (session_row.active_tab_index.has_value() && index_as_i64(ordinal) == *session_row.active_tab_index)
+                            surviving_active_tab = tabs.size();
                         tabs.append({
                             .active_url = url.release_value(),
-                            .tab_id = TRY(row.read_integer<i64>("id"sv)),
+                            .tab_id = tab_id,
                             .current_used_step_index = current_used_step_index,
                             .history = {},
                             .pinned = pinned,
+                            .container_id = move(container_id),
                         });
                         return {};
                     }();
@@ -1359,6 +1428,13 @@ ErrorOr<Vector<SessionStore::ClosedUnit>> SessionStore::PersistedStorage::load_c
             if (tabs_result.is_error() && !unit_invalid)
                 return tabs_result.release_error();
 
+            if (!unit_invalid && !dropped_container_tabs.is_empty()) {
+                for (auto tab_id : dropped_container_tabs)
+                    (void)delete_tab_rows(tab_id);
+                if (!tabs.is_empty())
+                    (void)compact_closed_unit(*session_row.session_id);
+            }
+
             if (unit_invalid || tabs.is_empty() || !session_row.closed_time.has_value() || !session_row.close_sequence.has_value() || !session_row.origin.has_value() || !session_row.active_tab_index.has_value()) {
                 // Cleanup is best-effort after the invalid unit leaves the mirror.
                 (void)database->try_execute_bound_statement(statements.delete_session, [&](auto& bind) -> ErrorOr<void> {
@@ -1367,13 +1443,16 @@ ErrorOr<Vector<SessionStore::ClosedUnit>> SessionStore::PersistedStorage::load_c
                 continue;
             }
 
+            auto resolved_active_tab_index = surviving_active_tab.has_value()
+                ? index_as_i64(*surviving_active_tab)
+                : min(*session_row.active_tab_index, index_as_i64(tabs.size() - 1));
             units.append({
                 .session_id = *session_row.session_id,
                 .kind = kind,
                 .closed_time = *session_row.closed_time,
                 .close_sequence = *session_row.close_sequence,
                 // A crash can leave the persisted index pointing past tabs that closed before a flush.
-                .active_tab_index = min(*session_row.active_tab_index, index_as_i64(tabs.size() - 1)),
+                .active_tab_index = resolved_active_tab_index,
                 .source_window_id = session_row.source_window_id,
                 .source_tab_index = session_row.source_tab_index,
                 .origin = *session_row.origin,
@@ -1393,18 +1472,20 @@ ErrorOr<Vector<SessionStore::ClosedUnit>> SessionStore::PersistedStorage::load_c
     return units;
 }
 
-ErrorOr<Vector<ClosedSessionTab>> SessionStore::PersistedStorage::take_closed_unit(SessionWindowId unit_id)
+ErrorOr<SessionStore::PersistedStorage::TakenClosedUnit> SessionStore::PersistedStorage::take_closed_unit(SessionWindowId unit_id, i64 previous_active_tab_index, ContainerAvailability const& is_container_available)
 {
-    Vector<ClosedSessionTab> tabs;
+    TakenClosedUnit taken;
     TRY(database->transaction([&]() -> ErrorOr<void> {
         struct TabRow {
             SessionTabId tab_id { 0 };
+            i64 ordinal { 0 };
             URL::URL active_url;
             size_t current_used_step_index { 0 };
             bool pinned { false };
+            Optional<WebView::ContainerId> container_id;
         };
         Vector<TabRow> tab_rows;
-        Vector<SessionTabId> corrupt_tabs;
+        Vector<SessionTabId> dropped_tabs;
         TRY(database->try_execute_bound_statement(
             statements.select_session_tabs,
             [&](auto& bind) -> ErrorOr<void> {
@@ -1412,40 +1493,55 @@ ErrorOr<Vector<ClosedSessionTab>> SessionStore::PersistedStorage::take_closed_un
             },
             [&](Database::ResultRow& row) -> ErrorOr<void> {
                 auto tab_id = TRY(row.read_integer<i64>("id"sv));
-                auto validated_row = [&]() -> ErrorOr<TabRow> {
+                auto validated_row = [&]() -> ErrorOr<Optional<TabRow>> {
                     auto current_used_step_index = TRY(row.read_integer<size_t>("current_used_step_index"sv));
-                    (void)TRY(row.read_integer<i64>("tab_ordinal"sv));
+                    auto ordinal = TRY(row.read_integer<i64>("tab_ordinal"sv));
                     auto url = URL::Parser::basic_parse(TRY(row.read_text("active_url"sv, MAX_ACTIVE_URL_BYTES)));
                     if (!url.has_value())
                         return Error::from_string_literal("Closed session tab row is not restorable");
-                    return TabRow {
+                    auto container_id = TRY(read_container_id(row));
+                    if (!container_is_available(container_id, is_container_available))
+                        return Optional<TabRow> {};
+                    return Optional<TabRow> { TabRow {
                         .tab_id = tab_id,
+                        .ordinal = ordinal,
                         .active_url = url.release_value(),
                         .current_used_step_index = current_used_step_index,
                         .pinned = TRY(row.read_integer<i64>("pinned"sv)) != 0,
-                    };
+                        .container_id = move(container_id),
+                    } };
                 }();
-                // Skip corrupt tabs without making the closed unit unreopenable.
-                if (validated_row.is_error())
-                    corrupt_tabs.append(tab_id);
+                // Skip corrupt tabs or tabs whose container is gone without making the closed unit unreopenable.
+                if (validated_row.is_error() || !validated_row.value().has_value())
+                    dropped_tabs.append(tab_id);
                 else
-                    tab_rows.append(validated_row.release_value());
+                    tab_rows.append(validated_row.release_value().release_value());
                 return {};
             }));
-        for (auto tab_id : corrupt_tabs)
+        for (auto tab_id : dropped_tabs)
             TRY(delete_tab_rows(tab_id));
-        if (!corrupt_tabs.is_empty())
+        if (!dropped_tabs.is_empty())
             (void)TRY(compact_closed_unit(unit_id));
 
-        for (auto const& tab_row : tab_rows) {
+        Optional<size_t> active_tab;
+        for (size_t i = 0; i < tab_rows.size(); ++i) {
+            auto const& tab_row = tab_rows[i];
+            if (tab_row.ordinal == previous_active_tab_index)
+                active_tab = i;
             auto history = load_session_history_snapshot(database, statements.snapshot_statements, tab_row.tab_id, tab_row.current_used_step_index);
-            tabs.append({
+            taken.tabs.append({
                 .active_url = tab_row.active_url,
                 .history = history.is_error() ? Optional<WebView::SessionHistorySnapshot> {} : Optional<WebView::SessionHistorySnapshot> { history.release_value() },
                 .pinned = tab_row.pinned,
                 .tab_id = tab_row.tab_id,
                 .current_used_step_index = tab_row.current_used_step_index,
+                .container_id = tab_row.container_id,
             });
+        }
+        if (!taken.tabs.is_empty()) {
+            taken.active_tab_index = active_tab.has_value()
+                ? index_as_i64(*active_tab)
+                : clamp<i64>(previous_active_tab_index, 0, index_as_i64(taken.tabs.size() - 1));
         }
         // The rows stay until the tabs that reopen them take them over, so a crash in between loses nothing. But the unit
         // is reopened, so the next launch mustn't reopen it too.
@@ -1453,7 +1549,7 @@ ErrorOr<Vector<ClosedSessionTab>> SessionStore::PersistedStorage::take_closed_un
             return bind("id"sv, unit_id);
         });
     }));
-    return tabs;
+    return taken;
 }
 
 // A closed unit loads only with its tabs numbered from 0 on, so the tabs left in it close the gaps, and an empty unit goes.
@@ -1681,7 +1777,7 @@ ErrorOr<void> SessionStore::run_startup_recovery(UnixDateTime recovered_at, Sess
                                                                       .closed_window_limit = max_closed_units(UnitKind::ClosedWindow),
                                                                       .policy = policy,
                                                                   },
-        m_session_id_allocator, m_close_sequence_allocator));
+        m_session_id_allocator, m_close_sequence_allocator, m_is_container_available));
     m_consecutive_unclean_exits = recovery.consecutive_unclean_exits;
     m_follows_restart = recovery.follows_restart;
 
@@ -1689,9 +1785,9 @@ ErrorOr<void> SessionStore::run_startup_recovery(UnixDateTime recovered_at, Sess
         m_transient_storage.open_window(window.id);
         RestoredSessionWindow restored { .window_id = window.id, .tabs = {}, .active_tab_index = window.active_tab_index, .geometry = window.geometry };
         for (auto& tab : window.tabs) {
-            restored.tabs.append({ .tab_id = tab.id, .url = tab.url, .pinned = tab.pinned });
+            restored.tabs.append({ .tab_id = tab.id, .url = tab.url, .pinned = tab.pinned, .container_id = tab.container_id });
             (void)m_transient_storage.open_tab(window.id, tab.id,
-                OpenTab { .window_id = window.id, .url = move(tab.url), .current_used_step_index = tab.current_used_step_index, .history = {}, .dirty = false, .pinned = tab.pinned });
+                OpenTab { .window_id = window.id, .url = move(tab.url), .current_used_step_index = tab.current_used_step_index, .history = {}, .dirty = false, .pinned = tab.pinned, .container_id = move(tab.container_id) });
         }
         if (auto active_tab_index = index_as_size(window.active_tab_index); active_tab_index.has_value() && *active_tab_index < restored.tabs.size())
             m_transient_storage.set_active_tab(restored.tabs[*active_tab_index].tab_id);
@@ -1703,7 +1799,7 @@ ErrorOr<void> SessionStore::run_startup_recovery(UnixDateTime recovered_at, Sess
         m_launch_plan.append(move(restored));
     }
 
-    m_transient_storage.set_closed_units(TRY(m_persisted_storage->load_closed_units()));
+    m_transient_storage.set_closed_units(TRY(m_persisted_storage->load_closed_units(m_is_container_available)));
     return {};
 }
 
@@ -1773,6 +1869,7 @@ SessionStore::TabWrite SessionStore::tab_write_for(SessionTabId tab_id, OpenTab 
         .snapshot_disposition = SnapshotDisposition::Preserve,
         .snapshot = nullptr,
         .pinned = tab.pinned,
+        .container_id = tab.container_id,
     };
     if (tab.dirty) {
         if (is_storable(tab.history)) {
@@ -1935,6 +2032,7 @@ ErrorOr<SessionTabId> SessionStore::tab_opened(TabOpened opened, Optional<Reopen
                 .current_used_step_index = index_as_i64(current_used_step_index),
                 .snapshot_disposition = SnapshotDisposition::Preserve,
                 .snapshot = nullptr,
+                .container_id = opened.container_id,
             },
             .window = move(metadata),
             .reopened_from_unit = reopened.has_value() ? Optional<SessionWindowId> { reopened->unit_id } : Optional<SessionWindowId> {},
@@ -1944,7 +2042,7 @@ ErrorOr<SessionTabId> SessionStore::tab_opened(TabOpened opened, Optional<Reopen
     }
 
     (void)m_transient_storage.open_tab(resolved_window_id, tab_id,
-        OpenTab { .window_id = resolved_window_id, .url = move(opened.initial_url), .current_used_step_index = current_used_step_index, .history = {}, .dirty = false }, insert_at);
+        OpenTab { .window_id = resolved_window_id, .url = move(opened.initial_url), .current_used_step_index = current_used_step_index, .history = {}, .dirty = false, .container_id = move(opened.container_id) }, insert_at);
     if (opened.is_active == IsActive::Yes)
         m_transient_storage.set_active_tab(tab_id);
     if (m_persisted_storage.has_value())
@@ -2031,6 +2129,7 @@ void SessionStore::append_closed_tab_unit(PendingTabClose const& pending)
         .current_used_step_index = mirror_step_index,
         .history = m_persisted_storage.has_value() ? Optional<WebView::SessionHistorySnapshot> {} : pending.tab.history,
         .pinned = pending.tab.pinned,
+        .container_id = pending.tab.container_id,
     });
     m_transient_storage.append_closed_unit(move(unit));
 }
@@ -2059,6 +2158,7 @@ void SessionStore::append_closed_window_unit(PendingWindowClose const& pending)
             .current_used_step_index = mirror_step_index,
             .history = m_persisted_storage.has_value() ? Optional<WebView::SessionHistorySnapshot> {} : member.tab.history,
             .pinned = member.tab.pinned,
+            .container_id = member.tab.container_id,
         });
     }
     m_transient_storage.append_closed_unit(move(unit));
@@ -2422,7 +2522,13 @@ ErrorOr<void> SessionStore::discard_pending_closes()
 
 bool SessionStore::has_closed_units() const
 {
-    return m_transient_storage.has_closed_units();
+    for (auto const& unit : m_transient_storage.closed_units()) {
+        for (auto const& tab : unit.tabs) {
+            if (is_container_available(tab.container_id))
+                return true;
+        }
+    }
+    return false;
 }
 
 Vector<RestoredSessionWindow> SessionStore::take_launch_plan()
@@ -2449,10 +2555,11 @@ Optional<WebView::SessionHistorySnapshot> SessionStore::load_tab_history(Session
 
 ErrorOr<Optional<ClosedSessionUnit>> SessionStore::take_most_recently_closed()
 {
-    auto const& closed_units = m_transient_storage.closed_units();
-    if (closed_units.is_empty())
-        return Optional<ClosedSessionUnit> {};
-    return take_closed_unit(closed_units.last().session_id);
+    while (!m_transient_storage.closed_units().is_empty()) {
+        if (auto unit = TRY(take_closed_unit(m_transient_storage.closed_units().last().session_id)); unit.has_value())
+            return unit;
+    }
+    return Optional<ClosedSessionUnit> {};
 }
 
 Vector<RecentlyClosedSessionUnit> SessionStore::recently_closed_units(size_t limit) const
@@ -2464,15 +2571,27 @@ Vector<RecentlyClosedSessionUnit> SessionStore::recently_closed_units(size_t lim
         if (unit.tabs.is_empty())
             continue;
         auto active_tab_index = clamp(unit.active_tab_index, 0, index_as_i64(unit.tabs.size() - 1));
+        ClosedTab const* representative = nullptr;
+        size_t available_count = 0;
+        for (size_t tab_index = 0; tab_index < unit.tabs.size(); ++tab_index) {
+            auto const& tab = unit.tabs[tab_index];
+            if (!is_container_available(tab.container_id))
+                continue;
+            ++available_count;
+            if (index_as_i64(tab_index) == active_tab_index || !representative)
+                representative = &tab;
+        }
+        if (available_count == 0 || !representative)
+            continue;
         units.append({
             .id = unit.session_id,
-            .active_url = unit.tabs[active_tab_index].active_url,
-            .tab_count = unit.tabs.size(),
+            .active_url = representative->active_url,
+            .tab_count = available_count,
             .was_window = unit.kind == UnitKind::ClosedWindow,
             .from_startup_recovery = unit.origin == ClosedSessionUnit::Origin::StartupRecovery,
             .closed_at = unit.closed_time,
             .source_tab_index = unit.source_tab_index,
-            .pinned = unit.tabs[active_tab_index].pinned,
+            .pinned = representative->pinned,
         });
     }
     return units;
@@ -2496,14 +2615,28 @@ ErrorOr<Optional<ClosedSessionUnit>> SessionStore::take_closed_unit(SessionWindo
     };
 
     if (m_persisted_storage.has_value()) {
-        result.tabs = TRY(m_persisted_storage->take_closed_unit(unit_id));
+        auto taken = TRY(m_persisted_storage->take_closed_unit(unit_id, unit->active_tab_index, m_is_container_available));
+        result.tabs = move(taken.tabs);
+        result.active_tab_index = taken.active_tab_index;
         if (!result.tabs.is_empty())
             m_units_being_reopened.set(unit_id, unit->closed_time);
         (void)m_transient_storage.take_closed_unit(unit_id);
     } else {
         auto taken = m_transient_storage.take_closed_unit(unit_id).release_value();
-        for (auto& tab : taken.tabs)
-            result.tabs.append({ .active_url = move(tab.active_url), .history = move(tab.history), .pinned = tab.pinned, .tab_id = {}, .current_used_step_index = 0 });
+        Optional<size_t> surviving_active_tab;
+        for (size_t i = 0; i < taken.tabs.size(); ++i) {
+            auto& tab = taken.tabs[i];
+            if (!is_container_available(tab.container_id))
+                continue;
+            if (index_as_i64(i) == taken.active_tab_index)
+                surviving_active_tab = result.tabs.size();
+            result.tabs.append({ .active_url = move(tab.active_url), .history = move(tab.history), .pinned = tab.pinned, .tab_id = {}, .current_used_step_index = 0, .container_id = move(tab.container_id) });
+        }
+        if (!result.tabs.is_empty()) {
+            result.active_tab_index = surviving_active_tab.has_value()
+                ? index_as_i64(*surviving_active_tab)
+                : clamp<i64>(result.active_tab_index, 0, index_as_i64(result.tabs.size() - 1));
+        }
     }
 
     if (result.tabs.is_empty())

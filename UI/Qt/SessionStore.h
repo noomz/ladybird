@@ -16,6 +16,7 @@
 #include <LibCore/Timer.h>
 #include <LibDatabase/Database.h>
 #include <LibURL/URL.h>
+#include <LibWebView/Container.h>
 #include <LibWebView/SessionHistory.h>
 #include <UI/Qt/SessionHistorySnapshotStorage.h>
 
@@ -43,6 +44,7 @@ struct ClosedSessionTab {
     // The tab's saved row, which stays in the database until a tab opened from it takes it over.
     Optional<SessionTabId> tab_id;
     size_t current_used_step_index { 0 };
+    Optional<WebView::ContainerId> container_id {};
 };
 
 struct ClosedSessionUnit {
@@ -89,6 +91,7 @@ struct RestoredSessionTab {
     SessionTabId tab_id { 0 };
     URL::URL url;
     bool pinned { false };
+    Optional<WebView::ContainerId> container_id {};
 };
 
 // A window that startup recovery kept open for the frontend to show, with its tabs in order.
@@ -126,6 +129,7 @@ public:
         URL::URL initial_url;
         Optional<i64> insertion_index;
         IsActive is_active { IsActive::No };
+        Optional<WebView::ContainerId> container_id {};
     };
 
     struct TabStateUpdate {
@@ -162,10 +166,12 @@ public:
         UnixDateTime closed_at;
     };
 
+    using ContainerAvailability = Function<bool(WebView::ContainerId const&)>;
+
     static ErrorOr<Database::MigrationOutcome> migrate_schema(Database::Database&, Database::MigrationMode = Database::MigrationMode::Apply);
 
-    static ErrorOr<NonnullOwnPtr<SessionStore>> create(Database::Database&, SessionLaunchPolicy = SessionLaunchPolicy::None);
-    static NonnullOwnPtr<SessionStore> create();
+    static ErrorOr<NonnullOwnPtr<SessionStore>> create(Database::Database&, SessionLaunchPolicy = SessionLaunchPolicy::None, ContainerAvailability = {});
+    static NonnullOwnPtr<SessionStore> create(ContainerAvailability = {});
 
     ~SessionStore();
 
@@ -299,6 +305,7 @@ private:
         Optional<WebView::SessionHistorySnapshot> history;
         bool dirty { false };
         bool pinned { false };
+        Optional<WebView::ContainerId> container_id {};
     };
 
     struct OpenWindow {
@@ -316,6 +323,7 @@ private:
         // Transient mode captures the snapshot at demotion; persisted mode loads it on reopen.
         Optional<WebView::SessionHistorySnapshot> history;
         bool pinned { false };
+        Optional<WebView::ContainerId> container_id {};
     };
 
     struct ClosedUnit {
@@ -346,6 +354,7 @@ private:
         SnapshotDisposition snapshot_disposition { SnapshotDisposition::Preserve };
         WebView::SessionHistorySnapshot const* snapshot { nullptr };
         bool pinned { false };
+        Optional<WebView::ContainerId> container_id {};
     };
 
     // Always the complete live-plus-pending order, so persisted units stay contiguous while failed
@@ -422,6 +431,7 @@ private:
         URL::URL url;
         size_t current_used_step_index { 0 };
         bool pinned { false };
+        Optional<WebView::ContainerId> container_id {};
     };
 
     struct RecoveredWindow {
@@ -452,7 +462,12 @@ private:
         ErrorOr<void> close_window(ClosedWindowWrite const&);
         ErrorOr<void> discard_tab(DiscardTabWrite const&);
         ErrorOr<void> clear_closed_units(ClearClosedUnitsWrite const&);
-        ErrorOr<RecoveryResult> recover_open_windows(RecoveryWrite const&, IdAllocator& session_id_allocator, IdAllocator& close_sequence_allocator);
+        struct TakenClosedUnit {
+            Vector<ClosedSessionTab> tabs;
+            i64 active_tab_index { 0 };
+        };
+
+        ErrorOr<RecoveryResult> recover_open_windows(RecoveryWrite const&, IdAllocator& session_id_allocator, IdAllocator& close_sequence_allocator, ContainerAvailability const&);
         ErrorOr<void> clear_restore_at_launch();
         ErrorOr<void> clear_startup_recovery_origin();
         ErrorOr<void> delete_session_rows(SessionWindowId);
@@ -462,8 +477,8 @@ private:
 
         ErrorOr<IdAllocators> create_id_allocators();
         ErrorOr<WebView::SessionHistorySnapshot> load_tab_snapshot(SessionTabId, size_t current_used_step_index);
-        ErrorOr<Vector<ClosedUnit>> load_closed_units();
-        ErrorOr<Vector<ClosedSessionTab>> take_closed_unit(SessionWindowId);
+        ErrorOr<Vector<ClosedUnit>> load_closed_units(ContainerAvailability const&);
+        ErrorOr<TakenClosedUnit> take_closed_unit(SessionWindowId, i64 active_tab_index, ContainerAvailability const&);
         ErrorOr<bool> compact_closed_unit(SessionWindowId);
 
         NonnullRefPtr<Database::Database> database;
@@ -479,7 +494,7 @@ private:
         ErrorOr<void> apply_window_metadata(WindowMetadataWrite const&);
         ErrorOr<void> insert_closed_unit_row(ClosedUnitWrite const&);
         ErrorOr<void> delete_tab_rows(SessionTabId);
-        ErrorOr<Vector<RecoveredTab>> read_recovered_tabs(SessionWindowId);
+        ErrorOr<Vector<RecoveredTab>> read_recovered_tabs(SessionWindowId, ContainerAvailability const&);
         ErrorOr<void> reparent_tabs(SessionWindowId, Vector<RecoveredTab> const&);
         ErrorOr<void> write_session_metadata(SessionWindowId, i64 active_tab_index, i64 activation_sequence);
         ErrorOr<void> write_session_geometry(SessionWindowId, SessionWindowGeometry const&);
@@ -565,8 +580,9 @@ private:
         Vector<ClosedUnit> m_closed_units;
     };
 
-    explicit SessionStore(Optional<PersistedStorage>);
+    explicit SessionStore(Optional<PersistedStorage>, ContainerAvailability = {});
 
+    bool is_container_available(Optional<WebView::ContainerId> const&) const;
     ErrorOr<void> run_startup_recovery(UnixDateTime recovered_at, SessionLaunchPolicy);
     ErrorOr<void> flush_tab(SessionTabId, OpenTab const&);
     ErrorOr<void> drain_window_metadata();
@@ -585,6 +601,7 @@ private:
     static u32 max_closed_units(UnitKind);
 
     Optional<PersistedStorage> m_persisted_storage;
+    ContainerAvailability m_is_container_available;
     TransientStorage m_transient_storage;
     RefPtr<Core::Timer> m_flush_timer;
     Vector<PendingTabClose> m_pending_tab_closes;

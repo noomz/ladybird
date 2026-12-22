@@ -4866,3 +4866,42 @@ TEST_CASE(changing_the_active_tab_during_a_strip_drag_cancels_the_move)
     EXPECT_EQ(window.tab_at(0), first_tab);
     EXPECT_EQ(window.current_tab(), first_tab);
 }
+
+TEST_CASE(v18_restore_tabs_opens_container_tabs_in_their_container_session)
+{
+    auto const& containers = RemoteContainers::the().state_for(WebView::IsPrivate::No).containers;
+    VERIFY(containers.size() >= 2);
+    auto first_id = containers[0].id;
+    auto second_id = containers[1].id;
+    auto missing_id = WebView::ContainerId::generate();
+
+    auto* window = new BrowserWindow({}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::No, {}, {});
+    ScopeGuard close_window = [&] {
+        window->close();
+        delete window;
+    };
+
+    Vector<RestoredSessionTab> tabs {
+        { .tab_id = 101, .url = URL::about_blank(), .pinned = false, .container_id = {} },
+        { .tab_id = 102, .url = URL::about_blank(), .pinned = false, .container_id = first_id },
+        { .tab_id = 103, .url = URL::about_blank(), .pinned = false, .container_id = missing_id },
+        { .tab_id = 104, .url = URL::about_blank(), .pinned = false, .container_id = second_id },
+    };
+    window->restore_tabs(tabs, 1);
+
+    // The missing container tab is dropped rather than restored into the default session.
+    EXPECT_EQ(window->tab_count(), 3);
+    EXPECT(window->tab_at(0)->session_key() == WebView::SessionKey { WebView::DefaultSession {} });
+    EXPECT(window->tab_at(1)->session_key() == WebView::SessionKey { first_id });
+    EXPECT(window->tab_at(2)->session_key() == WebView::SessionKey { second_id });
+
+    // The active restored tab loaded immediately in the first container's Hub session.
+    EXPECT(window->tab_at(1)->is_loaded());
+    EXPECT(session_in_hub(*window->tab_at(1)) == Optional<WebView::SessionKey> { first_id });
+
+    // Activating the deferred container tab loads it in the second container's Hub session.
+    EXPECT(!window->tab_at(2)->is_loaded());
+    window->activate_tab(2);
+    EXPECT(QTest::qWaitFor([&] { return window->tab_at(2)->is_loaded(); }));
+    EXPECT(session_in_hub(*window->tab_at(2)) == Optional<WebView::SessionKey> { second_id });
+}

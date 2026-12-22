@@ -79,6 +79,7 @@ static SessionTabId open_tab(SessionStore& store, SessionWindowId window, String
 // Takes the schema back to SESSIONS_SCHEMA_DOCUMENT_POLICY_VERSION, so every migration after it runs again.
 static void rewind_sessions_schema_to_version_4(Database::Database& database)
 {
+    MUST(database.execute_raw("ALTER TABLE SessionTabs DROP COLUMN container_id;"sv));
     MUST(database.execute_raw("ALTER TABLE SessionEntries DROP COLUMN held_local_file_content;"sv));
     MUST(database.execute_raw("DROP TABLE SessionUpgradeInsecureNavigations;"sv));
     MUST(database.execute_raw("ALTER TABLE SessionPolicyContainers DROP COLUMN insecure_requests_policy;"sv));
@@ -111,7 +112,7 @@ TEST_CASE(fresh_database_migrates_to_the_latest_schema)
     for (auto table : { "Sessions"sv, "SessionTabs"sv, "SessionUsedSteps"sv, "SessionHistories"sv, "SessionNestedHistories"sv, "SessionEntries"sv, "SessionUpgradeInsecureNavigations"sv })
         EXPECT(TRY_OR_FAIL(database->table_exists(table)));
 
-    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 14u });
+    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 15u });
 }
 
 TEST_CASE(deleting_a_session_cascades_through_its_tabs)
@@ -158,7 +159,7 @@ TEST_CASE(version_4_database_migrates_to_the_latest_schema)
     rewind_sessions_schema_to_version_4(*database);
 
     EXPECT_EQ(TRY_OR_FAIL(SessionStore::migrate_schema(*database)), Database::MigrationOutcome::Success);
-    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 14u });
+    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 15u });
     EXPECT(TRY_OR_FAIL(database->table_exists("SessionUpgradeInsecureNavigations"sv)));
     EXPECT_EQ(select_i64(*database, "SELECT pinned FROM SessionTabs WHERE id = 2;"_string), 0);
     EXPECT_EQ(select_i64(*database, "SELECT COUNT(*) FROM Sessions WHERE id = 1 AND width IS NULL;"_string), 1);
@@ -176,6 +177,7 @@ TEST_CASE(version_12_local_file_roots_migrate_to_held_local_file_content)
         store->update_tab_state({ .tab_id = tab, .history = snapshot, .url = parse_url("https://b.example/"sv) });
         store->flush_dirty_state();
     }
+    TRY_OR_FAIL(database->execute_raw("ALTER TABLE SessionTabs DROP COLUMN container_id;"sv));
     TRY_OR_FAIL(database->execute_raw("ALTER TABLE SessionEntries DROP COLUMN held_local_file_content;"sv));
     TRY_OR_FAIL(database->execute_raw("ALTER TABLE SessionEntries ADD COLUMN local_file_root_path TEXT;"sv));
     TRY_OR_FAIL(database->execute_raw("ALTER TABLE SessionEntries ADD COLUMN local_file_root_scope INTEGER;"sv));
@@ -183,7 +185,7 @@ TEST_CASE(version_12_local_file_roots_migrate_to_held_local_file_content)
     TRY_OR_FAIL(database->execute_raw("UPDATE SchemaVersions SET version = 12 WHERE store = 'Sessions';"sv));
 
     EXPECT_EQ(TRY_OR_FAIL(SessionStore::migrate_schema(*database)), Database::MigrationOutcome::Success);
-    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 14u });
+    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 15u });
     EXPECT_EQ(select_i64(*database, "SELECT held_local_file_content FROM SessionEntries WHERE url = 'file:///tmp/a.html';"_string), 1);
     EXPECT_EQ(select_i64(*database, "SELECT held_local_file_content FROM SessionEntries WHERE url = 'https://b.example/';"_string), 0);
 }
@@ -200,6 +202,7 @@ TEST_CASE(version_13_file_entries_migrate_to_held_local_file_content)
         store->update_tab_state({ .tab_id = tab, .history = snapshot, .url = parse_url("https://d.example/"sv) });
         store->flush_dirty_state();
     }
+    TRY_OR_FAIL(database->execute_raw("ALTER TABLE SessionTabs DROP COLUMN container_id;"sv));
     TRY_OR_FAIL(database->execute_raw("UPDATE SessionEntries SET held_local_file_content = 0;"sv));
     TRY_OR_FAIL(database->execute_raw("UPDATE SessionEntries SET origin_kind = 2, origin_scheme = NULL WHERE url = 'file:///tmp/a.html';"sv));
     TRY_OR_FAIL(database->execute_raw("UPDATE SessionEntries SET origin_kind = 3, origin_scheme = 'resource' WHERE url = 'file:///tmp/b.pdf';"sv));
@@ -208,7 +211,7 @@ TEST_CASE(version_13_file_entries_migrate_to_held_local_file_content)
     TRY_OR_FAIL(database->execute_raw("UPDATE SchemaVersions SET version = 13 WHERE store = 'Sessions';"sv));
 
     EXPECT_EQ(TRY_OR_FAIL(SessionStore::migrate_schema(*database)), Database::MigrationOutcome::Success);
-    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 14u });
+    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 15u });
     EXPECT_EQ(select_i64(*database, "SELECT held_local_file_content FROM SessionEntries WHERE url = 'file:///tmp/a.html';"_string), 1);
     EXPECT_EQ(select_i64(*database, "SELECT held_local_file_content FROM SessionEntries WHERE url = 'file:///tmp/b.pdf';"_string), 1);
     EXPECT_EQ(select_i64(*database, "SELECT held_local_file_content FROM SessionEntries WHERE url = 'file:///tmp/c.html';"_string), 1);
@@ -2806,4 +2809,160 @@ TEST_CASE(tampered_tab_ordinal_skips_only_its_tab_and_keeps_its_siblings_reopena
 
     EXPECT_EQ(count_tabs_with(*database, *tab.tab_id, MUST(String::formatted("session_id = {}", reopening_window))), 1);
     EXPECT_EQ(count_tabs_with(*database, last, MUST(String::formatted("session_id = {} AND tab_ordinal = 0", unit->id))), 1);
+}
+
+TEST_CASE(v18_version_14_database_migrates_with_null_container_id)
+{
+    auto database = create_session_database();
+    TRY_OR_FAIL(database->execute_raw("INSERT INTO Sessions (id, kind, closed_time, active_tab_index) VALUES (1, 0, 0, 0);"sv));
+    TRY_OR_FAIL(database->execute_raw("INSERT INTO SessionTabs (id, session_id, tab_ordinal, active_url, current_used_step_index) VALUES (2, 1, 0, 'https://a.example/', 0);"sv));
+    TRY_OR_FAIL(database->execute_raw("ALTER TABLE SessionTabs DROP COLUMN container_id;"sv));
+    TRY_OR_FAIL(database->execute_raw("UPDATE SchemaVersions SET version = 14 WHERE store = 'Sessions';"sv));
+
+    EXPECT_EQ(TRY_OR_FAIL(SessionStore::migrate_schema(*database)), Database::MigrationOutcome::Success);
+    EXPECT_EQ(TRY_OR_FAIL(database->schema_version("Sessions"sv)), Optional<u32> { 15u });
+    EXPECT_EQ(select_i64(*database, "SELECT COUNT(*) FROM SessionTabs WHERE id = 2 AND container_id IS NULL;"_string), 1);
+
+    auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::Everything));
+    auto plan = store->take_launch_plan();
+    EXPECT_EQ(plan.size(), 1uz);
+    EXPECT_EQ(plan[0].tabs.size(), 1uz);
+    EXPECT(!plan[0].tabs[0].container_id.has_value());
+}
+
+TEST_CASE(v18_container_tab_persists_and_restores_into_same_container)
+{
+    auto database = create_session_database();
+    auto work = ContainerId::generate();
+    auto banking = ContainerId::generate();
+    auto make_allow_both = [&]() -> SessionStore::ContainerAvailability {
+        return [work, banking](ContainerId const& id) { return id == work || id == banking; };
+    };
+
+    {
+        auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::Everything, make_allow_both()));
+        auto window = TRY_OR_FAIL(store->window_opened());
+        auto pinned_work = TRY_OR_FAIL(store->tab_opened({ .window_id = window, .initial_url = parse_url("https://work.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = work }));
+        (void)TRY_OR_FAIL(store->tab_opened({ .window_id = window, .initial_url = parse_url("https://default.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No }));
+        (void)TRY_OR_FAIL(store->tab_opened({ .window_id = window, .initial_url = parse_url("https://bank.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::Yes, .container_id = banking }));
+        TRY_OR_FAIL(store->tab_pinned_changed(pinned_work, true));
+        quit_cleanly(*store, { window });
+    }
+
+    {
+        auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::Everything, make_allow_both()));
+        auto plan = store->take_launch_plan();
+        EXPECT_EQ(plan.size(), 1uz);
+        EXPECT_EQ(plan[0].tabs.size(), 3uz);
+        EXPECT_EQ(plan[0].active_tab_index, 2);
+        EXPECT_EQ(plan[0].tabs[0].url.serialize(), "https://work.example/"sv);
+        EXPECT(plan[0].tabs[0].pinned);
+        EXPECT_EQ(plan[0].tabs[0].container_id, Optional<ContainerId> { work });
+        EXPECT_EQ(plan[0].tabs[1].url.serialize(), "https://default.example/"sv);
+        EXPECT(!plan[0].tabs[1].container_id.has_value());
+        EXPECT_EQ(plan[0].tabs[2].url.serialize(), "https://bank.example/"sv);
+        EXPECT_EQ(plan[0].tabs[2].container_id, Optional<ContainerId> { banking });
+        quit_cleanly(*store, { plan[0].window_id });
+    }
+
+    // PinnedOnly restores the pinned container tab into the launch plan and moves the rest into a closed unit with
+    // their container ids intact.
+    auto pinned_store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::PinnedOnly, make_allow_both()));
+    auto pinned_plan = pinned_store->take_launch_plan();
+    EXPECT_EQ(pinned_plan.size(), 1uz);
+    EXPECT_EQ(pinned_plan[0].tabs.size(), 1uz);
+    EXPECT_EQ(pinned_plan[0].tabs[0].container_id, Optional<ContainerId> { work });
+
+    auto closed = TRY_OR_FAIL(pinned_store->take_most_recently_closed());
+    EXPECT(closed.has_value());
+    EXPECT_EQ(closed->tabs.size(), 2uz);
+    EXPECT(!closed->tabs[0].container_id.has_value());
+    EXPECT_EQ(closed->tabs[1].container_id, Optional<ContainerId> { banking });
+}
+
+TEST_CASE(v18_missing_container_tab_is_dropped_on_restore)
+{
+    auto database = create_session_database();
+    auto kept = ContainerId::generate();
+    auto deleted = ContainerId::generate();
+
+    {
+        auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::Everything));
+        auto mixed_window = TRY_OR_FAIL(store->window_opened());
+        (void)TRY_OR_FAIL(store->tab_opened({ .window_id = mixed_window, .initial_url = parse_url("https://deleted.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = deleted }));
+        (void)TRY_OR_FAIL(store->tab_opened({ .window_id = mixed_window, .initial_url = parse_url("https://default.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No }));
+        (void)TRY_OR_FAIL(store->tab_opened({ .window_id = mixed_window, .initial_url = parse_url("https://kept.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::Yes, .container_id = kept }));
+
+        auto deleted_only_window = TRY_OR_FAIL(store->window_opened());
+        (void)TRY_OR_FAIL(store->tab_opened({ .window_id = deleted_only_window, .initial_url = parse_url("https://gone.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::Yes, .container_id = deleted }));
+
+        quit_cleanly(*store, { mixed_window, deleted_only_window });
+    }
+
+    auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::Everything, [&](ContainerId const& id) { return id == kept; }));
+    auto plan = store->take_launch_plan();
+
+    // The deleted-container-only window is dropped rather than restored empty or in the default session.
+    EXPECT_EQ(plan.size(), 1uz);
+    EXPECT_EQ(plan[0].tabs.size(), 2uz);
+    EXPECT_EQ(plan[0].active_tab_index, 1);
+    EXPECT_EQ(plan[0].tabs[0].url.serialize(), "https://default.example/"sv);
+    EXPECT(!plan[0].tabs[0].container_id.has_value());
+    EXPECT_EQ(plan[0].tabs[1].url.serialize(), "https://kept.example/"sv);
+    EXPECT_EQ(plan[0].tabs[1].container_id, Optional<ContainerId> { kept });
+    EXPECT_EQ(select_i64(*database, "SELECT COUNT(*) FROM SessionTabs;"_string), 2);
+}
+
+TEST_CASE(v18_missing_container_tab_is_dropped_from_closed_and_recovery_units)
+{
+    auto database = create_session_database();
+    auto kept = ContainerId::generate();
+    auto deleted_before_restart = ContainerId::generate();
+    auto deleted_live = ContainerId::generate();
+
+    {
+        auto store = TRY_OR_FAIL(SessionStore::create(*database));
+        auto window = TRY_OR_FAIL(store->window_opened());
+        auto closed_deleted = TRY_OR_FAIL(store->tab_opened({ .window_id = window, .initial_url = parse_url("https://closed-deleted.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = deleted_before_restart }));
+        auto closed_live = TRY_OR_FAIL(store->tab_opened({ .window_id = window, .initial_url = parse_url("https://closed-live.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = deleted_live }));
+        TRY_OR_FAIL(store->tab_closed({ .tab_id = closed_deleted, .closed_at = UnixDateTime::from_seconds_since_epoch(100) }));
+        TRY_OR_FAIL(store->tab_closed({ .tab_id = closed_live, .closed_at = UnixDateTime::from_seconds_since_epoch(200) }));
+
+        // Leave the window open with one deleted-container tab, one default tab, and one kept-container tab (active).
+        (void)TRY_OR_FAIL(store->tab_opened({ .window_id = window, .initial_url = parse_url("https://open-deleted.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = deleted_before_restart }));
+        (void)TRY_OR_FAIL(store->tab_opened({ .window_id = window, .initial_url = parse_url("https://open-default.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No }));
+        (void)TRY_OR_FAIL(store->tab_opened({ .window_id = window, .initial_url = parse_url("https://open-kept.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::Yes, .container_id = kept }));
+        auto corrupt = TRY_OR_FAIL(store->tab_opened({ .window_id = window, .initial_url = parse_url("https://corrupt.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No }));
+        TRY_OR_FAIL(database->execute_raw(ByteString::formatted("UPDATE SessionTabs SET container_id = 'not-a-uuid' WHERE id = {};", corrupt)));
+    }
+
+    bool live_container_exists = true;
+    auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::None, [&](ContainerId const& id) {
+        if (id == kept)
+            return true;
+        if (id == deleted_live)
+            return live_container_exists;
+        return false;
+    }));
+
+    // Startup recovery under None dropped both the deleted-before-restart tab and the corrupt container_id tab,
+    // leaving the default tab and the kept container tab (active at index 1).
+    auto recovered = TRY_OR_FAIL(store->take_most_recently_closed());
+    EXPECT(recovered.has_value());
+    EXPECT_EQ(recovered->tabs.size(), 2uz);
+    EXPECT_EQ(recovered->active_tab_index, 1);
+    EXPECT_EQ(recovered->tabs[0].active_url.serialize(), "https://open-default.example/"sv);
+    EXPECT(!recovered->tabs[0].container_id.has_value());
+    EXPECT_EQ(recovered->tabs[1].active_url.serialize(), "https://open-kept.example/"sv);
+    EXPECT_EQ(recovered->tabs[1].container_id, Optional<ContainerId> { kept });
+
+    // Only the live-container closed tab remains; the deleted-before-restart closed tab was dropped at startup.
+    EXPECT(store->has_closed_units());
+    EXPECT_EQ(store->recently_closed_units(10).size(), 1uz);
+
+    // Deleting the remaining container live drops its closed tab so it cannot be reopened in another session.
+    live_container_exists = false;
+    EXPECT(!store->has_closed_units());
+    EXPECT(store->recently_closed_units(10).is_empty());
+    EXPECT(!TRY_OR_FAIL(store->take_most_recently_closed()).has_value());
 }

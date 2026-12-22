@@ -810,6 +810,10 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     m_hub_connection->did_initialize(move(state.new_tab_page_override));
 
     m_settings = adopt_own(*new WebView::Settings(WebView::Settings::create_from_json(state.settings_json)));
+    // NB: Startup session recovery drops tabs of containers that are gone or pending delete (SPEC V18), so the UI's
+    //     container list must be populated from the Hub before the session store runs recovery.
+    auto container_state = m_hub_connection->container_state();
+    RemoteContainers::the().set_state(container_state.take_containers(), container_state.take_site_assignments(), container_state.is_read_only());
     create_session_store(state.data_directory, state.persists_sessions);
     create_history_store(state.data_directory, state.uses_sql_database);
     m_bookmark_store = make<BookmarkStore>(BookmarkStore::create(LexicalPath::join(state.config_directory, "Bookmarks.json"sv).string(), *m_favicon_store));
@@ -838,8 +842,6 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
 
     RemoteDownloads::the().set_has_detached_downloads(state.has_detached_downloads);
     RemoteDownloads::the().set_downloads(state.downloads);
-    auto container_state = m_hub_connection->container_state();
-    RemoteContainers::the().set_state(container_state.take_containers(), container_state.take_site_assignments(), container_state.is_read_only());
 
     initialize_platform_actions({
         .user_agent = move(state.user_agent),
@@ -1497,19 +1499,24 @@ SessionLaunchPolicy Application::launch_restore_policy() const
 
 void Application::create_session_store(ByteString const& data_directory, bool persists_sessions)
 {
+    auto make_container_availability = []() -> SessionStore::ContainerAvailability {
+        return [](WebView::ContainerId const& container_id) {
+            return RemoteContainers::the().container_for(container_id).has_value();
+        };
+    };
     auto session_store = [&]() -> ErrorOr<NonnullOwnPtr<SessionStore>> {
         if (!persists_sessions)
-            return SessionStore::create();
+            return SessionStore::create(make_container_availability());
 
         // Fall back without modifying the existing Sessions database.
         auto session_database = TRY(Database::Database::create(data_directory, "Sessions"sv, { .foreign_keys = Database::Database::ForeignKeys::Yes }));
         if (TRY(SessionStore::migrate_schema(session_database)) != Database::MigrationOutcome::Success)
             return Error::from_string_literal("Sessions database was created by a newer Ladybird version");
-        return SessionStore::create(session_database, launch_restore_policy());
+        return SessionStore::create(session_database, launch_restore_policy(), make_container_availability());
     }();
     if (session_store.is_error()) {
         dbgln("Sessions will not be persisted this session: {}", session_store.error());
-        m_session_store = SessionStore::create();
+        m_session_store = SessionStore::create(make_container_availability());
     } else {
         m_session_store = session_store.release_value();
     }
@@ -1517,6 +1524,9 @@ void Application::create_session_store(ByteString const& data_directory, bool pe
     m_session_store->on_closed_units_changed = [this] {
         on_recently_closed_entries_changed();
     };
+    QObject::connect(&RemoteContainers::the(), &RemoteContainers::containers_changed, qApp, [this] {
+        on_recently_closed_entries_changed();
+    });
 
 #if !defined(AK_OS_WINDOWS)
     // A run stopped by SIGINT or SIGTERM ends like a quit, rather than like a crash: It saves the session, leaves its
@@ -1687,13 +1697,29 @@ BrowserWindow* Application::restore_previous_session(WindowConfiguration const& 
     BrowserWindow* frontmost_window = nullptr;
     for (size_t i = 0; i < plan.size(); ++i) {
         auto const& restored = plan[i];
+        Vector<RestoredSessionTab> restorable_tabs;
+        Optional<size_t> active_tab;
+        for (size_t tab_index = 0; tab_index < restored.tabs.size(); ++tab_index) {
+            auto const& tab = restored.tabs[tab_index];
+            if (tab.container_id.has_value() && !RemoteContainers::the().container_for(*tab.container_id).has_value())
+                continue;
+            if (static_cast<i64>(tab_index) == restored.active_tab_index)
+                active_tab = restorable_tabs.size();
+            restorable_tabs.append(tab);
+        }
+        if (restorable_tabs.is_empty())
+            continue;
+        auto active_tab_index = active_tab.has_value()
+            ? static_cast<i64>(*active_tab)
+            : clamp<i64>(restored.active_tab_index, 0, static_cast<i64>(restorable_tabs.size() - 1));
+
         // The plan lists the frontmost window last, and opening the windows in that order leaves it on top.
         auto configuration = restored.geometry.has_value()
             ? window_configuration_for(*restored.geometry)
             : (i == plan.size() - 1 ? frontmost_window_configuration : configuration_for_new_window());
 
         auto* window = new BrowserWindow({}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::No, {}, restored.window_id);
-        window->restore_tabs(restored.tabs, restored.active_tab_index);
+        window->restore_tabs(restorable_tabs, active_tab_index);
         present_window(*window, configuration, ShowWindow::Yes);
         frontmost_window = window;
     }
@@ -1936,6 +1962,29 @@ Tab* Application::reopen_recently_closed_tab(BrowserWindow* target_window, Optio
 
     auto unit = closed_unit.value().release_value();
 
+    Vector<ClosedSessionTab> restorable_tabs;
+    Optional<size_t> active_tab;
+    for (size_t i = 0; i < unit.tabs.size(); ++i) {
+        auto& closed_tab = unit.tabs[i];
+        if (closed_tab.container_id.has_value()) {
+            if (is_private == WebView::IsPrivate::Yes || !RemoteContainers::the().container_for(*closed_tab.container_id).has_value())
+                continue;
+        }
+        if (static_cast<i64>(i) == unit.active_tab_index)
+            active_tab = restorable_tabs.size();
+        restorable_tabs.append(move(closed_tab));
+    }
+    if (restorable_tabs.is_empty()) {
+        update_reopen_recently_closed_actions();
+        if (auto* hub = HubConnection::the_if_connected(); hub && is_private == WebView::IsPrivate::No)
+            hub->async_closed_tabs_changed();
+        return nullptr;
+    }
+    unit.tabs = move(restorable_tabs);
+    unit.active_tab_index = active_tab.has_value()
+        ? static_cast<i64>(*active_tab)
+        : clamp<i64>(unit.active_tab_index, 0, static_cast<i64>(unit.tabs.size() - 1));
+
     auto* window = target_window;
     bool restoring_to_source_window = false;
     if (!unit.was_window && unit.source_window_id.has_value()) {
@@ -1964,7 +2013,10 @@ Tab* Application::reopen_recently_closed_tab(BrowserWindow* target_window, Optio
         Optional<SessionStore::ReopenedTab> reopened;
         if (closed_tab.tab_id.has_value())
             reopened = SessionStore::ReopenedTab { .unit_id = unit.id, .tab_id = *closed_tab.tab_id, .active_url = closed_tab.active_url, .current_used_step_index = closed_tab.current_used_step_index };
-        auto& tab = window->create_new_tab(Web::HTML::ActivateTab::No, location, move(reopened));
+        auto session_key = closed_tab.container_id.has_value()
+            ? WebView::SessionKey { *closed_tab.container_id }
+            : WebView::session_key_for(is_private);
+        auto& tab = window->create_new_tab(Web::HTML::ActivateTab::No, location, move(reopened), move(session_key));
         if (next_insertion_index.has_value())
             ++*next_insertion_index;
 

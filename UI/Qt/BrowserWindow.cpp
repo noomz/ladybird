@@ -998,16 +998,28 @@ void BrowserWindow::open_history_entry_in_new_tab(Tab& source_tab, int delta, We
 
 void BrowserWindow::restore_tabs(Vector<RestoredSessionTab> const& tabs, i64 active_tab_index)
 {
-    if (tabs.is_empty())
+    Vector<RestoredSessionTab const*> restorable_tabs;
+    Optional<size_t> active_tab;
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        auto const& tab = tabs[i];
+        if (tab.container_id.has_value()) {
+            if (m_is_private == WebView::IsPrivate::Yes || !RemoteContainers::the().container_for(*tab.container_id).has_value())
+                continue;
+        }
+        if (static_cast<i64>(i) == active_tab_index)
+            active_tab = restorable_tabs.size();
+        restorable_tabs.append(&tab);
+    }
+    if (restorable_tabs.is_empty())
         return;
 
     // The first tab a strip gets becomes its current tab, so the active tab goes in first, at what's then index 0, and
     // every other tab goes in around it at its own index.
-    auto active_index = static_cast<size_t>(clamp<i64>(active_tab_index, 0, static_cast<i64>(tabs.size()) - 1));
-    create_restored_tab(tabs[active_index], 0, false);
-    for (size_t i = 0; i < tabs.size(); ++i) {
+    auto active_index = active_tab.value_or(static_cast<size_t>(clamp<i64>(active_tab_index, 0, static_cast<i64>(restorable_tabs.size()) - 1)));
+    create_restored_tab(*restorable_tabs[active_index], 0, false);
+    for (size_t i = 0; i < restorable_tabs.size(); ++i) {
         if (i != active_index)
-            create_restored_tab(tabs[i], static_cast<int>(i), !tabs[i].pinned);
+            create_restored_tab(*restorable_tabs[i], static_cast<int>(i), !restorable_tabs[i]->pinned);
     }
 }
 
@@ -1044,6 +1056,12 @@ QIcon BrowserWindow::favicon_for_unloaded_tab(URL::URL const& url, Optional<WebV
 
 Tab& BrowserWindow::create_restored_tab(RestoredSessionTab const& restored, int index, bool defer)
 {
+    auto session_key = restored.container_id.has_value()
+        ? WebView::SessionKey { *restored.container_id }
+        : WebView::session_key_for(m_is_private);
+    // NB: Private windows never restore container tabs (SPEC V10, V18).
+    VERIFY(WebView::is_private(session_key) == m_is_private);
+
     if (defer) {
         // Until the tab loads, it shows what browsing history knows about its page.
         auto entry = history_entry_for_url(restored.url);
@@ -1055,9 +1073,7 @@ Tab& BrowserWindow::create_restored_tab(RestoredSessionTab const& restored, int 
             .history = {},
             .discarded_tab_state_id = {},
             .first_load = {},
-            // NB: The session store keeps no container of a tab until SPEC T33, so a restored tab is in the session of
-            //     the window's privacy.
-            .session_key = WebView::session_key_for(m_is_private),
+            .session_key = AK::move(session_key),
         };
         auto* tab = new Tab(this, AK::move(deferred_tab));
         tab->set_pinned(restored.pinned);
@@ -1067,7 +1083,7 @@ Tab& BrowserWindow::create_restored_tab(RestoredSessionTab const& restored, int 
         return *tab;
     }
 
-    auto* tab = new Tab(this);
+    auto* tab = new Tab(this, {}, AK::move(session_key));
     // The tab already has a row, so initialize_tab() doesn't register a new one.
     tab->set_session_tab_id(restored.tab_id);
     tab->set_pinned(restored.pinned);
@@ -1257,12 +1273,16 @@ void BrowserWindow::initialize_tab(Tab* tab, Optional<SessionStore::ReopenedTab>
 
     if (m_session_window_id.has_value() && !tab->session_tab_id().has_value()) {
         auto insertion_index = tab_index(tab);
+        Optional<WebView::ContainerId> container_id;
+        if (auto const* id = tab->session_key().get_pointer<WebView::ContainerId>())
+            container_id = *id;
         SessionStore::TabOpened opened {
             .window_id = m_session_window_id,
             // NB: A tab that hasn't loaded reports no history, so the session store knows its page only from here.
             .initial_url = reopened.has_value() ? reopened->active_url : (tab->is_loaded() && !tab->view().deferred_first_load().has_value() ? URL::URL {} : tab->url()),
             .insertion_index = insertion_index >= 0 ? Optional<i64> { insertion_index } : Optional<i64> {},
             .is_active = m_current_tab == tab ? SessionStore::IsActive::Yes : SessionStore::IsActive::No,
+            .container_id = AK::move(container_id),
         };
         auto session_tab_id = session().tab_opened(AK::move(opened), AK::move(reopened));
         if (session_tab_id.is_error())

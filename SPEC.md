@@ -141,7 +141,7 @@ T32|x|shortcuts Ctrl+Shift+1…9,0 → new tab in container n|I.ui-qt,V24
 ### P5 session restore
 
 id|status|task|cites
-T33|.|Sessions DB `container_id` column + migration; restore into container; missing → drop per V18. TestSessionStore|I.sessions-db,V18
+T33|x|Sessions DB `container_id` column + migration; restore into container; missing → drop per V18. TestSessionStore|I.sessions-db,V18
 
 ### P6 management page
 
