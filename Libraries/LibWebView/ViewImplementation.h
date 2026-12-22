@@ -365,6 +365,13 @@ public:
     void did_request_certificate_warning(Badge<WebContentPage>, Web::HTML::CrossProcessId document_state_id);
     Optional<CertificateWarning> const& certificate_warning() const { return m_certificate_warning; }
     void answer_certificate_warning(Badge<CertificateUI>, URL::URL const& url, StringView fingerprint, bool trust);
+
+    // Shown by about:container-confirm when a site is to open in its container only once the user confirms it.
+    void ask_to_open_in_container(Badge<NavigationParamsCreation>, URL::URL, SiteAssignment, ContainerNavigation, Optional<Utf16String> navigation_id, Web::Bindings::NavigationHistoryBehavior);
+    ContainerConfirmation const* container_confirmation() const;
+    void answer_container_confirmation(Badge<ContainerConfirmUI>, StringView token, ContainerConfirmationAnswer, bool remember);
+    bool has_declined(SiteAssignment const&) const;
+
     void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab);
     void open_url_in_new_window(URL::URL const&, IsPrivate);
     // Opens a blank tab that an extension asked for from this view: one of the application's, or a view of this view's
@@ -815,7 +822,7 @@ public:
     Function<void()> on_ready_to_paint;
     Function<void(TabPerformanceStats const&)> on_performance_stats;
     Function<void(Compositing::CompositorLayersDescription const&)> on_compositor_layers_change;
-    Function<void(URL::URL const&, ContainerId const&, ContainerNavigation)> on_reopen_in_container;
+    Function<void(URL::URL const&, SessionKey const&, ContainerNavigation)> on_reopen_in_container;
     Function<String(Web::HTML::ActivateTab, Web::HTML::WebViewHints, CanonicalTraversable&)> on_new_web_view;
     Function<void()> on_activate_tab;
     // Makes the tab the current tab of its window, and brings the window to the front.
@@ -1083,6 +1090,8 @@ protected:
     void did_not_activate_history_traversal_load();
     void notify_load_finish();
     void notify_session_history_changed();
+    URL::URL url_to_restore(URL::URL const&) const;
+    void replace_container_confirmations(Vector<Web::HTML::SessionHistoryEntryDescriptor>&) const;
     enum class SessionHistoryDumpMode {
         IfDebuggingEnabled,
         Always,
@@ -1413,6 +1422,8 @@ protected:
     Optional<NavigationToRetry> m_last_stopped_navigation;
 
     Optional<CertificateWarning> m_certificate_warning;
+    // The container of each site that the user chose not to use in this tab, by host key.
+    HashMap<String, ContainerId> m_declined_assignments;
     Optional<Web::HTML::CrossProcessId> m_error_document_to_retry_after_certificate_settings_change;
     Optional<BrowsingSession::CertificateException> m_declined_certificate;
 

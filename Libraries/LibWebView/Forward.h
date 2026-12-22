@@ -42,6 +42,8 @@ class CanonicalWindow;
 class CaptureAuthorizer;
 class CompositorClient;
 class CompositorPresentationClient;
+class ContainerConfirmations;
+class ContainerConfirmUI;
 class ContainerId;
 class ContainerRegistry;
 class ContainerSessions;
@@ -110,6 +112,7 @@ class WebWorkerClient;
 class WebUI;
 
 struct Container;
+struct ContainerConfirmation;
 struct BrowserOptions;
 struct NavigationFrame;
 struct NavigationParams;
@@ -126,6 +129,7 @@ struct WebContentOptions;
 class WebContentPage;
 
 enum class AllowPOST : u8;
+enum class ContainerConfirmationAnswer : u8;
 enum class IsPrivate : u8;
 enum class MayReadLocalFile : u8;
 enum class ProfileOwnership : u8;

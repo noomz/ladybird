@@ -1209,6 +1209,45 @@ TEST_CASE(v5_v11_assigned_navigation_reopens_only_the_target_url_in_a_fresh_view
     EXPECT(QTest::qWaitFor([&] { return !window.container_state().site_assignments.contains_slow(assignment); }));
 }
 
+TEST_CASE(v20_v24_confirm_page_replaces_the_tab_only_with_the_answer)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto containers = window.container_state().containers;
+    VERIFY(containers.size() >= 2);
+    auto& hub = HubConnection::the();
+    WebView::SiteAssignment assignment { .host_key = "127.0.0.1:1"_string, .container = containers.first().id, .never_ask = false };
+    hub.async_set_site_assignment(assignment.host_key, assignment.container, false);
+    VERIFY(QTest::qWaitFor([&] { return window.container_state().site_assignments.contains_slow(assignment); }));
+
+    auto target = URL::Parser::basic_parse("http://127.0.0.1:1/confirmed?query"sv).release_value();
+    auto open_and_answer = [&](WebView::SessionKey const& opened_in, StringView button) {
+        window.open_new_tab(BrowserWindow::TabLocation::end(), opened_in);
+        QPointer<Tab> asking_tab = window.current_tab();
+        auto tab_count = window.tab_count();
+        asking_tab->navigate(target);
+        VERIFY(QTest::qWaitFor([&] { return asking_tab && asking_tab->title() == "Open in Container" && !asking_tab->view().is_loading(); }));
+        EXPECT(!asking_tab->view().url().serialize().contains("127.0.0.1"sv));
+        EXPECT(session_in_hub(*asking_tab) == opened_in);
+        auto history = asking_tab->view().session_history_snapshot().release_value();
+        for (auto const& entry : history.entries)
+            EXPECT(!entry.url.serialize().contains("container-confirm"sv));
+
+        auto script = MUST(String::formatted("javascript:void setInterval(() => {{ if (!document.querySelector('main').hidden) document.querySelector('%23{}').click(); }}, 10)", button));
+        asking_tab->view().load(URL::Parser::basic_parse(script).release_value());
+        VERIFY(QTest::qWaitFor([&] { return !asking_tab && window.view().url() == target && !window.view().is_loading(); }));
+        EXPECT_EQ(window.tab_count(), tab_count);
+    };
+
+    open_and_answer(WebView::DefaultSession {}, "assigned"sv);
+    EXPECT(session_in_hub(*window.current_tab()) == WebView::SessionKey { containers.first().id });
+    open_and_answer(containers.last().id, "none"sv);
+    EXPECT(session_in_hub(*window.current_tab()) == WebView::SessionKey { WebView::DefaultSession {} });
+    EXPECT(window.container_state().site_assignments.contains_slow(assignment));
+
+    hub.async_remove_site_assignment(assignment.host_key);
+    EXPECT(QTest::qWaitFor([&] { return !window.container_state().site_assignments.contains_slow(assignment); }));
+}
+
 TEST_CASE(v10_private_tabs_stay_private_when_a_site_is_assigned)
 {
     auto& regular = Application::the().new_window({ URL::about_blank() });

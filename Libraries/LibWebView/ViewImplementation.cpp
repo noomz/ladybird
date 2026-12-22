@@ -280,6 +280,8 @@ ViewImplementation::~ViewImplementation()
 
     if (m_top_level_traversable)
         CanonicalTraversable::remove_from_user_agent_top_level_traversable_set(*m_top_level_traversable);
+
+    Application::the().container_confirmations().remove_view(view_id());
     session().remove_browsing_owner();
 }
 
@@ -1416,6 +1418,8 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
         start_browser_ui_load_timer();
     }
     auto navigation_id = navigation.navigation_id;
+    if (chain.has_value() && chain->declined_assignment.has_value())
+        m_declined_assignments.set(chain->declined_assignment->host_key, chain->declined_assignment->container);
     traversable().begin_navigation(move(navigation), move(initiator));
     if (chain.has_value()) {
         if (auto admitted = traversable().navigation_with_id(navigation_id))
@@ -5976,8 +5980,10 @@ void ViewImplementation::reconstruct_current_session_history_entry_with_history_
 SessionHistorySnapshot ViewImplementation::session_history_snapshot() const
 {
     auto const& session_history = traversable().session_history();
+    auto entries = session_history.entries();
+    replace_container_confirmations(entries);
     return SessionHistorySnapshot {
-        .entries = session_history.entries(),
+        .entries = move(entries),
         .used_steps = session_history.used_steps(),
         .current_used_step_index = session_history.current_used_step_index(),
         .document_states_holding_local_file_content = session_history.document_states_holding_local_file_content(),
@@ -6199,7 +6205,7 @@ void ViewImplementation::notify_session_history_changed()
     if (!m_reports_session_history)
         return;
     auto history = session_history_snapshot();
-    auto url = traversable().session_history().current_entry().url;
+    auto url = url_to_restore(traversable().session_history().current_entry().url);
     if (m_records_reported_session_history_for_testing)
         m_reported_session_history_for_testing = ReportedSessionHistory { history, url };
     did_change_session_history(history, url);

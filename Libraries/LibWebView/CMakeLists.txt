@@ -25,6 +25,7 @@ set(SOURCES
     CompositorClient.cpp
     CompositorPresentationClient.cpp
     Container.cpp
+    ContainerConfirmation.cpp
     ContainerIPC.cpp
     ContainerNavigation.cpp
     ContainerRegistry.cpp
@@ -152,6 +153,7 @@ set(SOURCES
     WebUI/AboutUI.cpp
     WebUI/ApplicationWebUI.cpp
     WebUI/CertificateUI.cpp
+    WebUI/ContainerConfirmUI.cpp
     WebUI/ContainersUI.cpp
     WebUI/CrashReportsUI.cpp
     WebUI/ExtensionsUI.cpp

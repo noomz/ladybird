@@ -2916,6 +2916,13 @@ void CanonicalTraversable::finalize_a_cross_document_navigation(HistoryOperation
         return;
     }
 
+    // NB: A restored tab displays its initial about:blank, which its restored history does not hold, until one of its
+    //     entries is loaded. If that load was canceled, the next navigation replaces the entry the tab was to display.
+    if (entry_to_replace && navigable->is_top_level_traversable() && navigable->active_document().is_initial_about_blank()
+        && !any_of(*target_entries, [&](auto const& entry) { return entry.ptr() == entry_to_replace.ptr(); })) {
+        entry_to_replace = m_session_history.current_entry();
+    }
+
     // 9. If entryToReplace is null:
     if (!entry_to_replace) {
         // 1. Clear the forward session history of traversable.

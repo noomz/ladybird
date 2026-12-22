@@ -8,6 +8,7 @@
 
 #include <AK/Utf16String.h>
 #include <AK/Vector.h>
+#include <LibWebView/SiteAssignment.h>
 #include <LibWebView/SessionKey.h>
 
 namespace WebView {
@@ -17,8 +18,11 @@ struct WEBVIEW_API ContainerNavigation {
     Utf16String chain_id;
     Vector<ContainerId> reopened_in {};
     bool explicit_session { false };
+    // The assignment the user chose not to follow on the confirm page. The view that loads the URL remembers it.
+    Optional<SiteAssignment> declined_assignment {};
 
-    Optional<ContainerId> target_for(SessionKey const&, URL::URL const&, StringView method, bool has_body) const;
+    // The assignment that has the navigation leave the current session, directly or once the user confirms it.
+    Optional<SiteAssignment> assignment_to_follow(SessionKey const&, URL::URL const&, StringView method, bool has_body) const;
 };
 
 }

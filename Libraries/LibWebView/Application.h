@@ -60,6 +60,7 @@
 #include <LibWebView/BlobURLStore.h>
 #include <LibWebView/BrowserProcess.h>
 #include <LibWebView/BrowsingSession.h>
+#include <LibWebView/ContainerConfirmation.h>
 #include <LibWebView/SessionKey.h>
 #include <LibWebView/SiteAssignment.h>
 #include <LibWebView/DownloadStore.h>
@@ -394,6 +395,7 @@ public:
     static ErrorOr<void> remove_assignment(StringView host_key, Optional<ContainerId> expected_container = {});
     // A containers file that could not be read is left alone, and nothing is changed until it is fixed.
     static bool containers_are_read_only();
+    ContainerConfirmations& container_confirmations() { return m_container_confirmations; }
     // Called after each change to the containers or their sites, also one that another browser on the profile made and
     // this one read, and when they become read-only.
     Function<void()> on_containers_changed;
@@ -1080,6 +1082,7 @@ private:
     RefPtr<BrowsingSession> m_default_session;
     WeakPtr<BrowsingSession> m_private_session;
     OwnPtr<ContainerSessions> m_container_sessions;
+    ContainerConfirmations m_container_confirmations;
     struct WebContentExitWait {
         WeakPtr<BrowsingSession> session;
         Function<void()> done;

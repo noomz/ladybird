@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="color-scheme" content="light dark" />
+        <title>Open in Container</title>
+        <link rel="stylesheet" type="text/css" href="resource://ladybird/ladybird.css" />
+        <link rel="stylesheet" type="text/css" href="resource://ladybird/about-pages/webui.css" />
+        <style>
+            body {
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                min-height: 100vh;
+                max-width: none;
+                padding: 24px;
+                font-size: 15px;
+                text-align: center;
+            }
+
+            main {
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                gap: 16px;
+                max-width: min(100%, 560px);
+                overflow-wrap: anywhere;
+            }
+
+            svg {
+                width: 48px;
+                height: 48px;
+            }
+
+            h1 {
+                margin: 0;
+                font-size: 24px;
+            }
+
+            p {
+                margin: 0;
+                line-height: 1.4;
+            }
+
+            .secondary {
+                color: var(--secondary-text-color);
+            }
+
+            .remember {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+            }
+
+            .buttons {
+                display: flex;
+                flex-wrap: wrap;
+                justify-content: center;
+                gap: 12px;
+                margin-top: 8px;
+            }
+
+            button:disabled {
+                opacity: 0.45;
+                cursor: default;
+            }
+
+            /* Match the light and dark tab colors in ContainerAppearance.cpp. */
+            [data-color="blue"] {
+                color: light-dark(#0866c6, #70b7ff);
+            }
+            [data-color="turquoise"] {
+                color: light-dark(#007974, #51d6cd);
+            }
+            [data-color="green"] {
+                color: light-dark(#287a29, #82d876);
+            }
+            [data-color="yellow"] {
+                color: light-dark(#987400, #ffdc5c);
+            }
+            [data-color="orange"] {
+                color: light-dark(#bc5400, #ffaa62);
+            }
+            [data-color="red"] {
+                color: light-dark(#c12d31, #ff8178);
+            }
+            [data-color="pink"] {
+                color: light-dark(#b9297b, #ff91cd);
+            }
+            [data-color="purple"] {
+                color: light-dark(#783bc2, #c3a0ff);
+            }
+
+            [hidden] {
+                display: none !important;
+            }
+        </style>
+    </head>
+    <body>
+        <main id="confirmation" hidden>
+            <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <h1>Open this site in <span class="assigned"></span>?</h1>
+            <p>You chose to open <strong id="host"></strong> in the container <strong class="assigned"></strong>.</p>
+            <p id="current" class="secondary"></p>
+            <label class="remember">
+                <input id="remember" type="checkbox" />
+                <span>Always open this site in <span class="assigned"></span> without asking</span>
+            </label>
+            <div class="buttons">
+                <button id="none" class="secondary-button" hidden>Open Without a Container</button>
+                <button id="stay" class="secondary-button"></button>
+                <button id="assigned" class="primary-button">Open in <span class="assigned"></span></button>
+            </div>
+        </main>
+        <main id="nothing" hidden>
+            <p class="secondary">There is nothing to confirm. Enter the address of the site again to open it.</p>
+        </main>
+        <script>
+            const element = id => document.getElementById(id);
+            // Answers name the page they were given on, so they cannot apply to one shown after it.
+            let token = null;
+
+            // Remembering applies to the assigned container only.
+            function update() {
+                element("assigned").disabled = !token;
+                element("stay").disabled = element("none").disabled = !token || element("remember").checked;
+            }
+
+            for (const choice of ["assigned", "stay", "none"]) {
+                element(choice).addEventListener("click", () => {
+                    if (!token) return;
+                    const remember = element("remember").checked;
+                    ladybird.sendMessage("answerContainerConfirmation", { token, choice, remember });
+                    token = null;
+                    update();
+                });
+            }
+            element("remember").addEventListener("change", update);
+
+            document.addEventListener("WebUIMessage", ({ detail: { name, data } }) => {
+                if (name !== "loadContainerConfirmation") return;
+                const assigned = data?.assigned;
+                token = assigned ? data.token : null;
+                element("confirmation").hidden = !token;
+                element("nothing").hidden = !!token;
+                if (!token) return;
+
+                for (const target of document.querySelectorAll("span.assigned, strong.assigned"))
+                    target.textContent = assigned.name;
+                element("host").textContent = data.host;
+                const icon = document.querySelector("svg");
+                icon.dataset.color = assigned.color;
+                icon.querySelector("path").setAttribute("d", assigned.iconPath);
+                element("current").textContent = data.current
+                    ? `This tab is in the container ${data.current.name}.`
+                    : "This tab is not in a container.";
+                element("stay").textContent = data.current ? `Stay in ${data.current.name}` : "Stay Without a Container";
+                element("none").hidden = !data.current;
+                update();
+                // Autofocus skips the initially hidden button.
+                element("assigned").focus();
+            });
+
+            document.addEventListener("WebUILoaded", () => ladybird.sendMessage("loadContainerConfirmation"));
+        </script>
+    </body>
+</html>

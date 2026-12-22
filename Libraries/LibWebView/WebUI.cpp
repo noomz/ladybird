@@ -13,6 +13,7 @@
 #include <LibWebView/WebUI/AboutUI.h>
 #include <LibWebView/WebUI/ApplicationWebUI.h>
 #include <LibWebView/WebUI/CertificateUI.h>
+#include <LibWebView/WebUI/ContainerConfirmUI.h>
 #include <LibWebView/WebUI/ContainersUI.h>
 #include <LibWebView/WebUI/CrashReportsUI.h>
 #include <LibWebView/WebUI/ExtensionsUI.h>
@@ -24,6 +25,7 @@ namespace WebView {
 static constexpr auto s_pages = to_array<WebUI::Page>({
     { "about"sv, "About URLs"sv, WebUI::PageType::Dynamic },
     { "certificate"sv, "Certificate Warning"sv, WebUI::PageType::Dynamic },
+    { "container-confirm"sv, "Open in Container"sv, WebUI::PageType::Dynamic },
     { "containers"sv, "Containers"sv, WebUI::PageType::Dynamic },
     { "crashes"sv, "Crash Reports"sv, WebUI::PageType::Dynamic },
     { "extensions"sv, "Extensions"sv, WebUI::PageType::Dynamic },
@@ -101,6 +103,8 @@ ErrorOr<RefPtr<WebUI>> WebUI::create(WebContentClient& client, Web::PageId page_
         web_ui = TRY(create_web_ui<AboutUI>(client, page_id, move(host)));
     else if (page->host == "certificate"sv)
         web_ui = TRY(create_web_ui<CertificateUI>(client, page_id, move(host)));
+    else if (page->host == "container-confirm"sv)
+        web_ui = TRY(create_web_ui<ContainerConfirmUI>(client, page_id, move(host)));
     else if (page->host == "containers"sv)
         web_ui = TRY(create_web_ui<ContainersUI>(client, page_id, move(host)));
     else if (page->host == "crashes"sv)

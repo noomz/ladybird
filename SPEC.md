@@ -46,7 +46,7 @@ Ladybird fork: per-tab containers = named, colored, persistent isolated Browsing
 - I.app-api: `Application` → `containers()`, `create_container`, `update_container`, `remove_container` (→ Promise<RemoveContainerResult{Removed,Deferred}>; error: unknown id, open view, read-only registry), `clear_container_data`, `session_for(SessionKey)`, `assignment_for(URL)`, `set_assignment`, `remove_assignment`. change notifications to UI.
 - I.hub-ipc: `Services/Hub/HubServer.ipc` NewViewRequest + `HubClient.ipc` `app_open_*` carry SessionKey. container registry list/CRUD/change msgs UI↔Hub.
 - I.webui: `about:containers` page (`Base/res/ladybird/about-pages/containers.html`) + `ContainersUI` handlers, pattern = `WebUI/SettingsUI.cpp` register_interfaces.
-- I.confirm-page: `about:container-confirm?token=<t>`. token = single-use, opaque, bound to (view, session, target URL), held in Application; ⊥ raw URL in page URL. → open in assigned / stay in current / open w/o container; checkbox remember → never_ask.
+- I.confirm-page: `about:container-confirm?token=<t>`. token = single-use, opaque, bound to (view, session, target URL), held in Application; ⊥ raw URL in page URL. → open in assigned / stay in current / open w/o container; checkbox remember → never_ask. stay / w/o container → view that loads target remembers (host_key, assigned container) in memory: later loads there ⊥ ask again; ⊥ persisted, ⊥ suppress never_ask reopen.
 - I.ui-qt: File ▸ New Container Tab ▸; long-press/right-click new-tab button → container menu; link ctx menu Open Link in New Container Tab ▸; tab ctx menu Reopen in Container ▸; URL-bar container label + "Always open this site in…"; Ctrl+Shift+1…9,0 → new tab in container n; tab color line.
 - I.sessions-db: `UI/Qt/SessionStore` Sessions DB: tab row gains nullable `container_id`; `RestoredSessionTab.container_id: Optional<ContainerId>`.
 - I.download: `WebView::Download` carries SessionKey; `FileDownloader` resolves RequestServer by session, ⊥ IsPrivate (`FileDownloader.cpp:252,641`, `.h:66,104-132`).
@@ -74,11 +74,11 @@ V16: redirect guard keyed by navigation chain id (carried across V11 reopen), �
 V17: ∀ container tab → tab color line + URL-bar label w/ name + icon. default tab → none.
 V18: restore: container tab → reopens in same container. container gone or ∈ pending_delete → tab dropped, ⊥ reopened in other session.
 V19: ∀ code looping "default + private" sessions → iterate ∀ live sessions incl containers: site-data part of `clear_browsing_data`, forgotten-extension site clear (`clear_site_data_of_forgotten_extensions` + `clear_cache_of_site` per session), permission expiry (schedule + `run_expiry`). `clear_browsing_data` site data + size estimate (`estimate_browsing_data_size_accessed_since`) also cover dormant containers: id ∈ containers, ∉ pending_delete, `<data>/Containers/<id>/` exists → load its session, ⊥ create dir (= RequestServerManager `clear_cache` already reaching dormant container caches). size estimate ⊥ private session (unchanged). global permission defaults (`update_permission_defaults` → `set_global_default`) + OS geolocation denial (`set_os_denies_geolocation`) → ∀ live container session, at creation + on each change (private session follows default via ordinary link, unchanged). SettingsUI site-permission views stay default session only (= "No Container"); container site permissions → about:containers (T35). DevTools `Application::clear_storage` already per `view.session()`. [test: v19_container_session_follows_global_permission_defaults, v19_clear_browsing_data_reaches_container_sessions, v19_permission_expiry_runs_in_container_sessions]
-V20: assigned-site reopen: confirm page URL ⊥ in history.
+V20: assigned-site reopen: confirm page URL ⊥ in history (HistoryStore, saved tab snapshot + saved tab URL: target URL instead). restored tab w/ assigned entry → asks again w/ new token, history length kept. [test: v20_*]
 V21: download from session S (start, retry, resume) → only S's RequestServers + cookies. [test: v21_download_uses_container_cookies]
 V22: extensions ⊥ observe container data until T46: `cookies.getAll`, `cookies.onChanged` (`Application.cpp:2834` stays default-only), webRequest (`ExtensionWebRequests::observed_events`), content scripts. [test: v22_container_cookie_hidden_from_extensions]
 V23: shared-profile mode → container IndexedDB + SW stores memory-only (= default, `Application.cpp:2808,2811`).
-V24: session choice precedence for new top-level load: explicit user pick (menu, shortcut, confirm page) > assignment (never_ask → direct, else confirm page) > isolate mode > opener inheritance (V6) > default. [test: v24_*]
+V24: session choice precedence for new top-level load: explicit user pick (menu, shortcut, confirm page) > assignment (never_ask → direct, else confirm page) > isolate mode > opener inheritance (V6) > default. answer on confirm page holds for its tab until tab closes or assignment changes (I.confirm-page). [test: v24_*]
 V25: ∀ cross-client filter or lookup (`client.is_private() ==/!=`, `view.is_private() !=`) compares session identity. `is_private()` kept only for privacy policy (UI, extension gating). enforced by `Meta/check-session-filters.py` allow-list, run in tests. [test: check_session_filters]
 V26: `session_for(ContainerId)` w/ unknown or pending_delete id → error. id check ! before any `create_persistent_session` call: factory + `Database::create` + `FileSystemStore::create` mkdir missing dirs. ⊥ create dir, ⊥ fall back to default session. callers (download retry, restore, IPC) surface error. [test: v26_retry_after_delete_fails_closed]
 V27: about:containers dialog reopened for B before A’s queued close event → B stays selected, actions target B. [test: v27_reopen_sites_before_close_event]
@@ -155,7 +155,7 @@ T36|x|page actions: clear data, delete w/ confirm dialog (shows open tab count)|
 
 id|status|task|cites
 T37|x|top-level navigation hook (CanonicalNavigable / Application): assigned host in other session → reopen per V11 + V24, w/ redirect chain guard + hop cap. tests: reopen, POST stays, redirect loop bounded|V12,V11,V10,V24,V16
-T38|.|confirm page w/ opaque token: assigned / stay / no container + remember → never_ask. confirm URL ⊥ history, ⊥ session restore|I.confirm-page,V20,V24
+T38|x|confirm page w/ opaque token: assigned / stay / no container + remember → never_ask. confirm URL ⊥ history, ⊥ session restore|I.confirm-page,V20,V24
 T39|.|URL-bar container menu: "Always open this site in…" toggle|I.ui-qt,I.site-assignment
 T40|-|redirect guard. merged into hook task above (guard must exist before first reopen)|V16
 T41|.|isolate mode: isolated container + unassigned host → reopen in default. test|V12,V11,V24
@@ -183,3 +183,4 @@ T51|-|sync containers + assignments. dropped: no account system|-
 id|date|cause|fix
 B1|2026-12-21|remove container right after its tab w/ page closed → rejected: tab's WebContent proc exits async, its client holds session → finish_removal sees ref_count > 1; T20/T25 tests used ViewWithoutPage only|V9
 B2|2026-12-22|queued Sites dialog close clears newly opened container selection → add site fails|V27
+B3|2026-12-22|restored tab shows initial about:blank ∉ restored history → Replace navigation after canceled restore load finds no entry to replace, dropped silently → confirm page never shows|V20

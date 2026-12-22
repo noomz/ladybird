@@ -205,6 +205,7 @@ if (NOT WIN32)
         TestColorPicker.cpp
         TestCompositorRelaunchFailure.cpp
         TestCompositorStartup.cpp
+        TestContainerConfirmation.cpp
         TestContainerNavigation.cpp
         TestContainerSessionsInApplication.cpp
         TestCrashOverlay.cpp

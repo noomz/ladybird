@@ -380,7 +380,7 @@ void View::forward_callbacks_to_ui(bool is_tab)
     }
 
     if (is_tab) {
-        on_reopen_in_container = [this](URL::URL const& url, WebView::ContainerId const& target, WebView::ContainerNavigation chain) {
+        on_reopen_in_container = [this](URL::URL const& url, WebView::SessionKey const& target, WebView::ContainerNavigation chain) {
             auto* ui = ConnectionFromUI::the();
             if (!ui)
                 return;

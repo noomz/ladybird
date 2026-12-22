@@ -23,6 +23,14 @@ using WebView::DefaultSession;
 using WebView::HeadlessWebView;
 using WebView::SessionKey;
 
+Optional<WebView::ContainerId> target_of(ContainerNavigation const& chain, SessionKey const& current, URL::URL const& url, StringView method, bool has_body)
+{
+    auto assignment = chain.assignment_to_follow(current, url, method, has_body);
+    if (!assignment.has_value())
+        return {};
+    return assignment->container;
+}
+
 Core::AnonymousBuffer load_theme()
 {
     return MUST(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
@@ -39,19 +47,21 @@ TEST_CASE(v10_v12_v24_only_eligible_assignments_override_the_current_session)
     auto url = URL::Parser::basic_parse("https://EXAMPLE.test:443/path"sv).release_value();
     ContainerNavigation chain;
     TRY_OR_FAIL(Application::set_assignment("example.test"sv, id, false));
-    EXPECT(!chain.target_for(DefaultSession {}, url, "GET"sv, false).has_value());
+    // The user confirms the first one, and the second one needs no answer.
+    EXPECT(chain.assignment_to_follow(DefaultSession {}, url, "GET"sv, false) == WebView::SiteAssignment { "example.test"_string, id, false });
     TRY_OR_FAIL(Application::set_assignment("example.test"sv, id, true));
-    EXPECT(chain.target_for(DefaultSession {}, url, "GET"sv, false) == id);
-    EXPECT(chain.target_for(containers.last().id, url, "HEAD"sv, false) == id);
-    EXPECT(!chain.target_for(id, url, "GET"sv, false).has_value());
-    EXPECT(!chain.target_for(WebView::PrivateSession {}, url, "GET"sv, false).has_value());
-    EXPECT(!chain.target_for(DefaultSession {}, url, "POST"sv, false).has_value());
-    EXPECT(!chain.target_for(DefaultSession {}, url, "GET"sv, true).has_value());
+    EXPECT(chain.assignment_to_follow(DefaultSession {}, url, "GET"sv, false) == WebView::SiteAssignment { "example.test"_string, id, true });
+    EXPECT(target_of(chain, DefaultSession {}, url, "GET"sv, false) == id);
+    EXPECT(target_of(chain, containers.last().id, url, "HEAD"sv, false) == id);
+    EXPECT(!target_of(chain, id, url, "GET"sv, false).has_value());
+    EXPECT(!target_of(chain, WebView::PrivateSession {}, url, "GET"sv, false).has_value());
+    EXPECT(!target_of(chain, DefaultSession {}, url, "POST"sv, false).has_value());
+    EXPECT(!target_of(chain, DefaultSession {}, url, "GET"sv, true).has_value());
     for (auto other : { "https://sub.example.test/"sv, "https://example.test:444/"sv, "ftp://example.test/"sv })
-        EXPECT(!chain.target_for(DefaultSession {}, URL::Parser::basic_parse(other).release_value(), "GET"sv, false).has_value());
+        EXPECT(!target_of(chain, DefaultSession {}, URL::Parser::basic_parse(other).release_value(), "GET"sv, false).has_value());
 
     chain.explicit_session = true;
-    EXPECT(!chain.target_for(DefaultSession {}, url, "GET"sv, false).has_value());
+    EXPECT(!target_of(chain, DefaultSession {}, url, "GET"sv, false).has_value());
     EXPECT(Application::set_assignment("unknown.test"sv, WebView::ContainerId::generate(), true).is_error());
 }
 
@@ -65,7 +75,7 @@ TEST_CASE(v16_redirect_chain_allows_five_distinct_targets)
     for (size_t i = 0; i < 6; ++i) {
         auto container = TRY_OR_FAIL(Application::create_container(MUST(String::formatted("Target {}", i)), WebView::ContainerColor::Blue, WebView::ContainerIcon::Circle, false));
         TRY_OR_FAIL(Application::set_assignment("example.test"sv, container.id, true));
-        auto target = chain.target_for(current, url, "GET"sv, false);
+        auto target = target_of(chain, current, url, "GET"sv, false);
         if (i == 5) {
             EXPECT(!target.has_value());
             break;
@@ -109,9 +119,9 @@ TEST_CASE(v16_redirect_loop_bounded)
     bool finished = false;
     auto install_callbacks = [&] {
         view->on_load_finish = [&](auto const& url) { finished |= url == end; };
-        view->on_reopen_in_container = [&](URL::URL const& url, WebView::ContainerId const& id, ContainerNavigation next) {
+        view->on_reopen_in_container = [&](URL::URL const& url, SessionKey const& key, ContainerNavigation next) {
             destination = url;
-            target = id;
+            target = key.get<WebView::ContainerId>();
             chain = move(next);
         };
     };

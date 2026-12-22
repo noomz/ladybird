@@ -50,6 +50,10 @@ inline bool is_webui_url(URL const& url)
     ENUMERATE_INTERNAL_URLS
 #undef __URL_ENUMERATE
 
+    // NB: The list makes a function for each name, and this one is no identifier.
+    if (path == "container-confirm"sv)
+        return true;
+
     return false;
 }
 
