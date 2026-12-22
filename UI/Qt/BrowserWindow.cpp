@@ -18,6 +18,7 @@
 #include <LibCore/EventLoop.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/ContainerConfirmation.h>
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/URL.h>
 #include <UI/Qt/Application.h>
@@ -1716,9 +1717,18 @@ void BrowserWindow::discard_tab(Tab& tab, u64 generation)
         return;
     }
 
+    auto url = tab.url();
+    // NB: The token of a confirm page ends with its view. The history holds the site that it asked about instead.
+    if (WebView::ContainerConfirmations::token_in(url).has_value()) {
+        auto step = history->used_steps[history->current_used_step_index];
+        auto entry = history->entries.last_matching([&](auto const& entry) { return entry.step <= step; });
+        if (entry.has_value())
+            url = entry->url;
+    }
+
     DeferredTab deferred_tab {
         .session_tab_id = *tab.session_tab_id(),
-        .url = tab.url(),
+        .url = AK::move(url),
         .title = tab.title(),
         .favicon = tab.favicon(),
         .history = history.release_value(),

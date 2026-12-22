@@ -1238,6 +1238,19 @@ TEST_CASE(v20_v24_confirm_page_replaces_the_tab_only_with_the_answer)
         EXPECT_EQ(window.tab_count(), tab_count);
     };
 
+    // A tab discarded while it asks stands for the site, and asks again once it is loaded.
+    window.new_tab_from_url(target, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end());
+    auto index = window.tab_count() - 1;
+    auto asks = [&] { return window.tab_at(index)->is_loaded() && window.tab_at(index)->title() == "Open in Container" && !window.tab_at(index)->view().is_loading(); };
+    VERIFY(QTest::qWaitFor(asks));
+    auto page_url = window.current_tab()->view().url();
+    window.activate_tab(0);
+    window.tab_at(index)->view().unload_by_user();
+    VERIFY(QTest::qWaitFor([&] { return !window.tab_at(index)->is_loaded(); }));
+    EXPECT(window.tab_at(index)->url() == target);
+    window.activate_tab(index);
+    VERIFY(QTest::qWaitFor([&] { return asks() && window.current_tab()->view().url() != page_url; }));
+
     open_and_answer(WebView::DefaultSession {}, "assigned"sv);
     EXPECT(session_in_hub(*window.current_tab()) == WebView::SessionKey { containers.first().id });
     open_and_answer(containers.last().id, "none"sv);

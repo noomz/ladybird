@@ -6018,6 +6018,8 @@ struct DiscardedTabState {
     Web::HTML::MuteState mute_state { Web::HTML::MuteState::Unmuted };
     Optional<String> last_mute_extension_id;
     bool auto_discardable { true };
+    // The user answered for the tab, which stays open.
+    HashMap<String, ContainerId> declined_assignments {};
 };
 
 }
@@ -6100,6 +6102,7 @@ Optional<u64> ViewImplementation::commit_discard()
         .mute_state = m_mute_state,
         .last_mute_extension_id = m_last_mute_extension_id,
         .auto_discardable = m_auto_discardable,
+        .declined_assignments = m_declined_assignments,
     };
     // View IDs are never reused. Keeping the state under this ID also lets the UI find a
     // successor tab while it has no view.
@@ -6124,6 +6127,7 @@ void ViewImplementation::restore_state_of_discarded_tab(u64 discarded_tab_state_
     m_mute_state = state->mute_state;
     m_last_mute_extension_id = move(state->last_mute_extension_id);
     m_auto_discardable = state->auto_discardable;
+    m_declined_assignments = move(state->declined_assignments);
     ExtensionTabs::release_tab_links(discarded_tab_state_id, view_id());
     apply_page_mute_state();
 }

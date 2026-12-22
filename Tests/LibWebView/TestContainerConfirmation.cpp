@@ -94,8 +94,12 @@ public:
 
     Vector<Reopening> reopenings;
     Vector<URL::URL> reported_urls;
+    Optional<u64> discard_generation;
 
 private:
+    virtual bool supports_discarding() const override { return true; }
+    virtual void did_request_discard(u64 generation) override { discard_generation = generation; }
+
     Tab(Core::AnonymousBuffer theme, WebView::ViewSession session)
         : HeadlessWebView(move(theme), { 800, 600 }, move(session))
     {
@@ -189,6 +193,31 @@ TEST_CASE(v20_v24_staying_replaces_the_page_and_holds_for_the_tab)
     EXPECT(tab->reopenings[0].key == SessionKey { sites.container });
     expect_no_page_is_saved(*tab);
     expect_no_page_is_saved(*other_tab);
+}
+
+TEST_CASE(v24_staying_holds_for_a_tab_that_was_discarded)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    Sites sites;
+    auto tab = Tab::create();
+    tab->load_from_browser_ui(sites.target);
+    tab->wait_until_asked();
+    tab->answer("stay"sv);
+    tab->wait_until_at(sites.target);
+
+    tab->set_current_tab_of_window(false);
+    tab->set_system_visibility_state(Web::HTML::VisibilityState::Hidden);
+    tab->request_discard(WebView::ViewImplementation::DiscardReason::UserRequest);
+    Core::EventLoop::current().spin_until([&] { return tab->discard_generation.has_value(); });
+    auto state = tab->keep_state_for_discarding(*tab->discard_generation);
+    VERIFY(state.has_value());
+
+    auto loaded_again = Tab::create();
+    loaded_again->restore_state_of_discarded_tab(*state);
+    TRY_OR_FAIL(loaded_again->restore_session_history_from_snapshot(tab->session_history_snapshot()));
+    loaded_again->wait_until_at(sites.target);
+    EXPECT_EQ(sites.requests, 2u);
 }
 
 TEST_CASE(v24_assigned_answer_reopens_once_and_remembers_only_if_asked_to)
