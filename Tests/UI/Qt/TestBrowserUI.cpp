@@ -599,6 +599,179 @@ static QMenu* file_container_menu(BrowserWindow& window)
     return nullptr;
 }
 
+static QMenu* link_container_menu(QMenu& menu)
+{
+    for (auto* action : menu.actions()) {
+        if (action->text() == "Open Link in New Container Tab")
+            return action->menu();
+    }
+    return nullptr;
+}
+
+// A menu that shows its items only, as the Hub has no navigation for them.
+static QMenu& link_context_menu(BrowserWindow& window, URL::URL const& url)
+{
+    WebView::ContextMenuRequest request;
+    request.kind = WebView::ContextMenuKind::Link;
+    request.link_url = url;
+    return create_context_menu(window.view(), request);
+}
+
+// Loads a page that a link fills in the active tab, and right-clicks the link. The Hub keeps the navigation of the link
+// for the menu of the page only, so choosing an item of another menu would open nothing.
+static void choose_from_menu_of_link_in_page(BrowserWindow& window, URL::URL const& url, Function<void(QMenu&)> choose)
+{
+    auto& view = window.view();
+    auto page = MUST(String::formatted("data:text/html,<title>Link</title><a href='{}' style='position:fixed;inset:0'>Link</a>", url));
+    view.load(URL::Parser::basic_parse(page).release_value());
+    VERIFY(QTest::qWaitFor([&] { return view.title() == "Link"_utf16 && !view.is_loading(); }));
+
+    // Showing the menu runs an event loop of its own, so a timer has to choose from it.
+    bool did_choose = false;
+    QTimer menu_timer;
+    QObject::connect(&menu_timer, &QTimer::timeout, [&] {
+        QPointer menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        if (!menu || did_choose)
+            return;
+        menu->close();
+        if (menu->title() != "Link Context Menu")
+            return;
+        did_choose = true;
+        choose(*menu);
+    });
+    menu_timer.start(10);
+
+    // The page may get its first layout only after it has loaded.
+    for (int attempt = 0; attempt < 10 && !did_choose; ++attempt) {
+        auto position = QPointF { view.rect().center() };
+        QMouseEvent press(QEvent::MouseButtonPress, position, view.mapToGlobal(position), Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+        QApplication::sendEvent(&view, &press);
+        QMouseEvent release(QEvent::MouseButtonRelease, position, view.mapToGlobal(position), Qt::RightButton, Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(&view, &release);
+        (void)QTest::qWaitFor([&] { return did_choose; }, 1000);
+    }
+    VERIFY(did_choose);
+}
+
+TEST_CASE(v24_link_menu_opens_in_the_chosen_container_in_the_background)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto const& containers = window.container_state().containers;
+    VERIFY(containers.size() >= 2);
+    window.open_new_tab(BrowserWindow::TabLocation::end(), containers.first().id);
+    auto* opener = window.current_tab();
+    auto url = URL::Parser::basic_parse("http://127.0.0.1:1/link"sv).release_value();
+    WebView::SessionKey chosen { containers.last().id };
+    choose_from_menu_of_link_in_page(window, url, [](QMenu& page_menu) {
+        auto* menu = link_container_menu(page_menu);
+        VERIFY(menu);
+        menu->actions().last()->trigger();
+    });
+    VERIFY(QTest::qWaitFor([&] { return window.tab_count() == 3; }));
+    EXPECT_EQ(window.current_tab(), opener);
+    auto& tab = *window.tab_at(2);
+    EXPECT(tab.session_key() == chosen);
+    window.activate_tab(2);
+    EXPECT(session_in_hub(tab) == chosen);
+    EXPECT(QTest::qWaitFor([&] { return tab.view().url() == url; }));
+}
+
+TEST_CASE(v5_selected_url_opens_in_the_chosen_session_in_the_hub)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    WebView::ContextMenuRequest request;
+    request.selected_text = "http://127.0.0.1:1/selected"_string;
+    auto* menu = link_container_menu(create_context_menu(window.view(), request));
+    VERIFY(menu);
+    menu->actions().first()->trigger();
+    VERIFY(window.tab_count() == 2);
+    auto& tab = *window.tab_at(1);
+    EXPECT(tab.session_key() == container);
+    EXPECT(session_in_hub(tab) == container);
+    auto url = URL::Parser::basic_parse(*request.selected_text).release_value();
+    EXPECT(QTest::qWaitFor([&] { return tab.view().url() == url; }));
+}
+
+TEST_CASE(v6_ordinary_link_menu_inherits_the_opener_container)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    window.open_new_tab(BrowserWindow::TabLocation::end(), container);
+    choose_from_menu_of_link_in_page(window, URL::about_blank(), [](QMenu& menu) {
+        VERIFY(menu.actions().first()->text() == "Open Link in New Tab");
+        menu.actions().first()->trigger();
+    });
+    VERIFY(QTest::qWaitFor([&] { return window.tab_count() == 3; }));
+    EXPECT_EQ(window.current_tab(), window.tab_at(1));
+    EXPECT(session_in_hub(*window.tab_at(2)) == container);
+}
+
+TEST_CASE(v24_bookmark_menu_opens_in_the_chosen_container_in_the_source_window)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    auto& store = Application::bookmark_store();
+    auto url = URL::Parser::basic_parse("data:text/html,Bookmark"sv).release_value();
+    store.add_bookmark(url, "Bookmark"_string, {});
+    auto id = store.find_bookmark_by_url(url)->id;
+    auto& menu = Application::bookmarks().create_context_menu(window, window.view(), Bookmarks::ContextMenuType::Bookmark, id);
+    auto* submenu = link_container_menu(menu);
+    VERIFY(submenu);
+    auto& other_window = Application::the().new_window({ URL::about_blank() });
+    submenu->actions().first()->trigger();
+    VERIFY(window.tab_count() == 2);
+    EXPECT_EQ(other_window.tab_count(), 1);
+    EXPECT_EQ(window.current_tab(), window.tab_at(1));
+    EXPECT(session_in_hub(*window.current_tab()) == container);
+    EXPECT(QTest::qWaitFor([&] { return window.view().url() == url; }));
+
+    store.remove_item(id);
+    submenu->actions().first()->trigger();
+    EXPECT_EQ(window.tab_count(), 2);
+}
+
+TEST_CASE(v6_ordinary_bookmark_action_keeps_the_source_container_after_focus_changes)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    window.open_new_tab(BrowserWindow::TabLocation::end(), container);
+    auto& store = Application::bookmark_store();
+    auto url = URL::Parser::basic_parse("data:text/html,Source"sv).release_value();
+    store.add_bookmark(url, "Source"_string, {});
+    auto id = store.find_bookmark_by_url(url)->id;
+    auto& menu = Application::bookmarks().create_context_menu(window, window.view(), Bookmarks::ContextMenuType::Bookmark, id);
+    auto& other_window = Application::the().new_window({ URL::about_blank() });
+    VERIFY(menu.actions().first()->text() == "Open in New Tab");
+    menu.actions().first()->trigger();
+    VERIFY(QTest::qWaitFor([&] { return window.tab_count() == 3; }));
+    EXPECT_EQ(other_window.tab_count(), 1);
+    EXPECT_EQ(window.current_tab(), window.tab_at(2));
+    EXPECT(session_in_hub(*window.current_tab()) == container);
+    store.remove_item(id);
+}
+
+TEST_CASE(v10_private_link_and_bookmark_menus_have_no_containers)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+    Application::the().new_window({ URL::about_blank() });
+    auto url = URL::Parser::basic_parse("https://example.test/private"sv).release_value();
+    EXPECT(!link_container_menu(link_context_menu(window, url)));
+    auto& store = Application::bookmark_store();
+    store.add_bookmark(url, "Private"_string, {});
+    auto id = store.find_bookmark_by_url(url)->id;
+    auto& menu = Application::bookmarks().create_context_menu(window, window.view(), Bookmarks::ContextMenuType::Bookmark, id);
+    EXPECT(!link_container_menu(menu));
+    store.remove_item(id);
+}
+
+TEST_CASE(v13_external_links_have_no_container_menu)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto url = URL::Parser::basic_parse("mailto:test@example.test"sv).release_value();
+    EXPECT(!link_container_menu(link_context_menu(window, url)));
+}
+
 static QToolButton& new_tab_button(BrowserWindow& window)
 {
     auto* button = window.findChild<QToolButton*>("LadybirdNewTabButton");
@@ -1075,7 +1248,7 @@ TEST_CASE(bookmark_dialog_only_saves_when_accepted)
 
     QWidget menu_parent;
     auto open_dialog = [&] {
-        auto& menu = Application::bookmarks().create_context_menu(menu_parent, Bookmarks::ContextMenuType::Folder, folder, folder);
+        auto& menu = Application::bookmarks().create_context_menu(menu_parent, window.view(), Bookmarks::ContextMenuType::Folder, folder, folder);
         for (auto* action : menu.actions()) {
             if (action->text().startsWith("Edit Folder"))
                 action->trigger();
@@ -2397,7 +2570,7 @@ TEST_CASE(page_does_not_get_the_rest_of_a_key_press_that_closed_a_dialog)
     };
 
     QWidget menu_parent;
-    auto& menu = Application::bookmarks().create_context_menu(menu_parent, Bookmarks::ContextMenuType::Folder, folder, folder);
+    auto& menu = Application::bookmarks().create_context_menu(menu_parent, window.view(), Bookmarks::ContextMenuType::Folder, folder, folder);
     for (auto* action : menu.actions()) {
         if (action->text().startsWith("Edit Folder"))
             action->trigger();

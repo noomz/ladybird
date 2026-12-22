@@ -117,6 +117,7 @@ CONTAINER_METHODS = {
     "remove_container",
     "clear_container_data",
     "container_views_kept_open",
+    "open_context_menu_link_in_container",
 }
 
 EXTENSION_PLACES_METHODS = {

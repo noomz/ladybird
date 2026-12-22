@@ -99,4 +99,17 @@ void ConnectionFromUI::container_views_kept_open(u64 request_id)
     Application::the().stop_waiting_for_views_to_close(request_id);
 }
 
+void ConnectionFromUI::open_context_menu_link_in_container(u64 view_id, u64 context_menu_id, WebView::ContainerId container_id)
+{
+    auto* ui = ConnectionFromUI::the();
+    auto view = WebView::ViewImplementation::find_view_by_id(view_id);
+    if (!ui || !view.has_value() || view->is_private() == WebView::IsPrivate::Yes)
+        return;
+    auto navigation = view->take_context_menu_link(context_menu_id);
+    if (!navigation.has_value())
+        return;
+    ui->send<Messages::HubClient::AppOpenNavigationInNewTab>(navigation->descriptor, Web::HTML::ActivateTab::No, view_id, WebView::SessionKey { move(container_id) });
+    WebView::WebContentPage::hold_navigation(navigation.release_value());
+}
+
 }

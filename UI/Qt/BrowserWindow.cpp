@@ -25,7 +25,6 @@
 #include <UI/Qt/BrowserWindow.h>
 #include <UI/Qt/ChromeLayout.h>
 #include <UI/Qt/ChromeStyle.h>
-#include <UI/Qt/ContainerAppearance.h>
 #include <UI/Qt/DevToolsBanner.h>
 #include <UI/Qt/ExtensionPopover.h>
 #include <UI/Qt/ExtensionShortcut.h>
@@ -685,15 +684,9 @@ void BrowserWindow::initialize_application_menu()
 
         connect(container_menu, &QMenu::aboutToShow, this, [this, container_menu] {
             container_menu->clear();
-            for (auto const& container : container_state().containers) {
-                auto icon = container_icon(container.icon, container_color(container.color, *this));
-                auto* action = container_menu->addAction(icon, escape_ampersands(qstring_from_ak_string(container.name)));
-                connect(action, &QAction::triggered, this, [this, id = container.id] {
-                    // NB: The Hub may have removed this container while the menu was open.
-                    if (RemoteContainers::the().container_for(id).has_value())
-                        open_new_tab(TabLocation::end(), id);
-                });
-            }
+            add_container_actions(*container_menu, container_state().containers, [this](auto const& id) {
+                open_new_tab(TabLocation::end(), id);
+            });
         });
     }
     setMenuBar(Application::the().create_application_menu_bar(Application::ForBrowserWindow::Yes, container_menu));

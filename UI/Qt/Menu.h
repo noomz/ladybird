@@ -10,6 +10,7 @@
 #include <AK/Platform.h>
 #include <AK/kmalloc.h>
 #include <LibURL/URL.h>
+#include <LibWebView/Forward.h>
 #include <LibWebView/HistoryStore.h>
 
 #include <QPointer>
@@ -27,12 +28,17 @@ class QWidget;
 namespace Ladybird {
 
 class PlaybackSpeedRowWidget;
+class RemoteView;
 class WebContentView;
 
 QAction* create_action(QObject& parent, StringView text, Function<void()> = {});
 QAction* add_menu_action(QMenu&, StringView text, Function<void()> = {});
 QAction* add_checkable_menu_action(QMenu&, StringView text, Function<void(bool)>, QActionGroup* = nullptr);
 void set_shortcut_hint(QAction&, QAction const& shortcut_owner);
+
+using ContainerAction = std::function<void(WebView::ContainerId const&)>;
+void add_container_actions(QMenu&, ReadonlySpan<WebView::Container>, ContainerAction const&);
+void add_open_link_in_container_menu(QMenu&, RemoteView&, URL::URL const&, ContainerAction);
 
 void add_history_navigation_actions(QMenu&, QAction& back, QAction& forward, QAction& home);
 void update_history_menu(QMenu& menu, WebContentView*);

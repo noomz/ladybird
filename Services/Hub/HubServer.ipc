@@ -173,6 +173,8 @@ endpoint HubServer
     remove_container(WebView::ContainerId container_id) =|
     clear_container_data(WebView::ContainerId container_id) =|
     container_views_kept_open(u64 request_id) =|
+    // Opens the link that a context menu is about in a tab of the container, in the background.
+    open_context_menu_link_in_container(u64 view_id, u64 context_menu_id, WebView::ContainerId container_id) =|
     ui_info_changed(Hub::UIInfo info) =|
 
     process_snapshots() => (Vector<WebView::ProcessSnapshot> processes)

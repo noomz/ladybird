@@ -7117,6 +7117,16 @@ void ViewImplementation::do_context_menu_navigation_action(u64 context_menu_id, 
     }
 }
 
+Optional<WebContentPage::NavigationFromPage> ViewImplementation::take_context_menu_link(u64 context_menu_id)
+{
+    if (!m_pending_context_menu || m_pending_context_menu->id != context_menu_id)
+        return {};
+    auto menu = m_pending_context_menu.release_nonnull();
+    if (!menu->link.has_value())
+        return {};
+    return move(menu->link->navigation);
+}
+
 void ViewImplementation::do_context_menu_media_action(ContextMenuMediaAction action)
 {
     if (!m_media_context_menu_page || !m_media_context_menu_page->is_open())

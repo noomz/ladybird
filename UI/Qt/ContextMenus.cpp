@@ -87,6 +87,9 @@ static void add_link_actions(QMenu& menu, RemoteView& view, ContextMenuRequest c
     }();
 
     add_menu_action(menu, "Open Link in New Tab"sv, do_navigation_action(view_id, request.id, ContextMenuNavigationTarget::Link, ContextMenuNavigationAction::OpenInNewTab));
+    add_open_link_in_container_menu(menu, view, url, [view_id, context_menu_id = request.id](auto const& container_id) {
+        HubConnection::the().async_open_context_menu_link_in_container(view_id, context_menu_id, container_id);
+    });
     if (view.is_private() == WebView::IsPrivate::No)
         add_menu_action(menu, "Open Link in New Window"sv, do_navigation_action(view_id, request.id, ContextMenuNavigationTarget::Link, ContextMenuNavigationAction::OpenInNewWindow));
     if (Application::the().supports_private_browsing_windows())
@@ -233,6 +236,9 @@ static QMenu& create_selected_text_link_context_menu(WebContentView& view, Conte
     add_menu_action(*menu, "Open Link in New Tab"sv, on_view(view_id, [url](RemoteView& view) {
         view.open_url_in_new_tab(url, Web::HTML::ActivateTab::No);
     }));
+    add_open_link_in_container_menu(*menu, view, url, [view_id, url](auto const& container_id) {
+        Application::the().open_url_in_new_tab(url, Web::HTML::ActivateTab::No, view_id, container_id);
+    });
     if (view.is_private() == WebView::IsPrivate::No) {
         add_menu_action(*menu, "Open Link in New Window"sv, on_view(view_id, [url](RemoteView& view) {
             view.open_url_in_new_window(url, WebView::IsPrivate::No);

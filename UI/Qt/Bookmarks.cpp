@@ -226,7 +226,7 @@ void Bookmarks::add_bookmark(BookmarkItem::Bookmark bookmark, Optional<String co
     m_store.add_bookmark(move(bookmark.url), move(bookmark.title), move(bookmark.favicon_hash), target_folder_id, bookmark.favicon_is_site_fallback);
 }
 
-QMenu& Bookmarks::create_context_menu(QWidget& parent, ContextMenuType type, String const& id, Optional<String> target_folder_id, Optional<String> parent_folder_id)
+QMenu& Bookmarks::create_context_menu(QWidget& parent, WebContentView& view, ContextMenuType type, String const& id, Optional<String> target_folder_id, Optional<String> parent_folder_id)
 {
     auto* menu = new QMenu(&parent);
 
@@ -253,8 +253,18 @@ QMenu& Bookmarks::create_context_menu(QWidget& parent, ContextMenuType type, Str
     case ContextMenuType::Bookmark: {
         menu->setTitle("Bookmark Context Menu");
 
-        add_menu_action(*menu, "Open in New Tab"sv, [this, id]() { open_in_new_tab(id, Web::HTML::ActivateTab::Yes); });
-        if (auto* tab = Application::the().active_tab(); !tab || tab->view().is_private() == WebView::IsPrivate::No) {
+        add_menu_action(*menu, "Open in New Tab"sv, [this, id, source = QPointer { &view }] {
+            if (source)
+                open_in_new_tab(id, Web::HTML::ActivateTab::Yes, source);
+        });
+        if (auto item = m_store.find_item_by_id(id); item.has_value() && item->is_bookmark()) {
+            add_open_link_in_container_menu(*menu, view, item->bookmark().url, [this, id, view_id = view.view_id()](auto const& container_id) {
+                auto bookmark = m_store.find_item_by_id(id);
+                if (bookmark.has_value() && bookmark->is_bookmark() && WebView::is_url_handled_internally(bookmark->bookmark().url))
+                    Application::the().open_url_in_new_tab(bookmark->bookmark().url, Web::HTML::ActivateTab::Yes, view_id, container_id);
+            });
+        }
+        if (view.is_private() == WebView::IsPrivate::No) {
             add_menu_action(*menu, "Open in New Window"sv, [this, id]() { open_url_in_new_window(id, WebView::IsPrivate::No); });
         }
         add_menu_action(*menu, "Open in Private Window"sv, [this, id]() { open_url_in_new_window(id, WebView::IsPrivate::Yes); });

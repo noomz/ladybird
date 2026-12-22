@@ -583,6 +583,7 @@ impl Handler for Rc<Service> {
         remove_container => RemoveContainer,
         clear_container_data => ClearContainerData,
         container_views_kept_open => ContainerViewsKeptOpen,
+        open_context_menu_link_in_container => OpenContextMenuLinkInContainer,
         destroy_view => DestroyView,
         release_backing_store => ReleaseBackingStore,
         did_refresh_display => DidRefreshDisplay,

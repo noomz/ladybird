@@ -50,7 +50,7 @@ public:
         Bookmark,
         Folder,
     };
-    QMenu& create_context_menu(QWidget& parent, ContextMenuType, String const& id = {}, Optional<String> target_folder_id = {}, Optional<String> parent_folder_id = {});
+    QMenu& create_context_menu(QWidget& parent, WebContentView&, ContextMenuType, String const& id = {}, Optional<String> target_folder_id = {}, Optional<String> parent_folder_id = {});
     // Moving and deleting the items is up to whoever shows them, which asks the user about it first.
     QMenu& create_context_menu_for_items(QWidget& parent, ReadonlySpan<String> ids, Function<void()> on_move, Function<void()> on_delete);
 

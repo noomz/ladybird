@@ -986,6 +986,8 @@ public:
     void ignore_misspelling(Utf16String const&);
     void learn_misspelling(Utf16String const&);
     void do_context_menu_navigation_action(u64 context_menu_id, ContextMenuNavigationTarget, ContextMenuNavigationAction);
+    // The navigation of the link that the context menu is about, for the application to open in a session of its choice.
+    Optional<WebContentPage::NavigationFromPage> take_context_menu_link(u64 context_menu_id);
     void do_context_menu_media_action(ContextMenuMediaAction);
     void copy_context_menu_image();
     void set_context_menu_media_playback_rate(double);

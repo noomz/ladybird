@@ -6,10 +6,13 @@
 
 #include <LibURL/Parser.h>
 #include <LibWebView/HistoryStore.h>
+#include <LibWebView/URL.h>
 #include <UI/Qt/Application.h>
 #include <UI/Qt/ChromeStyle.h>
+#include <UI/Qt/ContainerAppearance.h>
 #include <UI/Qt/Icon.h>
 #include <UI/Qt/Menu.h>
+#include <UI/Qt/RemoteContainers.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Theme.h>
 #include <UI/Qt/WebContentView.h>
@@ -73,6 +76,32 @@ void set_shortcut_hint(QAction& action, QAction const& shortcut_owner)
 {
     action.setShortcuts(shortcut_owner.shortcuts());
     action.setShortcutContext(Qt::WidgetShortcut);
+}
+
+void add_container_actions(QMenu& menu, ReadonlySpan<WebView::Container> containers, ContainerAction const& on_selected)
+{
+    for (auto const& container : containers) {
+        auto icon = container_icon(container.icon, container_color(container.color, menu));
+        auto* action = menu.addAction(icon, escape_ampersands(qstring_from_ak_string(container.name)));
+        QObject::connect(action, &QAction::triggered, action, [id = container.id, on_selected] {
+            // NB: The Hub may have removed this container while the menu was open.
+            if (RemoteContainers::the().container_for(id).has_value())
+                on_selected(id);
+        });
+    }
+}
+
+void add_open_link_in_container_menu(QMenu& menu, RemoteView& view, URL::URL const& url, ContainerAction on_selected)
+{
+    auto const& containers = RemoteContainers::the().state_for(view.is_private()).containers;
+    if (containers.is_empty() || !WebView::is_url_handled_internally(url))
+        return;
+
+    auto* submenu = menu.addMenu("Open Link in New Container Tab");
+    add_container_actions(*submenu, containers, [view_id = view.view_id(), on_selected = move(on_selected)](auto const& id) {
+        if (RemoteView::find(view_id))
+            on_selected(id);
+    });
 }
 
 static QAction* create_session_history_traversal_menu_action(QMenu& menu, RemoteView::SessionHistoryTraversalMenuItem const& item)

@@ -577,11 +577,12 @@ QPixmap BookmarksBar::bookmark_button_image(QIcon const& icon, QString const& ti
 
 void BookmarksBar::show_context_menu(QPoint position, Optional<BookmarkItem const&> item, Optional<String const&> target_folder_id, Optional<String const&> parent_folder_id)
 {
-    if (!current_view())
+    auto* view = current_view();
+    if (!view)
         return;
 
     auto type = !item.has_value() ? Bookmarks::ContextMenuType::Bar : (item->is_bookmark() ? Bookmarks::ContextMenuType::Bookmark : Bookmarks::ContextMenuType::Folder);
-    auto& menu = Application::bookmarks().create_context_menu(*this, type, item.has_value() ? item->id : String {}, target_folder_id.copy(), parent_folder_id.copy());
+    auto& menu = Application::bookmarks().create_context_menu(*this, *view, type, item.has_value() ? item->id : String {}, target_folder_id.copy(), parent_folder_id.copy());
     execute_context_menu_later(m_context_menu, menu, position);
 }
 
@@ -1354,7 +1355,8 @@ bool BookmarksBar::handle_right_mouse_click(QMouseEvent* event, QObject* item)
     // FIXME: The menus below should use execute_context_menu_later() instead to use native context menus on macOS.
     //        However, more work is needed to ensure that opened bookmark folders do not disappear when the native menu
     //        is shown.
-    if (!current_view())
+    auto* view = current_view();
+    if (!view)
         return true;
 
     auto position = event->globalPosition().toPoint();
@@ -1364,11 +1366,11 @@ bool BookmarksBar::handle_right_mouse_click(QMouseEvent* event, QObject* item)
         if (m_selected_bookmark_menu_item_type != "bookmark" && m_selected_bookmark_menu_item_type != "folder")
             return nullptr;
         auto type = m_selected_bookmark_menu_item_type == "bookmark" ? Bookmarks::ContextMenuType::Bookmark : Bookmarks::ContextMenuType::Folder;
-        return &bookmarks.create_context_menu(parent, type, m_selected_bookmark_menu_item_id, m_selected_bookmark_menu_target_folder_id, m_selected_bookmark_menu_parent_folder_id);
+        return &bookmarks.create_context_menu(parent, *view, type, m_selected_bookmark_menu_item_id, m_selected_bookmark_menu_target_folder_id, m_selected_bookmark_menu_parent_folder_id);
     };
 
     if (is<BookmarksBar>(item)) {
-        replace_context_menu(m_context_menu, bookmarks.create_context_menu(*this, Bookmarks::ContextMenuType::Bar)).popup(position);
+        replace_context_menu(m_context_menu, bookmarks.create_context_menu(*this, *view, Bookmarks::ContextMenuType::Bar)).popup(position);
     } else if (auto* button = as_if<QToolButton>(item)) {
         extract_item_properties(button->defaultAction());
         auto* menu = context_menu_for_selected_item(*this);
