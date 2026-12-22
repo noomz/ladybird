@@ -35,6 +35,7 @@ public:
     View& create_view(View::InitialState, WebView::CanonicalTraversable&);
     View* create_view_for_new_tab(View::InitialState);
     void destroy_view(u64 view_id);
+    virtual CloseViews close_views_in_ui(bool keep_for_reopening) override;
     // Calls back once each of the views is destroyed, or once the UI says it keeps one, and returns the ID to say so with.
     u64 wait_for_views_to_close(Vector<u64> const& view_ids, Function<void()>);
     void stop_waiting_for_views_to_close(u64 request_id);

@@ -4951,15 +4951,24 @@ void Application::finish_web_content_exit_wait(u64 wait_id)
     Core::deferred_invoke([done = move(wait->done)] { done(); });
 }
 
-static Vector<u64> view_ids_of(BrowsingSession const& session)
+Vector<u64> Application::container_view_ids(ContainerId const& id) const
 {
     Vector<u64> view_ids;
+    auto session = m_container_sessions->loaded_session(id);
+    if (!session)
+        return view_ids;
     ViewImplementation::for_each_view([&](ViewImplementation& view) {
-        if (&view.session() == &session)
+        if (&view.session() == session.ptr())
             view_ids.append(view.view_id());
         return IterationDecision::Continue;
     });
     return view_ids;
+}
+
+Application::CloseViews Application::close_views_in_ui(bool)
+{
+    // NB: Without a UI the operation will fail if any views are still open.
+    return [](Vector<u64>, Function<void()> done) { done(); };
 }
 
 template<typename Result>
@@ -4980,16 +4989,14 @@ static NonnullRefPtr<Core::Promise<Result>> after_closing_views(Vector<u64> view
 
 NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_container_data(ContainerId const& id, CloseViews close_views)
 {
-    auto session = m_container_sessions->loaded_session(id);
-    return after_closing_views<ClearContainerDataResult>(session ? view_ids_of(*session) : Vector<u64> {}, move(close_views), [this, id] {
+    return after_closing_views<ClearContainerDataResult>(container_view_ids(id), move(close_views), [this, id] {
         return clear_container_data(id);
     });
 }
 
 NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_container(ContainerId const& id, CloseViews close_views)
 {
-    auto session = m_container_sessions->loaded_session(id);
-    return after_closing_views<RemoveContainerResult>(session ? view_ids_of(*session) : Vector<u64> {}, move(close_views), [this, id] {
+    return after_closing_views<RemoveContainerResult>(container_view_ids(id), move(close_views), [this, id] {
         return remove_container(id);
     });
 }

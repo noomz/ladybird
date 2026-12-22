@@ -46,20 +46,6 @@ void ConnectionFromUI::remove_site_assignment(String host_key)
         warnln("Unable to remove the container assignment of {}: {}", host_key, result.error());
 }
 
-// The tabs of a container are closed in the UI, which destroys their views one by one, before the session lets go.
-static WebView::Application::CloseViews close_views_in_ui(bool keep_for_reopening)
-{
-    return [keep_for_reopening](Vector<u64> view_ids, Function<void()> done) {
-        auto* ui = ConnectionFromUI::the();
-        if (!ui) {
-            done();
-            return;
-        }
-        auto request_id = Application::the().wait_for_views_to_close(view_ids, move(done));
-        ui->send<Messages::HubClient::CloseContainerViews>(request_id, move(view_ids), keep_for_reopening);
-    };
-}
-
 static String describe(Error const& error)
 {
     return MUST(String::formatted("{}", error));
@@ -68,7 +54,8 @@ static String describe(Error const& error)
 void ConnectionFromUI::remove_container(WebView::ContainerId container_id)
 {
     // NB: A tab of a container that is gone could not load again, so the UI does not keep it for reopening.
-    Application::the().remove_container(container_id, close_views_in_ui(false))
+    auto& app = Application::the();
+    app.remove_container(container_id, app.close_views_in_ui(false))
         ->when_resolved([container_id](WebView::RemoveContainerResult result) {
             if (auto* ui = ConnectionFromUI::the())
                 ui->send<Messages::HubClient::ContainerRemoved>(container_id, Optional<String> {}, result == WebView::RemoveContainerResult::Deferred);
@@ -82,7 +69,8 @@ void ConnectionFromUI::remove_container(WebView::ContainerId container_id)
 
 void ConnectionFromUI::clear_container_data(WebView::ContainerId container_id)
 {
-    Application::the().clear_container_data(container_id, close_views_in_ui(true))
+    auto& app = Application::the();
+    app.clear_container_data(container_id, app.close_views_in_ui(true))
         ->when_resolved([container_id](WebView::ClearContainerDataResult result) {
             if (auto* ui = ConnectionFromUI::the())
                 ui->send<Messages::HubClient::ContainerDataCleared>(container_id, Optional<String> {}, result == WebView::ClearContainerDataResult::Deferred);

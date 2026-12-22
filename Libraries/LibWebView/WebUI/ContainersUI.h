@@ -31,6 +31,16 @@ private:
     void load_permissions(JsonValue const&);
     bool revoke_permission(JsonValue const&);
 
+    struct ContainerAction {
+        ContainerId id;
+        bool remove;
+        Vector<u64> view_ids;
+        bool operator==(ContainerAction const&) const = default;
+    };
+    static Optional<ContainerAction> container_action(JsonValue const&);
+    void confirm_action(JsonValue const&);
+    Optional<ContainerAction> m_pending_action;
+
     Optional<ContainerId> m_selected_container;
     WeakPtr<PermissionManager> m_permission_manager;
 };

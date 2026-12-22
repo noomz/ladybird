@@ -26,6 +26,10 @@
                 border-top: 1px solid var(--border-color);
             }
 
+            .row button {
+                padding-inline: 9px;
+            }
+
             .identity {
                 flex: 1 1 150px;
                 min-width: 0;
@@ -61,6 +65,14 @@
 
             dialog::backdrop {
                 background: rgba(0, 0, 0, 0.25);
+            }
+
+            #confirmation {
+                overflow-wrap: anywhere;
+            }
+
+            #confirmation p {
+                margin: 12px 0;
             }
 
             #sites {
@@ -116,6 +128,7 @@
             }
 
             #notice:not(:empty),
+            #result:not(:empty),
             #error:not(:empty) {
                 margin-bottom: 16px;
             }
@@ -153,6 +166,7 @@
             <button id="new" class="primary-button" hidden>New Container…</button>
         </header>
         <p id="notice" class="description" role="status"></p>
+        <p id="result" role="status"></p>
         <p id="error" role="alert"></p>
         <div id="containers" class="card" hidden></div>
         <p id="empty" class="description" hidden>No containers yet.</p>
@@ -171,6 +185,8 @@
                     <button class="secondary-button down">Move down</button>
                     <button class="secondary-button sites">Sites and Permissions…</button>
                     <button class="secondary-button edit">Edit…</button>
+                    <button class="secondary-button clear">Clear data…</button>
+                    <button class="secondary-button delete">Delete…</button>
                 </div>
             </section>
         </template>
@@ -245,6 +261,16 @@
             </div>
         </dialog>
 
+        <dialog id="confirmation" aria-labelledby="action-title" aria-describedby="consequences tab-count">
+            <h2 id="action-title"></h2>
+            <p id="consequences"></p>
+            <p id="tab-count" role="status"></p>
+            <div class="actions">
+                <button id="cancel-action" class="secondary-button" autofocus>Cancel</button>
+                <button id="confirm-action" class="primary-button" disabled></button>
+            </div>
+        </dialog>
+
         <script>
             const list = document.querySelector("#containers");
             const template = document.querySelector("#row");
@@ -265,6 +291,12 @@
             const assigned = document.querySelector("#assigned");
             const permissions = document.querySelector("#permissions");
             const siteError = document.querySelector("#site-error");
+            const confirmation = document.querySelector("#confirmation");
+            const confirmAction = document.querySelector("#confirm-action");
+            const cancelAction = document.querySelector("#cancel-action");
+            const tabCount = document.querySelector("#tab-count");
+            const result = document.querySelector("#result");
+            let action;
             let sitesId;
             let assignments;
             let iconPaths;
@@ -376,8 +408,70 @@
                 sitesId = undefined;
             };
 
+            function prepareAction({ id, name }, remove) {
+                action = { id, name, remove };
+                result.textContent = error.textContent = "";
+                document.querySelector("#action-title").textContent = remove
+                    ? `Delete “${name}”?`
+                    : `Clear data for “${name}”?`;
+                document.querySelector("#consequences").textContent = remove
+                    ? "This permanently deletes the container, its site assignments, cookies, site data, and permissions."
+                    : "This clears cookies, site data, and permissions. The container and its site assignments will stay.";
+                tabCount.textContent = "Counting open tabs…";
+                confirmAction.textContent = remove ? "Delete" : "Clear data";
+                confirmAction.disabled = true;
+                cancelAction.disabled = false;
+                confirmation.showModal();
+                ladybird.sendMessage("prepareContainerAction", { id, remove });
+            }
+
+            function finishAction(status) {
+                if (!action) return;
+                const { id, name, remove } = action;
+                action = undefined;
+                confirmation.close();
+                const button = list.querySelector(`[data-id="${id}"] .${remove ? "delete" : "clear"}`);
+                (button ?? createButton).focus();
+                if (status === "changed") {
+                    error.textContent = "The container or its open tabs changed. Review the container and try again.";
+                } else if (status === "failed") {
+                    error.textContent = remove
+                        ? `Could not delete “${name}”. Close its tabs and try again.`
+                        : `Could not clear data for “${name}”. Close its tabs and try again.`;
+                } else if (status === "deferred") {
+                    result.textContent = remove
+                        ? `“${name}” was removed. Ladybird will finish deleting its data the next time it starts with exclusive access to this profile.`
+                        : `Ladybird will clear data for “${name}” the next time it starts with exclusive access to this profile.`;
+                } else if (status === "removed") {
+                    result.textContent = `Deleted “${name}”.`;
+                } else if (status === "cleared") {
+                    result.textContent = `Cleared data for “${name}”.`;
+                }
+            }
+
+            cancelAction.onclick = () => {
+                ladybird.sendMessage("cancelContainerAction");
+                finishAction();
+            };
+            confirmation.oncancel = event => {
+                event.preventDefault();
+                if (!cancelAction.disabled) cancelAction.click();
+            };
+            confirmAction.onclick = () => {
+                confirmAction.disabled = cancelAction.disabled = true;
+                tabCount.textContent = action.remove ? "Deleting container…" : "Clearing data…";
+                ladybird.sendMessage("confirmContainerAction", { id: action.id, remove: action.remove });
+            };
+
             function render({ containers, readOnly, assignments: updatedAssignments }) {
                 assignments = updatedAssignments;
+                if (action && !cancelAction.disabled) {
+                    const selected = containers.find(container => container.id === action.id);
+                    if (readOnly || selected?.name !== action.name) {
+                        ladybird.sendMessage("cancelContainerAction");
+                        finishAction("changed");
+                    }
+                }
                 if (sites.open) {
                     const selected = containers.find(container => container.id === sitesId);
                     if (selected && !readOnly) renderSites(selected);
@@ -409,6 +503,13 @@
                     sitesButton.onclick = () => manageSites(container);
                     sitesButton.setAttribute("aria-label", `Sites and permissions for ${container.name}`);
                     const editButton = row.querySelector(".edit");
+                    const clear = row.querySelector(".clear");
+                    const remove = row.querySelector(".delete");
+                    clear.disabled = remove.disabled = readOnly;
+                    clear.onclick = () => prepareAction(container, false);
+                    remove.onclick = () => prepareAction(container, true);
+                    clear.setAttribute("aria-label", `Clear data for ${container.name}`);
+                    remove.setAttribute("aria-label", `Delete ${container.name}`);
                     up.disabled = readOnly || index === 0;
                     down.disabled = readOnly || index === containers.length - 1;
                     editButton.disabled = readOnly;
@@ -421,7 +522,7 @@
                     editButton.setAttribute("aria-label", `Edit ${container.name}`);
                     list.append(row);
                     if (container.id === focusedId) {
-                        const button = [up, down, sitesButton, editButton].find(
+                        const button = [up, down, sitesButton, editButton, clear, remove].find(
                             button => button.className === focused.className
                         );
                         (button?.disabled ? editButton : button)?.focus();
@@ -461,6 +562,17 @@
                     for (const key of Object.keys(data)) icon.add(new Option(label(key), key));
                 } else if (name === "loadContainers") {
                     render(data);
+                } else if (name === "containerActionPrepared") {
+                    if (!action) return;
+                    if (!data.id) return finishAction("changed");
+                    if (action.id !== data.id || action.remove !== data.remove) return;
+                    const count = data.tabCount;
+                    tabCount.textContent = count
+                        ? `This will close ${count} open ${count === 1 ? "tab" : "tabs"} in this container.`
+                        : "This container has 0 open tabs.";
+                    confirmAction.disabled = false;
+                } else if (name === "containerActionFinished") {
+                    finishAction(data);
                 } else if (name === "containerPermissions") {
                     renderPermissions(data);
                 } else if (name === "containerSiteAdded") {

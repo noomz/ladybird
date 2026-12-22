@@ -47,6 +47,17 @@ public:
         : Test::HeadlessApplication(move(ladybird_binary_path))
     {
     }
+
+    Function<void(Vector<u64> const&, bool)> on_close_views;
+
+    virtual CloseViews close_views_in_ui(bool keep_for_reopening) override
+    {
+        return [this, keep_for_reopening](Vector<u64> ids, Function<void()> done) {
+            if (on_close_views)
+                on_close_views(ids, keep_for_reopening);
+            done();
+        };
+    }
 };
 
 // NB: A view that opens no page, so that what it says of its session does not depend on the process its page would get.
@@ -168,6 +179,10 @@ TEST_CASE(v10_private_page_cannot_list_or_change_containers)
         ladybird.sendMessage("addContainerSite", { id: window.testId, host_key: "example.com", never_ask: true });
         ladybird.sendMessage("loadContainerPermissions", { id: window.testId });
         ladybird.sendMessage("revokeContainerPermission", { id: window.testId, origin: "https://example.com", name: "camera" });
+        for (const remove of [false, true]) {
+            ladybird.sendMessage("prepareContainerAction", { id: window.testId, remove });
+            ladybird.sendMessage("confirmContainerAction", { id: window.testId, remove });
+        }
         document.addEventListener("WebUIMessage", event => {
             if (event.detail.name === "containersUnavailable" || event.detail.name === "loadContainers")
                 document.title = event.detail.name;
@@ -544,6 +559,79 @@ Vector<StringView> data_left_in(WebView::BrowsingSession& session)
     return kinds;
 }
 
+}
+
+TEST_CASE(v9_v15_container_page_closes_only_the_confirmed_tabs)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto containers = WebView::Application::containers();
+    auto id = containers[0].id;
+    TRY_OR_FAIL(WebView::Application::set_assignment(clear_host, id, false));
+    OwnPtr<WebView::HeadlessWebView> first = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, id));
+    OwnPtr<WebView::HeadlessWebView> second = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, id));
+    auto other = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, containers[1].id));
+    put_data_in(first->session());
+    put_data_in(other->session());
+
+    auto page = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, WebView::DefaultSession {}));
+    auto url = URL::Parser::basic_parse("about:containers"sv).release_value();
+    bool loaded = false;
+    bool timed_out = false;
+    Utf16String title;
+    auto timeout = Core::Timer::create_single_shot(AK::Duration::from_seconds(10), [&] { timed_out = true; });
+    timeout->start();
+    page->on_load_finish = [&](auto const& loaded_url) { loaded = loaded_url == url; };
+    page->on_title_change = [&](Utf16String const& new_title) { title = new_title; };
+    page->load_from_browser_ui(url);
+    Core::EventLoop::current().spin_until([&] { return loaded || timed_out; });
+    VERIFY(loaded);
+    auto run = [&](String script, StringView expected) {
+        page->run_javascript(script);
+        Core::EventLoop::current().spin_until([&] { return title == expected || timed_out; });
+        EXPECT(title == expected);
+    };
+    run(R"js(
+        document.addEventListener("WebUIMessage", ({ detail: { name, data } }) => {
+            if (name === "loadContainers") document.title = "ready";
+            if (name === "containerActionPrepared") document.title = document.querySelector("#tab-count").textContent;
+            if (name === "containerActionFinished") document.title = data;
+        });
+        ladybird.sendMessage("loadContainers");
+    )js"_string, "ready"sv);
+
+    auto clear = R"js(document.querySelector(".clear").click())js"_string;
+    auto confirm = R"js(document.querySelector("#confirm-action").click())js"_string;
+    auto two_tabs = "This will close 2 open tabs in this container."sv;
+    run(clear, two_tabs);
+    // A replacement tab has not been confirmed, even though the count is unchanged.
+    first = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, id));
+    run(confirm, "changed"sv);
+    EXPECT_EQ(data_left_in(first->session()).size(), DATA_KIND_COUNT);
+    run(clear, two_tabs);
+    run(confirm, "failed"sv);
+    EXPECT_EQ(data_left_in(first->session()).size(), DATA_KIND_COUNT);
+
+    app->on_close_views = [&](Vector<u64> const& ids, bool keep_for_reopening) {
+        EXPECT_EQ(keep_for_reopening, !!second);
+        EXPECT_EQ(ids.size(), second ? 2u : 1u);
+        EXPECT(ids.contains_slow(first->view_id()));
+        if (second)
+            EXPECT(ids.contains_slow(second->view_id()));
+        first.clear();
+        second.clear();
+    };
+    run(clear, two_tabs);
+    run(confirm, "cleared"sv);
+    EXPECT(data_left_in(*TRY_OR_FAIL(WebView::Application::session_for(id))).is_empty());
+    EXPECT_EQ(WebView::Application::site_assignments().size(), 1u);
+    first = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, id));
+    run(R"js(document.querySelector(".delete").click())js"_string, "This will close 1 open tab in this container."sv);
+    run(confirm, "removed"sv);
+    EXPECT(WebView::Application::session_for(id).is_error());
+    EXPECT(WebView::Application::site_assignments().is_empty());
+    EXPECT_EQ(data_left_in(other->session()).size(), DATA_KIND_COUNT);
 }
 
 TEST_CASE(v15_clear_container_data_wipes_that_container_alone)

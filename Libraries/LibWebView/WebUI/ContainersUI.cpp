@@ -8,6 +8,8 @@
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/NeverDestroyed.h>
+#include <AK/QuickSort.h>
+#include <LibCore/Promise.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/Container.h>
@@ -140,6 +142,67 @@ void ContainersUI::register_interfaces()
     register_interface("revokeContainerPermission"sv, [this](auto const& data) {
         async_send_message("containerPermissionRevoked"sv, revoke_permission(data));
     });
+    register_interface("prepareContainerAction"sv, [this](auto const& data) {
+        m_pending_action = container_action(data);
+        JsonObject reply;
+        if (m_pending_action.has_value()) {
+            reply.set("id"sv, m_pending_action->id.to_string());
+            reply.set("remove"sv, m_pending_action->remove);
+            reply.set("tabCount"sv, m_pending_action->view_ids.size());
+        }
+        async_send_message("containerActionPrepared"sv, move(reply));
+    });
+    register_interface("cancelContainerAction"sv, [this](auto const&) {
+        m_pending_action.clear();
+    });
+    register_interface("confirmContainerAction"sv, [this](auto const& data) {
+        confirm_action(data);
+    });
+}
+
+Optional<ContainersUI::ContainerAction> ContainersUI::container_action(JsonValue const& data)
+{
+    auto id = container_id(data);
+    if (!id.has_value() || Application::containers_are_read_only())
+        return {};
+    auto remove = data.as_object().get_bool("remove"sv);
+    if (!remove.has_value() || !Application::containers().first_matching([&](auto const& container) { return container.id == *id; }).has_value())
+        return {};
+
+    auto view_ids = Application::the().container_view_ids(*id);
+    quick_sort(view_ids);
+    return ContainerAction { *id, *remove, move(view_ids) };
+}
+
+void ContainersUI::confirm_action(JsonValue const& data)
+{
+    // NB: Even with the same count, a different set of tabs may now be open in another window.
+    auto action = exchange(m_pending_action, {});
+    if (!action.has_value() || action != container_action(data)) {
+        async_send_message("containerActionFinished"sv, "changed"_string);
+        return;
+    }
+
+    // Closing the tabs can close this page, too.
+    auto finish = [weak_this = make_weak_ptr<ContainersUI>()](String status) {
+        if (auto self = weak_this.strong_ref(); self && self->has_client())
+            self->async_send_message("containerActionFinished"sv, move(status));
+    };
+    auto failed = [finish](Error&) { finish("failed"_string); };
+    auto& app = Application::the();
+    if (action->remove) {
+        app.remove_container(action->id, app.close_views_in_ui(false))
+            ->when_resolved([finish](RemoveContainerResult result) {
+                finish(result == RemoveContainerResult::Deferred ? "deferred"_string : "removed"_string);
+            })
+            .when_rejected(move(failed));
+    } else {
+        app.clear_container_data(action->id, app.close_views_in_ui(true))
+            ->when_resolved([finish](ClearContainerDataResult result) {
+                finish(result == ClearContainerDataResult::Deferred ? "deferred"_string : "cleared"_string);
+            })
+            .when_rejected(move(failed));
+    }
 }
 
 void ContainersUI::containers_changed()

@@ -149,7 +149,7 @@ T33|x|Sessions DB `container_id` column + migration; restore into container; mis
 id|status|task|cites
 T34|x|about:containers + ContainersUI: list, create, edit (name/color/icon/isolated), reorder|I.webui,I.container-model
 T35|x|per-container site list: view, remove, add host manually (#6048 ask). + per-container site permission decisions: view, revoke (Settings page lists default session only, V19)|I.webui,I.site-assignment,V12,V19
-T36|.|page actions: clear data, delete w/ confirm dialog (shows open tab count)|V9,V15,I.webui
+T36|x|page actions: clear data, delete w/ confirm dialog (shows open tab count)|V9,V15,I.webui
 
 ### P7 assignments
 

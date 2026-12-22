@@ -600,6 +600,19 @@ void Application::destroy_view(u64 view_id)
         stop_waiting_for_views_to_close(request_id);
 }
 
+Application::CloseViews Application::close_views_in_ui(bool keep_for_reopening)
+{
+    return [this, keep_for_reopening](Vector<u64> view_ids, Function<void()> done) {
+        auto* ui = ConnectionFromUI::the();
+        if (!ui) {
+            done();
+            return;
+        }
+        auto request_id = wait_for_views_to_close(view_ids, move(done));
+        ui->send<Messages::HubClient::CloseContainerViews>(request_id, move(view_ids), keep_for_reopening);
+    };
+}
+
 u64 Application::wait_for_views_to_close(Vector<u64> const& view_ids, Function<void()> done)
 {
     auto request_id = m_next_views_to_close_id++;

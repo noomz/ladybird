@@ -378,6 +378,8 @@ public:
     // Asks for the views with these IDs to close, and calls back once they are closed or the asker gives up on closing
     // them, after which a view that is still open makes what was asked for fail.
     using CloseViews = Function<void(Vector<u64> view_ids, Function<void()> done)>;
+    Vector<u64> container_view_ids(ContainerId const&) const;
+    virtual CloseViews close_views_in_ui(bool keep_for_reopening);
     // The same, after the open views of the container are closed through the UI, which is skipped when it has none.
     NonnullRefPtr<Core::Promise<ClearContainerDataResult>> clear_container_data(ContainerId const&, CloseViews);
     NonnullRefPtr<Core::Promise<RemoveContainerResult>> remove_container(ContainerId const&, CloseViews);

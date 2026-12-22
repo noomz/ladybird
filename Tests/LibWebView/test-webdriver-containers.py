@@ -188,6 +188,77 @@ def v12_manage_exact_hosts_in_the_selected_container(webdriver_binary):
             """, unknown) == {"id": unknown}
 
 
+def v9_v15_confirm_container_actions_in_a_shared_profile(webdriver_binary):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "config" / "Containers.json"
+        with open_containers(webdriver_binary, directory) as script:
+            original = json.loads(path.read_text())
+            first = original["containers"][0]
+            assert script("""
+                const added = nextMessage("containerSiteAdded");
+                ladybird.sendMessage("addContainerSite", { id: arguments[0], host_key: "example.org", never_ask: false });
+                return added;
+            """, first["id"])
+            assigned = json.loads(path.read_text())
+
+            def prepare(button):
+                assert script("""
+                    const prepared = nextMessage("containerActionPrepared");
+                    rows()[0].querySelector(arguments[0]).click();
+                    return prepared;
+                """, button) == {"id": first["id"], "remove": button == ".delete", "tabCount": 0}
+                assert script('return document.querySelector("#confirmation").open')
+                assert first["name"] in script('return document.querySelector("#action-title").textContent')
+                assert "0 open tabs" in script('return document.querySelector("#tab-count").textContent')
+
+            def confirm():
+                assert script("""
+                    const finished = nextMessage("containerActionFinished");
+                    document.querySelector("#confirm-action").click();
+                    return finished;
+                """) == "deferred"
+                assert not script('return document.querySelector("#confirmation").open')
+                assert "next time" in script('return document.querySelector("#result").textContent')
+
+            for button in (".clear", ".delete"):
+                prepare(button)
+                script('document.querySelector("#cancel-action").click()')
+                assert not script('return document.querySelector("#confirmation").open')
+                assert script("""
+                    const finished = nextMessage("containerActionFinished");
+                    ladybird.sendMessage("confirmContainerAction", { id: arguments[0], remove: arguments[1] });
+                    return finished;
+                """, first["id"], button == ".delete") == "changed"
+                assert json.loads(path.read_text()) == assigned
+
+            # A registry update while the dialog is open must not leave a stale name to confirm.
+            prepare(".delete")
+            assert script("""
+                const saved = nextMessage("containerSaved");
+                ladybird.sendMessage("saveContainer", arguments[0]);
+                return saved;
+            """, dict(first, name="Renamed"))
+            assert not script('return document.querySelector("#confirmation").open')
+            assert script('return document.querySelector("#error").textContent.includes("changed")')
+            first = dict(first, name="Renamed")
+            assigned["containers"][0] = first
+
+            prepare(".clear")
+            confirm()
+            assert json.loads(path.read_text()) == dict(assigned, pending_clear=[first["id"]])
+            assert script("return rows()[0].dataset.id") == first["id"]
+            prepare(".delete")
+            confirm()
+            assert json.loads(path.read_text())["pending_delete"] == [first["id"]]
+            assert script("return rows().map(row => row.dataset.id)") == [c["id"] for c in original["containers"][1:]]
+            for stale in (first["id"], "invalid", "7c9e6679-7425-40de-944b-e07fc1f90ae7"):
+                assert script("""
+                    const prepared = nextMessage("containerActionPrepared");
+                    ladybird.sendMessage("prepareContainerAction", { id: arguments[0], remove: false });
+                    return prepared;
+                """, stale) == {}
+
+
 def v27_reopen_sites_before_close_event(webdriver_binary):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "config" / "Containers.json"
@@ -240,6 +311,12 @@ def v14_read_only_registry_disables_edits(webdriver_binary):
             assert script('return document.querySelector("#new").disabled')
             assert script('return rows().length === 4 && !document.querySelector(".row button:enabled")')
             assert script('return document.querySelector("#notice").textContent.includes("Containers.json")')
+            for remove in (False, True):
+                assert script("""
+                    const prepared = nextMessage("containerActionPrepared");
+                    ladybird.sendMessage("prepareContainerAction", { id: rows()[0].dataset.id, remove: arguments[0] });
+                    return prepared;
+                """, remove) == {}
             assert not script("""
                 const added = nextMessage("containerSiteAdded");
                 ladybird.sendMessage("addContainerSite", { id: rows()[0].dataset.id, host_key: "example.org", never_ask: false });
@@ -261,4 +338,5 @@ if __name__ == "__main__":
     v8_edit_and_reorder_keep_container_ids(binary)
     v27_reopen_sites_before_close_event(binary)
     v12_manage_exact_hosts_in_the_selected_container(binary)
+    v9_v15_confirm_container_actions_in_a_shared_profile(binary)
     v14_read_only_registry_disables_edits(binary)
