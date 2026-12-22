@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="color-scheme" content="light dark" />
+        <title>Containers</title>
+        <link rel="stylesheet" href="resource://ladybird/ladybird.css" />
+        <link rel="stylesheet" href="resource://ladybird/about-pages/webui.css" />
+        <style>
+            .row,
+            .actions,
+            .check,
+            .heading {
+                display: flex;
+                align-items: center;
+                gap: 8px;
+            }
+
+            .row {
+                padding: 14px 16px;
+                gap: 14px;
+                flex-wrap: wrap;
+            }
+
+            .row + .row {
+                border-top: 1px solid var(--border-color);
+            }
+
+            .identity {
+                flex: 1 1 150px;
+                min-width: 0;
+                overflow-wrap: anywhere;
+            }
+
+            .name {
+                font-size: 14px;
+                font-weight: 500;
+            }
+
+            .actions {
+                justify-content: flex-end;
+                flex-wrap: wrap;
+                margin-left: auto;
+            }
+
+            button.secondary-button:disabled {
+                opacity: 0.45;
+                cursor: default;
+            }
+
+            dialog {
+                width: min(360px, 95vw);
+                padding: 22px;
+                margin: auto;
+                background-color: var(--page);
+                color: var(--text);
+                border: 1px solid var(--border-color);
+                border-radius: var(--card-radius);
+                box-shadow: var(--dialog-shadow);
+            }
+
+            dialog::backdrop {
+                background: rgba(0, 0, 0, 0.25);
+            }
+
+            form {
+                display: grid;
+                gap: 16px;
+            }
+
+            .field {
+                display: grid;
+                gap: 6px;
+            }
+
+            h2 {
+                font-size: 16px;
+            }
+
+            [role="alert"] {
+                color: var(--error);
+            }
+
+            #notice:not(:empty),
+            #error:not(:empty) {
+                margin-bottom: 16px;
+            }
+
+            /* Match the light and dark tab colors in ContainerAppearance.cpp. */
+            [data-color="blue"] {
+                color: light-dark(#0866c6, #70b7ff);
+            }
+            [data-color="turquoise"] {
+                color: light-dark(#007974, #51d6cd);
+            }
+            [data-color="green"] {
+                color: light-dark(#287a29, #82d876);
+            }
+            [data-color="yellow"] {
+                color: light-dark(#987400, #ffdc5c);
+            }
+            [data-color="orange"] {
+                color: light-dark(#bc5400, #ffaa62);
+            }
+            [data-color="red"] {
+                color: light-dark(#c12d31, #ff8178);
+            }
+            [data-color="pink"] {
+                color: light-dark(#b9297b, #ff91cd);
+            }
+            [data-color="purple"] {
+                color: light-dark(#783bc2, #c3a0ff);
+            }
+        </style>
+    </head>
+    <body>
+        <header>
+            <h1>Containers</h1>
+            <button id="new" class="primary-button" hidden>New Container…</button>
+        </header>
+        <p id="notice" class="description" role="status"></p>
+        <p id="error" role="alert"></p>
+        <div id="containers" class="card" hidden></div>
+        <p id="empty" class="description" hidden>No containers yet.</p>
+
+        <template id="row">
+            <section class="row">
+                <svg width="24" height="24" viewBox="0 0 16 16" aria-hidden="true">
+                    <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <div class="identity">
+                    <div class="name" dir="auto"></div>
+                    <div class="description"></div>
+                </div>
+                <div class="actions">
+                    <button class="secondary-button up">Move up</button>
+                    <button class="secondary-button down">Move down</button>
+                    <button class="secondary-button edit">Edit…</button>
+                </div>
+            </section>
+        </template>
+
+        <dialog aria-labelledby="editor-title">
+            <form>
+                <div class="heading">
+                    <svg width="24" height="24" viewBox="0 0 16 16" aria-hidden="true">
+                        <path fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                    <h2 id="editor-title"></h2>
+                </div>
+                <label class="field">Name <input id="name" type="text" required autofocus dir="auto" /></label>
+                <label class="field"
+                    >Color
+                    <select id="color">
+                        <option value="blue">Blue</option>
+                        <option value="turquoise">Turquoise</option>
+                        <option value="green">Green</option>
+                        <option value="yellow">Yellow</option>
+                        <option value="orange">Orange</option>
+                        <option value="red">Red</option>
+                        <option value="pink">Pink</option>
+                        <option value="purple">Purple</option>
+                        <option value="toolbar">Toolbar</option>
+                    </select>
+                </label>
+                <label class="field"
+                    >Icon
+                    <select id="icon"></select
+                ></label>
+                <div>
+                    <label class="check"><input type="checkbox" id="isolated" /> Isolated mode</label>
+                    <p class="description">This preference is saved. It does not yet change how links open.</p>
+                </div>
+                <p role="alert" class="description" id="save-error"></p>
+                <div class="actions">
+                    <button type="button" id="cancel" class="secondary-button">Cancel</button>
+                    <button type="submit" id="save" class="primary-button">Save</button>
+                </div>
+            </form>
+        </dialog>
+
+        <script>
+            const list = document.querySelector("#containers");
+            const template = document.querySelector("#row");
+            const notice = document.querySelector("#notice");
+            const error = document.querySelector("#error");
+            const createButton = document.querySelector("#new");
+            const dialog = document.querySelector("dialog");
+            const nameInput = document.querySelector("#name");
+            const color = document.querySelector("#color");
+            const icon = document.querySelector("#icon");
+            const isolated = document.querySelector("#isolated");
+            const save = document.querySelector("#save");
+            const saveError = document.querySelector("#save-error");
+            let iconPaths;
+            let editingId;
+            let saving = false;
+
+            function label(value) {
+                return value[0].toUpperCase() + value.slice(1);
+            }
+
+            function showIcon(parent, colorName, iconName) {
+                const svg = parent.querySelector("svg");
+                svg.dataset.color = colorName;
+                svg.querySelector("path").setAttribute("d", iconPaths[iconName]);
+            }
+
+            function preview() {
+                showIcon(dialog, color.value, icon.value);
+            }
+
+            function edit(container) {
+                editingId = container?.id;
+                document.querySelector("#editor-title").textContent = container ? "Edit Container" : "New Container";
+                nameInput.value = container?.name ?? "";
+                color.value = container?.color ?? "blue";
+                icon.value = container?.icon ?? "fingerprint";
+                isolated.checked = container?.is_isolated ?? false;
+                saveError.textContent = "";
+                preview();
+                dialog.showModal();
+            }
+
+            function render({ containers, readOnly }) {
+                notice.textContent = readOnly
+                    ? "Ladybird could not read Containers.json. Changes are disabled until the file is fixed."
+                    : "Each container keeps its own cookies and site data. The order here sets the order in the tab menu.";
+                createButton.hidden = false;
+                createButton.disabled = readOnly;
+                save.disabled = saving || readOnly;
+                list.hidden = containers.length === 0;
+                document.querySelector("#empty").hidden = containers.length !== 0;
+                const focused = document.activeElement;
+                const focusedId = focused?.closest(".row")?.dataset.id;
+                list.replaceChildren();
+                containers.forEach((container, index) => {
+                    const row = template.content.firstElementChild.cloneNode(true);
+                    row.dataset.id = container.id;
+                    row.querySelector(".name").textContent = container.name;
+                    showIcon(row, container.color, container.icon);
+                    const details = [label(container.color), label(container.icon)];
+                    if (container.is_isolated) details.push("Isolated mode");
+                    row.querySelector(".description").textContent = details.join(" · ");
+                    const up = row.querySelector(".up");
+                    const down = row.querySelector(".down");
+                    const editButton = row.querySelector(".edit");
+                    up.disabled = readOnly || index === 0;
+                    down.disabled = readOnly || index === containers.length - 1;
+                    editButton.disabled = readOnly;
+                    const move = index => ladybird.sendMessage("moveContainer", { id: container.id, index });
+                    up.onclick = () => move(index - 1);
+                    down.onclick = () => move(index + 1);
+                    editButton.onclick = () => edit(container);
+                    up.setAttribute("aria-label", `Move ${container.name} up`);
+                    down.setAttribute("aria-label", `Move ${container.name} down`);
+                    editButton.setAttribute("aria-label", `Edit ${container.name}`);
+                    list.append(row);
+                    if (container.id === focusedId) {
+                        const button = [up, down, editButton].find(button => button.className === focused.className);
+                        (button?.disabled ? editButton : button)?.focus();
+                    }
+                });
+            }
+
+            createButton.onclick = () => edit();
+            color.onchange = icon.onchange = preview;
+            dialog.oncancel = event => {
+                if (saving) event.preventDefault();
+            };
+            document.querySelector("#cancel").onclick = () => {
+                if (!saving) dialog.close();
+            };
+            document.querySelector("form").onsubmit = event => {
+                event.preventDefault();
+                const name = nameInput.value.trim();
+                if (!name) {
+                    saveError.textContent = "Enter a name.";
+                    nameInput.focus();
+                    return;
+                }
+                const container = { name, color: color.value, icon: icon.value, is_isolated: isolated.checked };
+                if (editingId) container.id = editingId;
+                saving = true;
+                save.disabled = true;
+                ladybird.sendMessage("saveContainer", container);
+            };
+
+            document.addEventListener("WebUIMessage", ({ detail: { name, data } }) => {
+                if (name === "containersUnavailable") {
+                    notice.textContent = "Containers are unavailable in private windows.";
+                } else if (name === "containerIcons") {
+                    iconPaths = data;
+                    icon.replaceChildren();
+                    for (const key of Object.keys(data)) icon.add(new Option(label(key), key));
+                } else if (name === "loadContainers") {
+                    render(data);
+                } else if (name === "containerSaved") {
+                    saving = false;
+                    save.disabled = createButton.disabled;
+                    if (data) {
+                        dialog.close();
+                        if (editingId) list.querySelector(`[data-id="${editingId}"] .edit`)?.focus();
+                    } else {
+                        saveError.textContent = createButton.disabled
+                            ? notice.textContent
+                            : "Could not save this container. Check the settings and try again.";
+                    }
+                } else if (name === "containerMoved") {
+                    error.textContent = data ? "" : "Could not move this container. Reload the page and try again.";
+                }
+            });
+            document.addEventListener("WebUILoaded", () => ladybird.sendMessage("loadContainers"));
+        </script>
+    </body>
+</html>

@@ -151,6 +151,7 @@ set(SOURCES
     WebUI/AboutUI.cpp
     WebUI/ApplicationWebUI.cpp
     WebUI/CertificateUI.cpp
+    WebUI/ContainersUI.cpp
     WebUI/CrashReportsUI.cpp
     WebUI/ExtensionsUI.cpp
     WebUI/SupportUI.cpp

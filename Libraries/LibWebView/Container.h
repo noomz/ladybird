@@ -80,6 +80,7 @@ WEBVIEW_API StringView container_color_to_string(ContainerColor);
 WEBVIEW_API Optional<ContainerColor> container_color_from_string(StringView);
 
 WEBVIEW_API StringView container_icon_to_string(ContainerIcon);
+WEBVIEW_API StringView container_icon_path(ContainerIcon);
 WEBVIEW_API Optional<ContainerIcon> container_icon_from_string(StringView);
 
 enum class ClearContainerDataResult : u8 {

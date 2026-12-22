@@ -118,6 +118,7 @@
 #include <LibWebView/WebContentPage.h>
 #include <LibWebView/WebDriverBiDi.h>
 #include <LibWebView/WebDriverBrowserConnection.h>
+#include <LibWebView/WebUI/ContainersUI.h>
 #include <LibWebView/WebUI/ExtensionsUI.h>
 #include <LibWebView/WebUI/SettingsUI.h>
 #include <LibWebView/WebUI/SupportUI.h>
@@ -2266,6 +2267,11 @@ ErrorOr<void> Application::update_container(Container const& container)
     return the().m_container_sessions->registry().update_container(container);
 }
 
+ErrorOr<void> Application::move_container(ContainerId const& id, size_t index)
+{
+    return the().m_container_sessions->registry().move_container(id, index);
+}
+
 Vector<SiteAssignment> Application::site_assignments()
 {
     auto const& registry = the().m_container_sessions->registry();
@@ -3177,6 +3183,7 @@ ErrorOr<void> Application::launch_services()
         schedule_permission_expiry();
     };
     m_container_sessions->registry().on_change = [this] {
+        ContainersUI::containers_changed();
         if (on_containers_changed)
             on_containers_changed();
     };

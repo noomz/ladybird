@@ -383,6 +383,7 @@ public:
     static ErrorOr<Container> create_container(String name, ContainerColor, ContainerIcon, bool is_isolated);
     // NB: A container that is being deleted can be neither changed nor given sites.
     static ErrorOr<void> update_container(Container const&);
+    static ErrorOr<void> move_container(ContainerId const&, size_t index);
     // NB: The sites of a container that is being deleted are not listed, and no URL matches them.
     static Vector<SiteAssignment> site_assignments();
     static Optional<SiteAssignment> assignment_for(URL::URL const&);

@@ -44,6 +44,7 @@ set(ABOUT_PAGES
     about.html
     bookmarks.html
     certificate.html
+    containers.html
     crashes.html
     downloads.html
     extensions.html

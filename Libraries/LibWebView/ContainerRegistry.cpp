@@ -395,13 +395,19 @@ ErrorOr<void> ContainerRegistry::move_container(ContainerId const& id, size_t ne
 {
     return mutate([&](State& state) -> ErrorOr<void> {
         auto index = index_of(state, id);
-        if (!index.has_value())
+        if (!index.has_value() || state.pending_delete.contains_slow(id))
             return Error::from_string_literal("Container does not exist");
-        if (new_index >= state.containers.size())
+
+        // NB: The UI counts only visible containers. Resolve the destination after re-reading the file under the lock.
+        size_t visible_index = 0;
+        auto destination = state.containers.find_first_index_if([&](auto const& container) {
+            return !state.pending_delete.contains_slow(container.id) && visible_index++ == new_index;
+        });
+        if (!destination.has_value())
             return Error::from_string_literal("Container index is out of range");
 
         auto container = state.containers.take(*index);
-        state.containers.insert(new_index, move(container));
+        state.containers.insert(*destination, move(container));
         return {};
     });
 }

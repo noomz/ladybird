@@ -138,6 +138,39 @@ TEST_CASE(v26_view_of_unknown_container_fails_without_falling_back)
     EXPECT(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, unknown_id).is_error());
 }
 
+TEST_CASE(v10_private_page_cannot_list_or_change_containers)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto original = WebView::Application::containers();
+    auto view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, WebView::PrivateSession {}));
+    auto url = URL::Parser::basic_parse("about:containers"sv).release_value();
+    bool loaded = false;
+    bool timed_out = false;
+    Utf16String title;
+    auto timeout = Core::Timer::create_single_shot(AK::Duration::from_seconds(10), [&] { timed_out = true; });
+    timeout->start();
+    view->on_load_finish = [&](auto const& loaded_url) { loaded = loaded_url == url; };
+    view->on_title_change = [&](Utf16String const& new_title) { title = new_title; };
+    view->load_from_browser_ui(url);
+    Core::EventLoop::current().spin_until([&] { return loaded || timed_out; });
+    VERIFY(loaded);
+
+    // Send a write directly, then wait for the next read on the same connection.
+    view->run_javascript(R"js(
+        ladybird.sendMessage("saveContainer", { name: "Private", color: "blue", icon: "cart", is_isolated: false });
+        document.addEventListener("WebUIMessage", event => {
+            if (event.detail.name === "containersUnavailable" || event.detail.name === "loadContainers")
+                document.title = event.detail.name;
+        });
+        ladybird.sendMessage("loadContainers");
+    )js"_string);
+    Core::EventLoop::current().spin_until([&] { return timed_out || title == "containersUnavailable"sv || title == "loadContainers"sv; });
+    EXPECT(title == "containersUnavailable"sv);
+    EXPECT_EQ(WebView::Application::containers(), original);
+}
+
 TEST_CASE(v6_pages_and_child_frames_of_a_tab_stay_in_its_session)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };

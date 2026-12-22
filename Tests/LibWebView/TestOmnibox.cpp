@@ -357,6 +357,7 @@ TEST_CASE(all_web_ui_pages_are_suggested)
     static constexpr Array expected_urls {
         "about:about"sv,
         "about:certificate"sv,
+        "about:containers"sv,
         "about:crashes"sv,
         "about:extensions"sv,
         "about:licenses"sv,

@@ -39,40 +39,6 @@ QColor container_color(WebView::ContainerColor color, QWidget const& widget)
     VERIFY_NOT_REACHED();
 }
 
-// The same 16 px grid as the toolbar icons.
-static StringView container_icon_path(WebView::ContainerIcon icon)
-{
-    switch (icon) {
-    case WebView::ContainerIcon::Fingerprint:
-        return "M1.5 8a6 6 0 0 1 12 0v2M2.5 12q1-1 1-4a4 4 0 0 1 8 0q0 3 1 5M4.5 13.5q1-2 1-5.5a2 2 0 0 1 4 0q0 4 1 6M7.5 8q0 4-1 6.5"sv;
-    case WebView::ContainerIcon::Briefcase:
-        return "M2.5 4.5h11q1 0 1 1v7q0 1-1 1h-11q-1 0-1-1v-7q0-1 1-1zM5.5 4.5v-2h5v2M1.5 8.5h13M7.5 8.5v2h1v-2"sv;
-    case WebView::ContainerIcon::Dollar:
-        return "M7.5 1.5v13M11 4q-1.5-1-3.5-1c-5 0-5 4.5 0 5s5 5 0 5q-2 0-3.5-1"sv;
-    case WebView::ContainerIcon::Cart:
-        return "M1 2.5h2l2 8h7l2-6h-10M6.5 13a1 1 0 1 1-2 0a1 1 0 1 1 2 0M12.5 13a1 1 0 1 1-2 0a1 1 0 1 1 2 0"sv;
-    case WebView::ContainerIcon::Circle:
-        return "M14 8a6 6 0 1 1-12 0a6 6 0 1 1 12 0"sv;
-    case WebView::ContainerIcon::Gift:
-        return "M1.5 5.5h12v3h-12zM2.5 8.5v5h10v-5M7.5 5.5v8M7.5 5.5c-7 0-3-8 0 0c7 0 3-8 0 0"sv;
-    case WebView::ContainerIcon::Vacation:
-        return "M1.5 8a6.5 6.5 0 0 1 13 0zM5 8q0-4 3-6.5q3 2.5 3 6.5M8 8v5.5M2 13.5h12"sv;
-    case WebView::ContainerIcon::Food:
-        return "M2.5 1.5v4a2 2 0 0 0 4 0v-4M4.5 1.5v13M12.5 14.5v-13q-3 2-3 7h3"sv;
-    case WebView::ContainerIcon::Fruit:
-        return "M8 5c-8-3-6 7-3 9q1 .5 3 0q2 .5 3 0c3-2 5-12-3-9zM8 5q0-3-2-4M8 4q1-3 4-3q-1 3-4 3"sv;
-    case WebView::ContainerIcon::Pet:
-        return "M8 7c-2 0-7 7-3 7q3-1 6 0c4 0-1-7-3-7zM2.5 6v1M6 3v1M10 3v1M13.5 6v1"sv;
-    case WebView::ContainerIcon::Tree:
-        return "M7.5 1.5l-4 5h2l-3 5h10l-3-5h2zM7.5 11.5v3"sv;
-    case WebView::ContainerIcon::Chill:
-        return "M14 8a6 6 0 1 1-12 0a6 6 0 1 1 12 0M2.5 6.5h11M4.5 6.5v2h2v-2M9.5 6.5v2h2v-2M6.5 11q1.5 1 3 0"sv;
-    case WebView::ContainerIcon::Fence:
-        return "M1.5 13.5v-9l1.5-2 1.5 2v9zM6.5 13.5v-9l1.5-2 1.5 2v9zM11.5 13.5v-9l1.5-2 1.5 2v9zM4.5 6.5h2M9.5 6.5h2M4.5 10.5h2M9.5 10.5h2"sv;
-    }
-    VERIFY_NOT_REACHED();
-}
-
 QIcon container_icon(WebView::ContainerIcon icon, QColor const& color)
 {
     return create_chrome_icon_from_path(container_icon_path(icon), color);

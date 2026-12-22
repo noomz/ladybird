@@ -201,6 +201,24 @@ TEST_CASE(v14_two_instances_do_not_lose_updates)
     EXPECT_EQ(reloaded.containers().size(), 5u);
 }
 
+TEST_CASE(v9_move_container_counts_only_visible_containers)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    auto original = registry.containers();
+    auto other = ContainerRegistry::load(config_directory(directory));
+    TRY_OR_FAIL(other.mark_pending_delete(original[1].id));
+
+    EXPECT(registry.move_container(original[1].id, 0).is_error());
+    EXPECT(registry.move_container(original[0].id, 3).is_error());
+    TRY_OR_FAIL(registry.move_container(original[0].id, 1));
+    EXPECT_EQ(registry.containers(), (Vector { original[1], original[2], original[0], original[3] }));
+    TRY_OR_FAIL(registry.move_container(original[3].id, 1));
+    auto reloaded = ContainerRegistry::load(config_directory(directory));
+    EXPECT_EQ(reloaded.containers(), (Vector { original[1], original[2], original[3], original[0] }));
+    EXPECT_EQ(reloaded.pending_delete(), Vector { original[1].id });
+}
+
 TEST_CASE(v14_assignments_and_pending_delete_survive_a_rewrite)
 {
     Test::TemporaryDirectory directory { "TestContainerRegistry"sv };

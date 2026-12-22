@@ -93,6 +93,10 @@ POLICY = {
         7,
         "the API of extensions is narrower in private sessions; no extension document runs in a container (V22)",
     ),
+    ("Libraries/LibWebView/WebUI/ContainersUI.cpp", "if (client().is_private() == IsPrivate::Yes)"): (
+        1,
+        "private windows cannot list or change containers (V10)",
+    ),
     ("Libraries/LibWebView/WorkerAgentManager.cpp", "entry.value.client->is_private() == IsPrivate::Yes"): (
         1,
         "a private worker without owners does not outlive them",
