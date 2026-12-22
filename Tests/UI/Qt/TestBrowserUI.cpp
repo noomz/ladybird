@@ -608,6 +608,194 @@ static QMenu* link_container_menu(QMenu& menu)
     return nullptr;
 }
 
+static QMenu* reopen_in_container_menu(BrowserWindow& window, Tab& tab)
+{
+    auto* menu = tab.context_menu();
+    VERIFY(menu);
+    menu->popup(window.mapToGlobal(QPoint {}));
+    menu->hide();
+    for (auto* action : menu->actions()) {
+        if (action->text() == "Reopen in Container")
+            return action->menu();
+    }
+    return nullptr;
+}
+
+TEST_CASE(v11_tab_menu_reopens_http_tab_in_container_with_new_view_and_fresh_history)
+{
+    auto first_url = URL::Parser::basic_parse("http://127.0.0.1:1/first"sv).release_value();
+    auto second_url = URL::Parser::basic_parse("http://127.0.0.1:1/second"sv).release_value();
+    auto& window = Application::the().new_window({ first_url });
+    auto const& containers = window.container_state().containers;
+    VERIFY(containers.size() >= 2);
+    EXPECT(QTest::qWaitFor([&] { return window.view().url() == first_url && !window.view().is_loading(); }));
+
+    window.current_tab()->navigate(second_url);
+    EXPECT(QTest::qWaitFor([&] { return window.view().url() == second_url && !window.view().is_loading(); }));
+    QPointer<Tab> old_tab = window.current_tab();
+    VERIFY(old_tab);
+    EXPECT(old_tab->view().session_history_snapshot()->entries.size() >= 2);
+    auto old_view_id = old_tab->view().view_id();
+
+    auto* submenu = reopen_in_container_menu(window, *old_tab);
+    VERIFY(submenu);
+    EXPECT(submenu->menuAction()->isVisible());
+    auto actions = submenu->actions();
+    VERIFY(static_cast<size_t>(actions.size()) == containers.size());
+    for (size_t i = 0; i < containers.size(); ++i) {
+        EXPECT(unescape_ampersands(actions.at(i)->text()) == qstring_from_ak_string(containers[i].name));
+        EXPECT(!actions.at(i)->icon().isNull());
+    }
+
+    actions.first()->trigger();
+    EXPECT(window.isVisible());
+    VERIFY(window.tab_count() == 1);
+    auto* new_tab = window.current_tab();
+    VERIFY(new_tab);
+    EXPECT(new_tab != old_tab.data());
+    EXPECT(new_tab->view().view_id() != old_view_id);
+    WebView::SessionKey chosen { containers.first().id };
+    EXPECT(new_tab->session_key() == chosen);
+    EXPECT(session_in_hub(*new_tab) == chosen);
+    EXPECT(QTest::qWaitFor([&] { return !old_tab && !RemoteView::find(old_view_id); }));
+    EXPECT(QTest::qWaitFor([&] { return new_tab->view().url() == second_url && !new_tab->view().is_loading(); }));
+    EXPECT_EQ(new_tab->view().session_history_snapshot()->entries.size(), 1u);
+
+    auto* label = new_tab->location_edit().findChild<QLabel*>("LadybirdLocationContainer");
+    VERIFY(label);
+    EXPECT(label->isVisible());
+    EXPECT(label->text() == qstring_from_ak_string(containers.first().name));
+}
+
+TEST_CASE(v11_reopen_in_container_switches_containers_and_back_to_no_container)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto const& containers = window.container_state().containers;
+    VERIFY(containers.size() >= 2);
+
+    auto https_url = URL::Parser::basic_parse("https://127.0.0.1:1/page"sv).release_value();
+    auto& container_tab = window.new_tab_from_url(https_url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), containers.first().id);
+    EXPECT(QTest::qWaitFor([&] { return container_tab.view().url() == https_url && !container_tab.view().is_loading(); }));
+    window.pin_tab(container_tab);
+    VERIFY(window.tab_index(&container_tab) == 0);
+    auto* other_tab = window.tab_at(1);
+    window.activate_tab(1);
+    VERIFY(window.current_tab() == other_tab);
+
+    QPointer<Tab> first_tab = &container_tab;
+    auto first_view_id = container_tab.view().view_id();
+    auto* submenu = reopen_in_container_menu(window, container_tab);
+    VERIFY(submenu);
+    EXPECT(submenu->menuAction()->isVisible());
+    auto actions = submenu->actions();
+    // "No Container", separator, and every container other than the tab's current one.
+    VERIFY(static_cast<size_t>(actions.size()) == containers.size() + 1);
+    EXPECT(actions.at(0)->text() == "No Container");
+    EXPECT(actions.at(1)->isSeparator());
+    for (size_t i = 1; i < containers.size(); ++i)
+        EXPECT(unescape_ampersands(actions.at(static_cast<qsizetype>(i) + 1)->text()) == qstring_from_ak_string(containers[i].name));
+
+    actions.last()->trigger();
+    VERIFY(window.tab_count() == 2);
+    EXPECT_EQ(window.current_tab(), other_tab);
+    auto* switched_tab = window.tab_at(0);
+    VERIFY(switched_tab);
+    EXPECT(switched_tab != first_tab.data());
+    EXPECT(switched_tab->is_pinned());
+    WebView::SessionKey second_container { containers.last().id };
+    EXPECT(switched_tab->session_key() == second_container);
+    EXPECT(session_in_hub(*switched_tab) == second_container);
+    EXPECT(QTest::qWaitFor([&] { return !first_tab && !RemoteView::find(first_view_id); }));
+    EXPECT(QTest::qWaitFor([&] { return switched_tab->view().url() == https_url; }));
+
+    window.activate_tab(0);
+    QPointer<Tab> second_tab = switched_tab;
+    auto* back_submenu = reopen_in_container_menu(window, *switched_tab);
+    VERIFY(back_submenu);
+    EXPECT(back_submenu->menuAction()->isVisible());
+    EXPECT(back_submenu->actions().first()->text() == "No Container");
+    back_submenu->actions().first()->trigger();
+    VERIFY(window.tab_count() == 2);
+    auto* default_tab = window.tab_at(0);
+    VERIFY(default_tab);
+    EXPECT_EQ(window.current_tab(), default_tab);
+    EXPECT(default_tab->is_pinned());
+    EXPECT(default_tab->session_key() == WebView::SessionKey { WebView::DefaultSession {} });
+    EXPECT(session_in_hub(*default_tab) == WebView::SessionKey { WebView::DefaultSession {} });
+    EXPECT(!default_tab->location_edit().findChild<QLabel*>("LadybirdLocationContainer"));
+    EXPECT(QTest::qWaitFor([&] { return !second_tab; }));
+
+    // A deferred (unloaded) http(s) tab can also be reopened in a container.
+    auto deferred_url = URL::Parser::basic_parse("http://127.0.0.1:1/deferred"sv).release_value();
+    auto& deferred_tab = window.create_deferred_tab(deferred_url, BrowserWindow::TabLocation::end());
+    VERIFY(!deferred_tab.is_loaded());
+    QPointer<Tab> old_deferred = &deferred_tab;
+    auto* deferred_submenu = reopen_in_container_menu(window, deferred_tab);
+    VERIFY(deferred_submenu);
+    EXPECT(deferred_submenu->menuAction()->isVisible());
+    deferred_submenu->actions().first()->trigger();
+    VERIFY(window.tab_count() == 3);
+    auto* reopened_deferred = window.tab_at(2);
+    VERIFY(reopened_deferred);
+    WebView::SessionKey first_container_key { containers.first().id };
+    EXPECT(reopened_deferred->session_key() == first_container_key);
+    EXPECT(session_in_hub(*reopened_deferred) == first_container_key);
+    EXPECT(QTest::qWaitFor([&] { return !old_deferred && reopened_deferred->view().url() == deferred_url; }));
+}
+
+TEST_CASE(v11_reopen_in_container_menu_is_http_and_https_only)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    auto expect_no_reopen = [&](Tab& tab) {
+        auto* submenu = reopen_in_container_menu(window, tab);
+        VERIFY(submenu);
+        EXPECT(!submenu->menuAction()->isVisible());
+        EXPECT(submenu->actions().isEmpty());
+        auto before_view_id = tab.view().view_id();
+        auto before_count = window.tab_count();
+        window.reopen_tab_in_session(tab, container);
+        EXPECT_EQ(window.tab_count(), before_count);
+        EXPECT_EQ(tab.view().view_id(), before_view_id);
+    };
+
+    expect_no_reopen(*window.current_tab());
+
+    for (auto url_string : { "about:settings"sv, "data:text/html,NonHttp"sv, "file:///tmp/ladybird-reopen-test.html"sv }) {
+        auto url = URL::Parser::basic_parse(url_string).release_value();
+        auto& tab = window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end());
+        EXPECT(QTest::qWaitFor([&] { return tab.view().url() == url; }));
+        expect_no_reopen(tab);
+    }
+
+    auto& blank_container_tab = window.new_tab_from_url(URL::about_blank(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), container);
+    auto* submenu = reopen_in_container_menu(window, blank_container_tab);
+    VERIFY(submenu);
+    EXPECT(!submenu->menuAction()->isVisible());
+    EXPECT(submenu->actions().isEmpty());
+}
+
+TEST_CASE(v10_private_tab_context_menu_has_no_reopen_in_container)
+{
+    auto& normal_window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(normal_window);
+    auto url = URL::Parser::basic_parse("http://127.0.0.1:1/private"sv).release_value();
+    auto& private_window = Application::the().new_window({ url }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+    EXPECT(QTest::qWaitFor([&] { return private_window.view().url() == url; }));
+
+    auto& tab = *private_window.current_tab();
+    EXPECT(!reopen_in_container_menu(private_window, tab));
+    for (auto* action : tab.context_menu()->actions())
+        EXPECT(!action->text().contains("Container"));
+
+    auto view_id = tab.view().view_id();
+    private_window.reopen_tab_in_session(tab, container);
+    EXPECT_EQ(private_window.tab_count(), 1);
+    EXPECT_EQ(private_window.current_tab(), &tab);
+    EXPECT_EQ(tab.view().view_id(), view_id);
+    EXPECT(session_in_hub(tab) == WebView::SessionKey { WebView::PrivateSession {} });
+}
+
 // A menu that shows its items only, as the Hub has no navigation for them.
 static QMenu& link_context_menu(BrowserWindow& window, URL::URL const& url)
 {

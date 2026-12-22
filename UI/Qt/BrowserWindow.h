@@ -243,6 +243,7 @@ public:
     // A tab opened in the background waits to load until it's selected, or until the background tab loader gets to it.
     Tab& create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load, TabLocation, Optional<WebView::SessionKey> = {});
     void duplicate_tab(Tab&, Web::HTML::ActivateTab = Web::HTML::ActivateTab::Yes, Optional<i32> history_step = {});
+    void reopen_tab_in_session(Tab&, WebView::SessionKey);
     void open_history_entry_in_new_tab(Tab&, int delta, Web::HTML::ActivateTab);
     void update_tab_audio_button(Tab&);
     // Opens a window's restored tabs, keeping the session rows the store re-adopted for them.

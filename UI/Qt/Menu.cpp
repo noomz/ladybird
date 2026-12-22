@@ -104,6 +104,34 @@ void add_open_link_in_container_menu(QMenu& menu, RemoteView& view, URL::URL con
     });
 }
 
+bool populate_reopen_in_container_menu(QMenu& menu, WebView::SessionKey const& current_session, ReadonlySpan<WebView::Container> containers, SessionKeyAction const& on_selected)
+{
+    menu.clear();
+    if (WebView::is_private(current_session) == WebView::IsPrivate::Yes)
+        return false;
+
+    auto const* current_container = current_session.get_pointer<WebView::ContainerId>();
+    Vector<WebView::Container> targets;
+    targets.ensure_capacity(containers.size());
+    for (auto const& container : containers) {
+        if (!current_container || container.id != *current_container)
+            targets.append(container);
+    }
+
+    if (current_container) {
+        add_menu_action(menu, "No Container"sv, [on_selected] {
+            on_selected(WebView::DefaultSession {});
+        });
+        if (!targets.is_empty())
+            menu.addSeparator();
+    }
+
+    add_container_actions(menu, targets, [on_selected](auto const& id) {
+        on_selected(id);
+    });
+    return !menu.actions().isEmpty();
+}
+
 static QAction* create_session_history_traversal_menu_action(QMenu& menu, RemoteView::SessionHistoryTraversalMenuItem const& item)
 {
     static constexpr int const MENU_ICON_SIZE = 16;

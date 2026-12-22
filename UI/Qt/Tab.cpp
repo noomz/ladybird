@@ -595,6 +595,11 @@ void Tab::create_tab_context_menu()
     });
 
     m_context_menu = new QMenu("Context menu", this);
+    QMenu* reopen_in_container_menu = nullptr;
+    if (m_window->is_private() == WebView::IsPrivate::No) {
+        reopen_in_container_menu = new QMenu("Reopen in Container", m_context_menu);
+        reopen_in_container_menu->menuAction()->setVisible(false);
+    }
     m_context_menu->addAction(new_tab_action);
     m_context_menu->addSeparator();
     m_context_menu->addAction(reload_tab_action);
@@ -604,6 +609,8 @@ void Tab::create_tab_context_menu()
     m_context_menu->addAction(unload_tab_action);
     m_context_menu->addSeparator();
     m_context_menu->addAction(move_to_new_window_action);
+    if (reopen_in_container_menu)
+        m_context_menu->addMenu(reopen_in_container_menu);
     m_context_menu->addAction(copy_link_action);
     m_context_menu->addSeparator();
     m_context_menu->addAction(close_tab_action);
@@ -612,7 +619,7 @@ void Tab::create_tab_context_menu()
     m_context_menu->addSeparator();
     m_context_menu->addAction(Application::the().reopen_recently_closed_tab_action());
 
-    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [this, new_tab_action, reload_tab_action, close_following_tabs_action, mute_tab_action, unload_tab_action, move_to_new_window_action]() {
+    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [this, new_tab_action, reload_tab_action, close_following_tabs_action, mute_tab_action, unload_tab_action, move_to_new_window_action, reopen_in_container_menu]() {
         auto is_horizontal = m_window->tab_widget().tab_bar()->tab_layout() == TabLayout::Horizontal;
         new_tab_action->setText(is_horizontal ? "New Tab to the &Right" : "New Tab &Below");
         close_following_tabs_action->setText(is_horizontal ? "Close Tabs to the R&ight" : "Close Tabs B&elow");
@@ -623,6 +630,18 @@ void Tab::create_tab_context_menu()
         mute_tab_action->setText(is_loaded() && view().page_mute_state() == Web::HTML::MuteState::Muted ? "Un&mute Tab" : "&Mute Tab");
         m_pin_tab_action->setEnabled(m_is_pinned || can_be_pinned());
         move_to_new_window_action->setEnabled(m_window->tab_count() > 1);
+
+        if (reopen_in_container_menu) {
+            auto can_reopen = false;
+            if (url().scheme().is_one_of("http"sv, "https"sv)) {
+                can_reopen = populate_reopen_in_container_menu(*reopen_in_container_menu, session_key(), m_window->container_state().containers, [this](auto const& target_session) {
+                    m_window->reopen_tab_in_session(*this, target_session);
+                });
+            } else {
+                reopen_in_container_menu->clear();
+            }
+            reopen_in_container_menu->menuAction()->setVisible(can_reopen);
+        }
 
         // The process hosting the tab exits only once every tab it hosts is unloaded, so those tabs go together. A
         // tab that the user sees, or one that can't be unloaded, keeps the process, so then unloading frees nothing.

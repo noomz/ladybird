@@ -12,6 +12,7 @@
 #include <LibURL/URL.h>
 #include <LibWebView/Forward.h>
 #include <LibWebView/HistoryStore.h>
+#include <LibWebView/SessionKey.h>
 
 #include <QPointer>
 #include <QWidgetAction>
@@ -37,8 +38,10 @@ QAction* add_checkable_menu_action(QMenu&, StringView text, Function<void(bool)>
 void set_shortcut_hint(QAction&, QAction const& shortcut_owner);
 
 using ContainerAction = std::function<void(WebView::ContainerId const&)>;
+using SessionKeyAction = std::function<void(WebView::SessionKey const&)>;
 void add_container_actions(QMenu&, ReadonlySpan<WebView::Container>, ContainerAction const&);
 void add_open_link_in_container_menu(QMenu&, RemoteView&, URL::URL const&, ContainerAction);
+bool populate_reopen_in_container_menu(QMenu&, WebView::SessionKey const& current_session, ReadonlySpan<WebView::Container>, SessionKeyAction const&);
 
 void add_history_navigation_actions(QMenu&, QAction& back, QAction& forward, QAction& home);
 void update_history_menu(QMenu& menu, WebContentView*);

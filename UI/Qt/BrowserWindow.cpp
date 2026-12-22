@@ -931,6 +931,38 @@ void BrowserWindow::duplicate_tab(Tab& source_tab, Web::HTML::ActivateTab activa
         duplicate.navigate(fallback_url);
 }
 
+void BrowserWindow::reopen_tab_in_session(Tab& source_tab, WebView::SessionKey session_key)
+{
+    if (m_is_private == WebView::IsPrivate::Yes || WebView::is_private(session_key) == WebView::IsPrivate::Yes)
+        return;
+
+    auto old_index = tab_index(&source_tab);
+    if (old_index < 0)
+        return;
+
+    auto target_url = source_tab.url();
+    if (!target_url.scheme().is_one_of("http"sv, "https"sv))
+        return;
+    if (source_tab.session_key() == session_key)
+        return;
+    if (auto const* id = session_key.get_pointer<WebView::ContainerId>(); id && !RemoteContainers::the().container_for(*id).has_value())
+        return;
+
+    auto activate_tab = &source_tab == m_current_tab ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No;
+    auto was_pinned = source_tab.is_pinned();
+    QPointer<Tab> old_tab { &source_tab };
+
+    // NB: Open the new view on the target session before closing the old tab so a page, process, or session history
+    //     never crosses sessions (SPEC V11) and reopening the sole tab keeps the window open.
+    auto& new_tab = new_tab_from_url(target_url, activate_tab, TabLocation::after_tab(source_tab), AK::move(session_key));
+    if (old_tab) {
+        if (auto index_to_close = tab_index(old_tab); index_to_close >= 0)
+            close_tab_without_keeping_it(index_to_close);
+    }
+    if (was_pinned)
+        pin_tab(new_tab, old_index);
+}
+
 void BrowserWindow::open_history_entry_in_new_tab(Tab& source_tab, int delta, Web::HTML::ActivateTab activate_tab)
 {
     if (auto step = source_tab.view().history_step_at_delta(delta); step.has_value())
