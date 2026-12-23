@@ -113,8 +113,10 @@ void ViewImplementation::answer_container_confirmation(Badge<ContainerConfirmUI>
             return;
         }
         if (remember) {
-            if (auto result = Application::set_assignment(current->host_key, current->container, true); result.is_error())
-                warnln("Unable to remember to open {} in its container: {}", current->host_key, result.error());
+            // NB: A wildcard covers more than the site the user answered for, so it goes on asking for the others.
+            auto host_key = *host_key_for_url(confirmation.url);
+            if (auto result = Application::set_assignment(host_key, current->container, true); result.is_error())
+                warnln("Unable to remember to open {} in its container: {}", host_key, result.error());
         }
         chain.reopened_in.append(assignment.container);
         on_reopen_in_container(confirmation.url, assignment.container, move(chain));

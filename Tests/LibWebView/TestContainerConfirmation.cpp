@@ -335,7 +335,7 @@ TEST_CASE(v12_v24_staying_on_a_subdomain_holds_for_that_host_only)
     EXPECT(tab->reopenings.is_empty());
 }
 
-TEST_CASE(v12_v24_remembering_changes_the_assignment_that_applies_now)
+TEST_CASE(v12_v24_remembering_holds_for_that_host_only)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };
     auto app = TRY_OR_FAIL(environment.create_application());
@@ -356,10 +356,16 @@ TEST_CASE(v12_v24_remembering_changes_the_assignment_that_applies_now)
 
     TRY_OR_FAIL(Application::set_assignment(wildcard, sites.container, false));
     remember_after([] {});
-    EXPECT_EQ(Application::site_assignments(), (Vector { WebView::SiteAssignment { wildcard, sites.container, true } }));
+    EXPECT_EQ(Application::site_assignments(), (Vector { WebView::SiteAssignment { wildcard, sites.container, false }, WebView::SiteAssignment { exact, sites.container, true } }));
+
+    // Another subdomain still asks.
+    auto other = Tab::create();
+    other->load_from_browser_ui(sites.assigned.url("b.site.localhost"sv, "/"sv));
+    other->wait_until_asked();
+    EXPECT(other->reopenings.is_empty());
 
     // The wildcard is replaced by the exact host while the page is open. It must not come back.
-    TRY_OR_FAIL(Application::set_assignment(wildcard, sites.container, false));
+    TRY_OR_FAIL(Application::remove_assignment(exact));
     remember_after([&] {
         MUST(Application::remove_assignment(wildcard));
         MUST(Application::set_assignment(exact, sites.container, false));
