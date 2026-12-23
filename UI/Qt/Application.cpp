@@ -2521,10 +2521,11 @@ void Application::do_window_request(WebView::WindowRequest const& request, Funct
                 set_window_state(new_window.widget(), *request.state);
         };
 
+        auto names_container = request.session_key.has_value() && request.session_key->has<WebView::ContainerId>();
         // A page of an extension has controls of its own, while the user needs the address of a website. The new tab page
         // does not count, as the user may have set it to a page of another extension. Such a window is of the ordinary
-        // session, so a page that is private or that the extension puts in a cookie store by name gets a window with tabs.
-        if (request.is_popup && !request.is_private && !tab && !request.session_key.has_value() && request.urls.size() == 1 && URL::is_extension_scheme(request.urls.first().scheme())) {
+        // session, so a page that is private or that the extension puts in a container gets a window with tabs.
+        if (request.is_popup && !request.is_private && !tab && !names_container && request.urls.size() == 1 && URL::is_extension_scheme(request.urls.first().scheme())) {
             auto& new_window = open_extension_window(request.urls.first(), request.extension_name, configuration);
             arrange(new_window);
             new_window.start_reporting_to_hub();

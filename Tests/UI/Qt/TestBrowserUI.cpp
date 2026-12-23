@@ -20,6 +20,7 @@
 #include <LibURL/Parser.h>
 #include <LibURL/URL.h>
 #include <LibWebView/BrowserProcess.h>
+#include <LibWebView/ExtensionCookieStores.h>
 #include <Tests/LibWebView/PageServer.h>
 #include <UI/Qt/Application.h>
 #include <UI/Qt/BookmarkStore.h>
@@ -57,6 +58,7 @@
 #include <QDir>
 #include <QEnterEvent>
 #include <QEventLoop>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QKeyEvent>
@@ -97,19 +99,49 @@ static void load_html(WebContentView& view, StringView html)
 void qt_set_sequence_auto_mnemonic(bool);
 #endif
 
+static constexpr auto popup_extension_id = "popup@example.test"sv;
+
+// An extension with a popup that titles its toolbar button with the cookie store of the tab that the popup is of, and a
+// sidebar that is all one link to a new tab.
+static void write_popup_extension(QDir const& directory)
+{
+    auto write = [&](char const* name, char const* contents) {
+        QFile file(directory.filePath(name));
+        VERIFY(file.open(QIODevice::WriteOnly));
+        VERIFY(file.write(contents) > 0);
+    };
+    write("manifest.json", R"json({
+        "manifest_version": 2,
+        "name": "Popup",
+        "version": "1.0",
+        "browser_specific_settings": { "gecko": { "id": "popup@example.test" } },
+        "permissions": ["tabs"],
+        "browser_action": { "default_title": "Popup", "default_popup": "popup.html" },
+        "sidebar_action": { "default_panel": "sidebar.html", "open_at_install": false }
+    })json");
+    write("sidebar.html", R"html(<!DOCTYPE html><title>Sidebar</title><a href="popup.html" target="_blank" style="position: fixed; inset: 0">Open</a>)html");
+    write("popup.html", R"html(<!DOCTYPE html><p>Popup</p><script src="popup.js"></script>)html");
+    write("popup.js", R"js(browser.tabs.query({ active: true, currentWindow: true }).then(([tab]) =>
+        browser.browserAction.setTitle({ title: tab.cookieStoreId }));)js");
+}
+
 ErrorOr<int> ladybird_main(Main::Arguments arguments)
 {
-    auto extension_path = ak_string_from_qstring(QFileInfo(__FILE__).dir().absoluteFilePath("Extensions/slow-popup"));
+    auto slow_popup_path = ak_string_from_qstring(QFileInfo(__FILE__).dir().absoluteFilePath("Extensions/slow-popup"));
     auto dialog_path = ak_string_from_qstring(QFileInfo(__FILE__).dir().absoluteFilePath("Extensions/dialog-popup"));
     auto large_popup_path = ak_string_from_qstring(QFileInfo(__FILE__).dir().absoluteFilePath("Extensions/large-popup"));
     auto new_tab_path = ak_string_from_qstring(QFileInfo(__FILE__).dir().absoluteFilePath("Extensions/new-tab"));
     auto commands_path = ak_string_from_qstring(QFileInfo(__FILE__).dir().absoluteFilePath("Extensions/shortcuts"));
+    QTemporaryDir extension_directory;
+    VERIFY(extension_directory.isValid());
+    write_popup_extension(QDir { extension_directory.path() });
+    auto extension_path = ak_byte_string_from_qstring(extension_directory.path());
     // The first "--" is the value of an option. Only the second separates the URLs from the options.
     Array argument_strings {
         arguments.strings[0],
         "--test-mode"sv,
         "--load-extension"sv,
-        extension_path.bytes_as_string_view(),
+        slow_popup_path.bytes_as_string_view(),
         "--load-extension"sv,
         commands_path.bytes_as_string_view(),
         "--load-extension"sv,
@@ -118,6 +150,8 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
         large_popup_path.bytes_as_string_view(),
         "--load-extension"sv,
         new_tab_path.bytes_as_string_view(),
+        "--load-extension"sv,
+        extension_path.view(),
         "--screenshot-path"sv,
         "--"sv,
         "--"sv,
@@ -661,6 +695,27 @@ static QMenu* reopen_in_container_menu(BrowserWindow& window, Tab& tab)
             return action->menu();
     }
     return nullptr;
+}
+
+TEST_CASE(v22_extension_popup_opens_over_a_container_tab_and_sees_its_store)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    auto& tab = window.new_tab_from_url(URL::about_blank(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), container);
+    auto action = [] {
+        return extension_actions().first_matching([](auto const& action) { return action.extension_id == popup_extension_id; });
+    };
+    // NB: The Hub tells of the toolbar buttons only once the UI showed its first windows, which main() tells it.
+    HubConnection::the().async_ui_did_start();
+    EXPECT(QTest::qWaitFor([&] { return action().has_value() && !tab.view().is_loading(); }));
+
+    HubConnection::the().async_extension_action_clicked(tab.view().view_id(), MUST(String::from_utf8(popup_extension_id)), false);
+    auto popup = [&] { return window.findChild<QWidget*>("LadybirdExtensionPopover"); };
+    EXPECT(QTest::qWaitFor([&] { return popup() && popup()->isVisible(); }));
+    auto store_id = WebView::ExtensionCookieStores::id_of(container);
+    EXPECT(QTest::qWaitFor([&] { return action().has_value() && action()->state.title == store_id; }));
+    if (auto* popover = QApplication::activePopupWidget())
+        popover->close();
 }
 
 TEST_CASE(v11_tab_menu_reopens_http_tab_in_container_with_new_view_and_fresh_history)
@@ -3699,6 +3754,37 @@ TEST_CASE(extension_popup_that_is_not_shown_yet_closes_once_the_user_goes_on)
     send_mouse_event(other_window.current_tab()->view(), QEvent::MouseButtonRelease, Qt::NoButton);
     EXPECT(!button->isChecked());
     EXPECT(QTest::qWaitFor([&] { return !popover; }));
+}
+
+TEST_CASE(v6_v22_extension_sidebar_and_the_tabs_it_opens_are_in_the_default_session_over_a_container_tab)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    window.resize(1100, 720);
+    auto container = first_container(window);
+    auto& tab = window.new_tab_from_url(URL::about_blank(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), container);
+    HubConnection::the().async_ui_did_start();
+    VERIFY(QTest::qWaitFor([&] {
+        return !tab.view().is_loading() && any_of(extension_actions(), [](auto const& action) { return action.extension_id == popup_extension_id && action.is_sidebar; });
+    }));
+
+    HubConnection::the().async_extension_action_clicked(tab.view().view_id(), MUST(String::from_utf8(popup_extension_id)), true);
+    auto panel = [&] { return window.tab_widget().extension_side_panel(); };
+    VERIFY(QTest::qWaitFor([&] { return panel() && panel()->view().title() == u"Sidebar"sv; }));
+    auto& sidebar = panel()->view();
+    EXPECT(HubConnection::the().view_session_key(sidebar.view_id()) == Optional<WebView::SessionKey> { WebView::DefaultSession {} });
+    EXPECT(sidebar.session_key() == WebView::SessionKey { WebView::DefaultSession {} });
+
+    auto tab_count = window.tab_count();
+    EXPECT(QTest::qWaitFor([&] {
+        send_mouse_event(sidebar, QEvent::MouseButtonPress, Qt::LeftButton);
+        send_mouse_event(sidebar, QEvent::MouseButtonRelease, Qt::NoButton);
+        return QTest::qWaitFor([&] { return window.tab_count() > tab_count; }, 500);
+    }));
+    VERIFY(window.current_tab() != &tab);
+    EXPECT(session_in_hub(*window.current_tab()) == Optional<WebView::SessionKey> { WebView::DefaultSession {} });
+    EXPECT(window.current_tab()->session_key() == WebView::SessionKey { WebView::DefaultSession {} });
+    EXPECT(session_in_hub(tab) == Optional<WebView::SessionKey> { container });
+    window.close_extension_side_panel(*panel());
 }
 
 static QPointer<ExtensionWindow> open_extension_window()

@@ -770,6 +770,9 @@ OwnPtr<WebView::ExtensionSidebar> Application::create_extension_sidebar(WebView:
     if (!key.has_value())
         return {};
     auto initial_state = static_cast<View&>(tab).initial_state_for_related_view();
+    // NB: As the popup, the sidebar is in the ordinary session, whichever container the tab is in. It stays open as the
+    //     user goes on to tabs of other sessions.
+    initial_state.session_key = WebView::session_key_for(tab.is_private());
     initial_state.page_host_id = {};
     initial_state.is_tab = false;
     initial_state.extension_sidebar_window = window_id;

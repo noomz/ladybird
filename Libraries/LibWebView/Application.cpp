@@ -2253,11 +2253,10 @@ ErrorOr<RefPtr<BrowsingSession>> Application::container_session_with_data(Contai
     return the().m_container_sessions->session_with_data(id);
 }
 
-// NB: Each session that is not private is the default one or that of a container.
 SessionKey Application::session_key_of(BrowsingSession const& session)
 {
-    if (auto id = the().m_container_sessions->container_of(session); id.has_value())
-        return id.release_value();
+    if (session.container_id.has_value())
+        return *session.container_id;
     return session_key_for(session.is_private());
 }
 

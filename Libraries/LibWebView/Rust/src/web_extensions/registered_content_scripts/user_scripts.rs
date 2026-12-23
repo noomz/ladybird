@@ -118,6 +118,10 @@ impl UserScripts {
         if object.contains_key("worldId") {
             return Err("Named user script worlds are not supported".into());
         }
+        // NB: This API has no option for it. A script that names a store must not go into the documents of every store.
+        if object.contains_key("cookieStoreId") {
+            return Err("cookieStoreId is not supported for user scripts".into());
+        }
         let world = optional_string(object, "world")?.unwrap_or("USER_SCRIPT");
         if !matches!(world, "MAIN" | "USER_SCRIPT") {
             return Err("Invalid user script world".into());
@@ -140,8 +144,13 @@ impl UserScripts {
             options.insert("world".into(), json!(world));
         }
         options.entry("matches").or_insert(json!([]));
-        let (script, _) =
-            RegisteredContentScripts::content_script_of_options(&options, files, budget, Registrar::UserScripts)?;
+        let (script, ..) = RegisteredContentScripts::content_script_of_options(
+            &options,
+            files,
+            budget,
+            Registrar::UserScripts,
+            false,
+        )?;
         if script.js.is_empty() {
             return Err("A user script needs JavaScript".into());
         }

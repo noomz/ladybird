@@ -116,6 +116,7 @@ ErrorOr<NonnullRefPtr<BrowsingSession>> ContainerSessions::session_for(Container
     }
 
     auto result = session.release_nonnull();
+    result->container_id = id;
     result->proxy = container->proxy;
     m_sessions.set(id, result);
     if (on_session_created)
@@ -128,15 +129,6 @@ RefPtr<BrowsingSession> ContainerSessions::loaded_session(ContainerId const& id)
     if (auto session = m_sessions.get(id); session.has_value())
         return *session;
     return nullptr;
-}
-
-Optional<ContainerId> ContainerSessions::container_of(BrowsingSession const& session) const
-{
-    for (auto const& [id, candidate] : m_sessions) {
-        if (candidate.ptr() == &session)
-            return id;
-    }
-    return {};
 }
 
 ErrorOr<RefPtr<BrowsingSession>> ContainerSessions::session_with_data(ContainerId const& id)

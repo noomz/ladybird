@@ -48,10 +48,10 @@ static StringView color_code(ContainerColor color)
     VERIFY_NOT_REACHED();
 }
 
-// NB: The browser draws the icons from paths and has no files of them, so the URL holds the image itself.
-static String icon_url(ContainerIcon icon)
+// NB: The browser draws the icons from paths and has no files of them, so the URL holds the image itself, in the color.
+static String icon_url(ContainerIcon icon, ContainerColor color)
 {
-    auto svg = ByteString::formatted(R"(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="none" stroke="context-fill" stroke-linecap="round" stroke-linejoin="round" d="{}"/></svg>)", container_icon_path(icon));
+    auto svg = ByteString::formatted(R"(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path fill="none" stroke="{}" stroke-linecap="round" stroke-linejoin="round" d="{}"/></svg>)", color_code(color), container_icon_path(icon));
     return MUST(String::formatted("data:image/svg+xml;base64,{}", MUST(encode_base64(svg.bytes()))));
 }
 
@@ -61,7 +61,7 @@ static JsonObject identity_json(Container const& container)
     JsonObject object;
     object.set("name"sv, container.name);
     object.set("icon"sv, container_icon_to_string(container.icon));
-    object.set("iconUrl"sv, icon_url(container.icon));
+    object.set("iconUrl"sv, icon_url(container.icon, container.color));
     object.set("color"sv, container_color_to_string(container.color));
     object.set("colorCode"sv, color_code(container.color));
     object.set("cookieStoreId"sv, ExtensionCookieStores::id_of(container.id));
@@ -231,12 +231,12 @@ static JsonValue supported_colors()
 static JsonValue supported_icons()
 {
     JsonArray icons;
-#define __ENUMERATE_CONTAINER_VALUE(name, string)               \
-    {                                                           \
-        JsonObject object;                                      \
-        object.set("icon"sv, string##sv);                       \
-        object.set("iconUrl"sv, icon_url(ContainerIcon::name)); \
-        icons.must_append(move(object));                        \
+#define __ENUMERATE_CONTAINER_VALUE(name, string)                                        \
+    {                                                                                    \
+        JsonObject object;                                                               \
+        object.set("icon"sv, string##sv);                                                \
+        object.set("iconUrl"sv, icon_url(ContainerIcon::name, ContainerColor::Toolbar)); \
+        icons.must_append(move(object));                                                 \
     }
     ENUMERATE_CONTAINER_ICONS(__ENUMERATE_CONTAINER_VALUE)
 #undef __ENUMERATE_CONTAINER_VALUE

@@ -396,7 +396,10 @@ void View::forward_callbacks_to_ui(bool is_tab)
         };
 
         on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints, WebView::CanonicalTraversable& traversable) {
-            auto& view = Application::the().create_view(initial_state_for_related_view(), traversable);
+            auto state = initial_state_for_related_view();
+            // NB: The sidebar of an extension opens its pages through a tab of the window, which may be in another session.
+            state.session_key = WebView::Application::session_key_of(traversable.display_page()->client().session());
+            auto& view = Application::the().create_view(move(state), traversable);
             if (auto* ui = ConnectionFromUI::the()) {
                 push_state_to_ui();
                 ui->send<Messages::HubClient::ViewOpenNewView>(view_id(), view.view_id(), view.current_state(), activate_tab, hints);

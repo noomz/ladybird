@@ -33,6 +33,8 @@
 #include <LibWebView/Extension.h>
 #include <LibWebView/ExtensionBackgroundPage.h>
 #include <LibWebView/ExtensionCookieStores.h>
+#include <LibWebView/ExtensionSidebar.h>
+#include <LibWebView/ExtensionTabs.h>
 #include <LibWebView/FileSystemStore.h>
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
@@ -501,6 +503,12 @@ const run = async () => {
     const { cookieStoreId: storeId } = await containers.create({ name: "Made", color: "red", icon: "pet" });
     log.storeId = storeId;
     const updated = await containers.update(storeId, { name: "Renamed" });
+    const icon = new Image();
+    icon.src = updated.iconUrl;
+    await icon.decode();
+    const context = document.createElement("canvas").getContext("2d");
+    context.drawImage(icon, 0, 0);
+    log.iconShows = context.getImageData(0, 0, 16, 16).data.some(value => value !== 0);
     log.updated = `${updated.name} ${updated.color} ${updated.icon}`;
     await containers.move(storeId, 0);
     log.order = (await containers.query({})).map(container => container.name).join();
@@ -577,6 +585,24 @@ private:
     }
 
     Vector<WebView::SessionKey> m_sessions_of_notification_tabs;
+};
+
+class SidebarOpenerApplication final : public OpenerTestApplication {
+    WEB_VIEW_APPLICATION(SidebarOpenerApplication)
+
+public:
+    using OpenerTestApplication::OpenerTestApplication;
+
+    virtual bool ui_places_tabs_in_windows() const override { return true; }
+
+    virtual OwnPtr<WebView::ExtensionSidebar> create_extension_sidebar(WebView::ViewImplementation& tab, u64 window_id, String extension_id) override
+    {
+        auto created = OpenerTestApplication::create_extension_sidebar(tab, window_id, move(extension_id));
+        sidebar = created.ptr();
+        return created;
+    }
+
+    WebView::ExtensionSidebar* sidebar { nullptr };
 };
 
 // Opens the tabs that extensions ask for, and closes those of a container before it is removed, as the UI does.
@@ -803,6 +829,22 @@ TEST_CASE(v22_store_id_follows_from_the_container)
     EXPECT_EQ(WebView::ExtensionCookieStores::id_of(WebView::PrivateSession {}), "firefox-private"sv);
 }
 
+TEST_CASE(v22_session_of_a_removed_container_is_never_taken_for_the_default_one)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(id));
+    EXPECT(WebView::Application::session_key_of(*session) == WebView::SessionKey { id });
+
+    // NB: A process of the container may hold the session, and still make requests, once the container is gone.
+    auto removal = app->remove_container(id);
+    Core::EventLoop::current().spin_until([&] { return removal->is_resolved() || removal->is_rejected(); });
+    EXPECT(!WebView::ExtensionCookieStores::key_of(WebView::ExtensionCookieStores::id_of(id)).has_value());
+    EXPECT(WebView::Application::session_key_of(*session) == WebView::SessionKey { id });
+    EXPECT(WebView::Application::session_key_of(WebView::Application::default_session()).has<WebView::DefaultSession>());
+}
+
 TEST_CASE(v22_extensions_see_each_container_by_its_store_and_no_private_session)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
@@ -916,7 +958,7 @@ TEST_CASE(v22_extension_makes_uses_and_removes_a_container)
     expect_string("badColor"sv, "Invalid color name beige for container"sv);
     expect_string("inStore"sv, "v"sv);
     EXPECT(log->get("inDefault"sv).has_value() && log->get("inDefault"sv)->is_null());
-    for (auto key : { "set"sv, "tab"sv, "queried"sv, "stores"sv })
+    for (auto key : { "iconShows"sv, "set"sv, "tab"sv, "queried"sv, "stores"sv })
         EXPECT(log->get_bool(key).value_or(false));
     expect_string("unknownStore"sv, "No cookie store exists with ID firefox-container-1"sv);
     expect_string("removed"sv, "Renamed"sv);
@@ -1022,6 +1064,32 @@ TEST_CASE(v6_popups_of_container_tab_stay_in_its_session)
     Core::EventLoop::current().spin_until([&] { return popups.size() == 3; });
     for (auto* popup : popups)
         expect_in_session_of(*popup, *tab);
+}
+
+TEST_CASE(v6_pages_opened_from_a_sidebar_over_a_container_tab_stay_in_the_session_of_the_sidebar)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<SidebarOpenerApplication>());
+    auto extension = MUST(app->load_extension(TRY_OR_FAIL(FileSystem::real_path("../LibWeb/Extensions/side-panel"sv))));
+    auto theme = load_test_theme();
+    auto ordinary = WebView::HeadlessWebView::create(theme, { 800, 600 });
+    auto tab = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::Application::containers()[0].id);
+    VERIFY(WebView::ExtensionTabs::window_did_report({ .window_key = 42, .bounds = {}, .view_ids = { tab->view_id() }, .current_index = 0, .moved_view_id = {} }));
+    Core::EventLoop::current().spin_until([&] { return WebView::ExtensionTabs::window_id_of(*tab).has_value(); });
+
+    MUST(app->open_extension_sidebar(*WebView::ExtensionTabs::window_id_of(*tab), *extension));
+    VERIFY(app->sidebar);
+    auto& sidebar = app->sidebar->view();
+    expect_in_session_of(sidebar, *ordinary);
+    Core::EventLoop::current().spin_until([&] { return !sidebar.is_loading() && sidebar.url() == app->sidebar->url(); });
+
+    Vector<WebView::HeadlessWebView*> popups;
+    record_popups(*tab, popups);
+    sidebar.run_javascript("window.open('about:blank'); window.open('about:blank', '_blank', 'noopener');"_string);
+    Core::EventLoop::current().spin_until([&] { return popups.size() == 2; });
+    for (auto* popup : popups)
+        expect_in_session_of(*popup, *ordinary);
+    app->close_extension_sidebar_view(sidebar.view_id());
 }
 
 TEST_CASE(v6_named_target_stays_in_its_session)

@@ -20,6 +20,7 @@
 #include <LibHTTP/Proxy.h>
 #include <LibRequests/CertificateError.h>
 #include <LibWebView/AuthenticationStore.h>
+#include <LibWebView/Container.h>
 #include <LibWebView/Export.h>
 #include <LibWebView/Forward.h>
 
@@ -70,6 +71,8 @@ public:
     RefPtr<Web::Fetch::Engine::FetchExecutor> fetch_executor;
     // Where the RequestServers of the session keep their disk caches, or nothing for a session that keeps none on disk.
     Optional<ByteString> cache_directory;
+    // The container whose session this is, if it is one of a container. It stays when the container is removed.
+    Optional<ContainerId> container_id;
     // The proxy of the session's container, which takes the place of the browser's own proxy configuration.
     Optional<HTTP::Proxy> proxy;
 

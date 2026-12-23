@@ -507,6 +507,7 @@ impl TabAccess {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::web_extensions::cookies::PRIVATE_STORE_ID;
     use crate::web_extensions::manifest::Manifest;
     use crate::web_extensions::window_model::Bounds;
     use liburl_rust::url::ExtensionFlavor;
@@ -742,6 +743,63 @@ mod tests {
         );
         assert_eq!(handle("remove", json!([2]), None), Ok(Action::Remove(vec![2])));
         assert!(handle("remove", json!([9]), None).is_err());
+    }
+
+    // V22: the store that a call names has to fit the window, so that no page opens in another session than it names.
+    #[test]
+    fn v22_a_new_window_is_as_private_as_the_store_it_names() {
+        const CONTAINER: &str = "firefox-container-7";
+        let tabs = [
+            Tab {
+                cookie_store_id: CONTAINER,
+                ..tab(1, 1, 0)
+            },
+            Tab {
+                incognito: true,
+                cookie_store_id: PRIVATE_STORE_ID,
+                ..tab(2, 2, 0)
+            },
+        ];
+        let windows = [
+            Window {
+                key: Some(10),
+                ..window(1, true)
+            },
+            Window {
+                key: Some(20),
+                is_private: true,
+                ..window(2, false)
+            },
+        ];
+        let mut access = access(&["cookies", "tabs"]);
+        access.private_browsing_allowed = true;
+        let opened = |create_data: Value| match access.handle_windows("create", &[create_data], &tabs, &windows, None) {
+            Ok(Action::Ui(UiRequest::OpenWindow {
+                cookie_store_id,
+                is_private,
+                ..
+            })) => Some((cookie_store_id, is_private)),
+            Ok(action) => panic!("not a new window: {action:?}"),
+            Err(_) => None,
+        };
+        let store = |id: &str| Some(id.to_owned());
+        assert_eq!(opened(json!({ "incognito": true })), Some((None, true)));
+        assert_eq!(
+            opened(json!({ "incognito": true, "cookieStoreId": PRIVATE_STORE_ID })),
+            Some((store(PRIVATE_STORE_ID), true))
+        );
+        assert_eq!(
+            opened(json!({ "cookieStoreId": CONTAINER })),
+            Some((store(CONTAINER), false))
+        );
+        assert_eq!(opened(json!({ "incognito": true, "cookieStoreId": CONTAINER })), None);
+        assert_eq!(opened(json!({ "cookieStoreId": PRIVATE_STORE_ID })), None);
+        assert_eq!(opened(json!({ "tabId": 1 })), Some((None, false)));
+        assert_eq!(
+            opened(json!({ "tabId": 2, "cookieStoreId": PRIVATE_STORE_ID })),
+            Some((store(PRIVATE_STORE_ID), true))
+        );
+        assert_eq!(opened(json!({ "tabId": 2, "cookieStoreId": CONTAINER })), None);
     }
 
     #[test]

@@ -23,7 +23,7 @@ use libwebcommon_rust::web_extensions::match_pattern::MatchPatternSet;
 use serde_json::{Map, Value, json};
 
 use super::content_scripts::{ContentScriptInjection, ContentScripts, matcher_of};
-use super::cookies::{CONTAINER_STORE_ID_PREFIX, DEFAULT_STORE_ID};
+use super::cookies::{CONTAINER_STORE_ID_PREFIX, DEFAULT_STORE_ID, PRIVATE_STORE_ID};
 use super::manifest::{ContentScriptEntry, ContentScriptWorld, RunAt};
 use super::profile_files::{self, MissingDirectory};
 use super::registry::{ContentScript, ContentScriptFile, ProfileOwnership};
@@ -172,6 +172,10 @@ impl Registration {
     /// The registration that the object describes, with the values of the registration that it updates where it has
     /// none.
     fn parse(object: &Map<String, Value>, updated: Option<&Registration>) -> Result<Self, String> {
+        // NB: As in other browsers, only contentScripts and userScripts take cookie stores. If the key was passed over, a script that is for one of them would go into the documents of all.
+        if object.get("cookieStoreId").is_some_and(|value| !value.is_null()) {
+            return Err("Unexpected property \"cookieStoreId\"".to_owned());
+        }
         let id = id_of(object)?.to_owned();
         let run_at = optional_run_at(object)?.unwrap_or(updated.map_or(RunAt::DocumentIdle, |updated| updated.run_at));
         let world =
@@ -382,6 +386,8 @@ pub struct RegisteredContentScripts {
     next_owned_id: u64,
     /// Whether the extension may register scripts with the scripting API, which those of contentScripts do not need.
     has_scripting: bool,
+    /// Whether the extension runs in private windows, and so may name the private store.
+    pub private_browsing_allowed: bool,
 }
 
 impl RegisteredContentScripts {
@@ -404,6 +410,7 @@ impl RegisteredContentScripts {
             file,
             version: version.to_owned(),
             next_owned_id: 1,
+            private_browsing_allowed: false,
             has_scripting: true,
         };
         let Some(file) = &scripts.file else {
@@ -564,8 +571,13 @@ impl RegisteredContentScripts {
             // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/contentScripts/register
             ("register", [Value::Object(options)]) => {
                 let mut budget = self.files_budget();
-                let (content_script, is_user_style_sheet, cookie_store_ids) =
-                    Self::content_script_of_options(options, files, &mut budget, Registrar::ContentScripts)?;
+                let (content_script, is_user_style_sheet, cookie_store_ids) = Self::content_script_of_options(
+                    options,
+                    files,
+                    &mut budget,
+                    Registrar::ContentScripts,
+                    self.private_browsing_allowed,
+                )?;
                 for pattern in &content_script.entry.matches {
                     if !grants_hosts_of(pattern) {
                         return Err(format!("Permission denied to register a content script for {pattern}"));
@@ -658,8 +670,13 @@ impl RegisteredContentScripts {
                     .files_budget()
                     .checked_sub(metadata_json.len() as u64)
                     .ok_or_else(|| FILES_TOO_LONG.to_owned())?;
-                let (content_script, _, cookie_store_ids) =
-                    Self::content_script_of_options(&known_options, files, &mut budget, Registrar::UserScripts)?;
+                let (content_script, _, cookie_store_ids) = Self::content_script_of_options(
+                    &known_options,
+                    files,
+                    &mut budget,
+                    Registrar::UserScripts,
+                    self.private_browsing_allowed,
+                )?;
                 for pattern in &content_script.entry.matches {
                     if !grants_hosts_of(pattern) {
                         return Err(format!("Permission denied to register a user script for {pattern}"));
@@ -706,6 +723,7 @@ impl RegisteredContentScripts {
         files: &dyn ExtensionFileSource,
         budget: &mut u64,
         registrar: Registrar,
+        private_browsing_allowed: bool,
     ) -> Result<(ContentScript, bool, Option<Vec<String>>), String> {
         let matches = optional_owned_strings(options, "matches")?.ok_or("matches is not a list of strings")?;
         let run_at = optional_run_at(options)?.unwrap_or(RunAt::DocumentIdle);
@@ -716,11 +734,11 @@ impl RegisteredContentScripts {
             _ => optional_owned_strings(options, "cookieStoreId")?,
         };
         // NB: The Hub knows the containers, and refuses the store of one that does not exist.
-        if cookie_store_ids
-            .iter()
-            .flatten()
-            .any(|id| id != DEFAULT_STORE_ID && !id.starts_with(CONTAINER_STORE_ID_PREFIX))
-        {
+        if cookie_store_ids.iter().flatten().any(|id| match id.as_str() {
+            DEFAULT_STORE_ID => false,
+            PRIVATE_STORE_ID => !private_browsing_allowed,
+            id => !id.starts_with(CONTAINER_STORE_ID_PREFIX),
+        }) {
             return Err("Invalid cookieStoreId".to_owned());
         }
         // NB: Each script and style sheet is a file of the extension or code, whose URL is that of the extension.
@@ -1099,6 +1117,18 @@ mod tests {
             scripts.for_each_file_of_document(url, true, |_, _, _| count += 1);
             assert_eq!(count, expected, "{url}");
         }
+    }
+
+    #[test]
+    fn v7_user_scripts_that_name_a_cookie_store_are_refused() {
+        let mut scripts = UserScripts::load(None, "1", ProfileOwnership::Owner, &Files);
+        let script =
+            json!([{"id":"s","matches":["<all_urls>"],"js":[{"file":"one.js"}],"cookieStoreId":"firefox-container-7"}]);
+        assert_eq!(
+            scripts.handle("register", &[script], &Files),
+            Err("cookieStoreId is not supported for user scripts".to_owned())
+        );
+        assert_eq!(scripts.handle("getScripts", &[], &Files).unwrap(), "[]");
     }
 
     #[test]
@@ -1505,6 +1535,25 @@ mod tests {
         assert_eq!(stores_of(json!(CONTAINER)), Ok((false, true)));
         assert_eq!(stores_of(json!([DEFAULT_STORE_ID, CONTAINER])), Ok((true, true)));
         assert!(stores_of(json!("firefox-private")).is_err());
+
+        let mut allowed = scripts();
+        allowed.private_browsing_allowed = true;
+        let options =
+            json!({"matches": ["https://a.example/*"], "js": [{"code": "1"}], "cookieStoreId": PRIVATE_STORE_ID});
+        allowed
+            .handle_content_scripts(PAGE, "register", &[options], &Files, |_| true)
+            .unwrap();
+        for (store, goes_into) in [(DEFAULT_STORE_ID, false), (CONTAINER, false), (PRIVATE_STORE_ID, true)] {
+            assert_eq!(
+                !files_of_store(&allowed, "https://a.example/", store).is_empty(),
+                goes_into
+            );
+        }
+
+        // The scripting API refuses a store rather than let the script into every one.
+        let options =
+            json!([{"id": "a", "matches": ["https://a.example/*"], "js": ["a.js"], "cookieStoreId": CONTAINER}]);
+        assert!(call(&mut scripts(), "registerContentScripts", options).is_err());
     }
 
     #[test]

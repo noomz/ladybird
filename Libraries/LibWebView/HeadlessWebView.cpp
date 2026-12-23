@@ -71,8 +71,10 @@ NonnullOwnPtr<HeadlessWebView> HeadlessWebView::create(Core::AnonymousBuffer the
 
 NonnullOwnPtr<HeadlessWebView> HeadlessWebView::create_child(HeadlessWebView& parent, CanonicalTraversable& traversable, IsOwnedByParent is_owned_by_parent)
 {
-    // NB: A child browses in the session of its parent, which is not looked up by key again, as that could fail.
-    auto view = adopt_own(*new HeadlessWebView(parent.m_theme, parent.m_viewport_size, ViewSession { .key = parent.session_key(), .session = parent.session() }));
+    // NB: A child browses in the session of the page that opened it, which is not looked up by key again, as that could
+    //     fail. It is the session of the parent, unless the sidebar of an extension opened the child.
+    auto& session = traversable.display_page()->client().session();
+    auto view = adopt_own(*new HeadlessWebView(parent.m_theme, parent.m_viewport_size, ViewSession { .key = Application::session_key_of(session), .session = session }));
     view->set_echo_server_hostname(parent.echo_server_hostname());
     if (is_owned_by_parent == IsOwnedByParent::Yes)
         view->set_owner_view(parent);

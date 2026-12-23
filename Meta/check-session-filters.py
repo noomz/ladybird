@@ -25,10 +25,6 @@ COMPARISON = re.compile(r"is_private\b.*[!=]=|[!=]=.*is_private\b")
 
 # (file, text on the line) -> (number of such lines, why comparing privacy is the policy there)
 POLICY = {
-    ("Libraries/LibWebView/Application.h", "session.is_private() == IsPrivate::No"): (
-        1,
-        "extensions see every session but the private one (V22)",
-    ),
     ("Libraries/LibWebView/Autocomplete.cpp", "m_is_private == IsPrivate::Yes"): (
         1,
         "private autocomplete asks no remote engine and records nothing",
@@ -40,6 +36,74 @@ POLICY = {
     ("Libraries/LibWebView/BrowsingSession.cpp", "if (is_private == IsPrivate::Yes) {"): (
         1,
         "a private session is created with memory-only stores",
+    ),
+    ("Libraries/LibWebView/Extension.cpp", "return is_private == IsPrivate::No || m_private_browsing_allowed"): (
+        1,
+        "the user allows an extension in private windows or not; it runs in every other session (V22)",
+    ),
+    ("Libraries/LibWebView/Extension.cpp", "bytes_of(resource_type), is_private == IsPrivate::Yes)"): (
+        1,
+        "a webRequest listener may ask for private or for other requests only",
+    ),
+    ("Libraries/LibWebView/Extension.cpp", ".incognito = WebView::is_private(request.session_key) == IsPrivate::Yes"): (
+        1,
+        "tells extensions whether a tab, a window or a request is private; its store tells the session",
+    ),
+    ("Libraries/LibWebView/Extension.cpp", "return is_private == IsPrivate::Yes ? m_private_api_bootstrap_json"): (
+        1,
+        "tells extensions whether a tab, a window or a request is private; its store tells the session",
+    ),
+    ("Libraries/LibWebView/ExtensionContainers.cpp", "if (page.client().is_private() == IsPrivate::No)"): (
+        1,
+        "the pages in private windows hear of no container (V10)",
+    ),
+    ("Libraries/LibWebView/ExtensionTabs.cpp", ".is_private = view.is_private() == IsPrivate::Yes"): (
+        1,
+        "tells extensions whether a tab, a window or a request is private; its store tells the session",
+    ),
+    ("Libraries/LibWebView/ExtensionTabs.cpp", "(view->is_private() == IsPrivate::Yes) != report.is_private"): (
+        1,
+        "a tab never moves between or opens in the wrong kind of window (V10); its session is chosen by its key",
+    ),
+    ("Libraries/LibWebView/ExtensionTabs.cpp", "view->is_private() == IsPrivate::Yes, has_ui()"): (
+        1,
+        "tells extensions whether a tab, a window or a request is private; its store tells the session",
+    ),
+    ("Libraries/LibWebView/ExtensionTabs.cpp", "is_private(session_key) != opener->is_private()"): (
+        1,
+        "a tab never moves between or opens in the wrong kind of window (V10); its session is chosen by its key",
+    ),
+    ("Libraries/LibWebView/ExtensionTabs.cpp", "reject(is_private(session_key) == IsPrivate::Yes"): (
+        1,
+        "a tab never moves between or opens in the wrong kind of window (V10); its session is chosen by its key",
+    ),
+    ("Libraries/LibWebView/ExtensionTabs.cpp", "is_private(*named_session) == IsPrivate::No"): (
+        1,
+        "a tab never moves between or opens in the wrong kind of window (V10); its session is chosen by its key",
+    ),
+    ("Libraries/LibWebView/ExtensionWebNavigation.cpp", "navigation.is_private = view->is_private() == IsPrivate::Yes"): (
+        1,
+        "only extensions that run in private windows hear of the navigations there (V22)",
+    ),
+    ("Libraries/LibWebView/ExtensionWebRequests.cpp", "is_private == IsPrivate::Yes ? *private_events"): (
+        1,
+        "fewer extensions listen to private requests than to those of every other session (V22)",
+    ),
+    ("Libraries/LibWebView/ExtensionWebRequests.cpp", "is_private == IsPrivate::Yes ? *private_urls"): (
+        1,
+        "fewer extensions listen to private requests than to those of every other session (V22)",
+    ),
+    ("Libraries/LibWebView/ExtensionWebRequests.cpp", "unique_urls == observed_urls(is_private)"): (
+        1,
+        "compares URLs, not privacy",
+    ),
+    ("Libraries/LibWebView/ExtensionWebRequests.cpp", "if (client.is_private() == is_private)"): (
+        1,
+        "fewer extensions listen to private requests than to those of every other session (V22)",
+    ),
+    ("Libraries/LibWebView/ExtensionWebRequests.cpp", "current_listened_events(is_private) == listened_events"): (
+        1,
+        "compares events, not privacy",
     ),
     ("Libraries/LibWebView/FileDownloader.cpp", "is_private == IsPrivate::No && mark_as_web_download"): (
         1,
@@ -69,6 +133,22 @@ POLICY = {
         1,
         "a private session has no disk cache (V3)",
     ),
+    ("Libraries/LibWebView/Rust/src/web_extensions/tabs.rs", "window.id == window_id && window.is_private"): (
+        1,
+        "a tab never moves between or opens in the wrong kind of window (V10); its session is chosen by its key",
+    ),
+    ("Libraries/LibWebView/Rust/src/web_extensions/tabs.rs", "is_private(from_window) != is_private(to_window)"): (
+        1,
+        "a tab never moves between or opens in the wrong kind of window (V10); its session is chosen by its key",
+    ),
+    ("Libraries/LibWebView/Rust/src/web_extensions/tabs.rs", "if id != PRIVATE_STORE_ID && is_private"): (
+        1,
+        "a tab never moves between or opens in the wrong kind of window (V10); its session is chosen by its key",
+    ),
+    ("Libraries/LibWebView/Rust/src/web_extensions/windows.rs", "let mut is_private = incognito == Some(true)"): (
+        1,
+        "a tab never moves between or opens in the wrong kind of window (V10); its session is chosen by its key",
+    ),
     ("Libraries/LibWebView/SessionKey.h", "if (is_private == IsPrivate::Yes)"): (
         1,
         "maps privacy to the key of the default or the private session",
@@ -89,12 +169,20 @@ POLICY = {
         1,
         "a crash report names no website of a private page",
     ),
+    ("Libraries/LibWebView/ViewImplementation.cpp", "is_private != this->is_private() ? nullptr : this"): (
+        1,
+        "a tab never moves between or opens in the wrong kind of window (V10); its session is chosen by its key",
+    ),
+    ("Libraries/LibWebView/ViewImplementation.cpp", "if (related_view || is_private == IsPrivate::No)"): (
+        1,
+        "a tab never moves between or opens in the wrong kind of window (V10); its session is chosen by its key",
+    ),
     ("Libraries/LibWebView/WebContentPage.cpp", "view->is_private() == IsPrivate::Yes"): (
         2,
         "the system media controls show nothing of a private page",
     ),
     ("Libraries/LibWebView/WebContentPage.cpp", "client().is_private() == IsPrivate::Yes"): (
-        8,
+        2,
         "the API of extensions is narrower in private sessions",
     ),
     ("Libraries/LibWebView/WebUI/ContainersUI.cpp", "if (client().is_private() == IsPrivate::Yes)"): (
