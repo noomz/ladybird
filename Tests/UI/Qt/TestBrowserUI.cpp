@@ -5514,3 +5514,66 @@ TEST_CASE(v28_hiding_loads_no_tab_that_is_about_to_close)
         EXPECT_EQ(window.tab_count(), 3);
     }
 }
+
+static QAction* sort_tabs_action(BrowserWindow& window)
+{
+    auto* menu = file_container_menu(window);
+    VERIFY(menu);
+    menu->popup(window.mapToGlobal(QPoint {}));
+    menu->hide();
+    for (auto* action : menu->actions()) {
+        if (action->text() == "Sort Tabs by Container")
+            return action;
+    }
+    return nullptr;
+}
+
+TEST_CASE(v29_tabs_are_sorted_by_container_with_the_pinned_ones_first)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto const containers = window.container_state().containers;
+    VERIFY(containers.size() >= 2);
+    WebView::SessionKey const no_container { WebView::DefaultSession {} };
+    WebView::SessionKey const first { containers[0].id };
+    WebView::SessionKey const second { containers[1].id };
+    auto add_tab = [](BrowserWindow& window, StringView path, WebView::SessionKey const& key) -> Tab* {
+        return &window.create_deferred_tab(unreachable_url(path), BrowserWindow::TabLocation::end(), key);
+    };
+    auto* blank = window.tab_at(0);
+    EXPECT(!sort_tabs_action(window));
+
+    auto* second_a = add_tab(window, "second-a"sv, second);
+    auto* first_a = add_tab(window, "first-a"sv, first);
+    auto* default_a = add_tab(window, "default-a"sv, no_container);
+    auto* second_b = add_tab(window, "second-b"sv, second);
+    auto* first_b = add_tab(window, "first-b"sv, first);
+    auto* pinned_second = add_tab(window, "pinned-second"sv, second);
+    auto* pinned_first = add_tab(window, "pinned-first"sv, first);
+    window.pin_tab(*pinned_second);
+    window.pin_tab(*pinned_first);
+    window.activate_tab(window.tab_index(second_a));
+
+    auto& other_window = Application::the().new_window({ URL::about_blank() });
+    auto* other_second = add_tab(other_window, "second"sv, second);
+    auto* other_first = add_tab(other_window, "first"sv, first);
+
+    auto* sort = sort_tabs_action(window);
+    VERIFY(sort);
+    sort->trigger();
+
+    Array expected { pinned_first, pinned_second, blank, default_a, first_a, first_b, second_a, second_b };
+    VERIFY(static_cast<size_t>(window.tab_count()) == expected.size());
+    for (size_t i = 0; i < expected.size(); ++i)
+        EXPECT_EQ(window.tab_at(static_cast<int>(i)), expected[i]);
+    EXPECT_EQ(window.pinned_tab_count(), 2);
+    EXPECT_EQ(window.current_tab(), second_a);
+    EXPECT_EQ(window.tab_widget().current_index(), 6);
+    for (auto* tab : { pinned_first, pinned_second, default_a, first_a, first_b, second_b })
+        EXPECT(!tab->is_loaded());
+    EXPECT(second_a->session_key() == second);
+    EXPECT(!sort_tabs_action(window));
+
+    EXPECT_EQ(other_window.tab_at(1), other_second);
+    EXPECT_EQ(other_window.tab_at(2), other_first);
+    EXPECT(sort_tabs_action(other_window));
+}

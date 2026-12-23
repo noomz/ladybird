@@ -715,6 +715,7 @@ void BrowserWindow::initialize_application_menu()
                 open_new_tab(TabLocation::end(), id);
             });
             add_show_hidden_tabs_actions(*container_menu);
+            add_sort_tabs_by_container_action(*container_menu);
         });
     }
     setMenuBar(Application::the().create_application_menu_bar(Application::ForBrowserWindow::Yes, container_menu));

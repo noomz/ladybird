@@ -248,6 +248,7 @@ public:
     // Closes the tabs that this window has in the container, and keeps them to be shown again in any window.
     void hide_container_tabs(WebView::ContainerId);
     void show_hidden_container_tabs(WebView::ContainerId);
+    void sort_tabs_by_container();
     void open_history_entry_in_new_tab(Tab&, int delta, Web::HTML::ActivateTab);
     void update_tab_audio_button(Tab&);
     // Opens a window's restored tabs, keeping the session rows the store re-adopted for them.
@@ -367,6 +368,8 @@ private:
     class TabCloseOperation;
     WebView::SessionKey session_key_for_new_tab(Optional<WebView::SessionKey>) const;
     void add_show_hidden_tabs_actions(QMenu&);
+    Vector<Tab*> tabs_in_container_order();
+    void add_sort_tabs_by_container_action(QMenu&);
     virtual bool event(QEvent*) override;
     virtual bool eventFilter(QObject*, QEvent*) override;
     virtual void resizeEvent(QResizeEvent*) override;
