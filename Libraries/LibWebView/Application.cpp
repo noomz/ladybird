@@ -61,6 +61,7 @@
 #include <LibWebView/BrowserArguments.h>
 #include <LibWebView/CompositorClient.h>
 #include <LibWebView/CompositorPresentationClient.h>
+#include <LibWebView/ContainerProxy.h>
 #include <LibWebView/ContainerSessions.h>
 #include <LibWebView/CookieJar.h>
 #include <LibWebView/CrashReport.h>
@@ -2262,9 +2263,9 @@ Vector<Container> Application::containers()
     return containers;
 }
 
-ErrorOr<Container> Application::create_container(String name, ContainerColor color, ContainerIcon icon, bool is_isolated)
+ErrorOr<Container> Application::create_container(String name, ContainerColor color, ContainerIcon icon, bool is_isolated, Optional<HTTP::Proxy> proxy)
 {
-    return the().m_container_sessions->registry().create_container(move(name), color, icon, is_isolated);
+    return the().m_container_sessions->registry().create_container(move(name), color, icon, is_isolated, move(proxy));
 }
 
 ErrorOr<void> Application::update_container(Container const& container)
@@ -3184,6 +3185,8 @@ ErrorOr<void> Application::launch_services()
         schedule_permission_expiry();
     };
     m_container_sessions->registry().on_change = [this] {
+        for (auto& session : m_container_sessions->update_proxies())
+            apply_changed_proxy(*session);
         ContainersUI::containers_changed();
         if (on_containers_changed)
             on_containers_changed();

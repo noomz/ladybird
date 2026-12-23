@@ -28,6 +28,7 @@ set(SOURCES
     ContainerConfirmation.cpp
     ContainerIPC.cpp
     ContainerNavigation.cpp
+    ContainerProxy.cpp
     ContainerRegistry.cpp
     ContainerSessions.cpp
     SessionKey.cpp

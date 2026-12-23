@@ -12,6 +12,7 @@
 #include <AK/Optional.h>
 #include <AK/String.h>
 #include <AK/Traits.h>
+#include <LibHTTP/Proxy.h>
 #include <LibWebView/Forward.h>
 
 namespace WebView {
@@ -98,6 +99,7 @@ enum class RemoveContainerResult : u8 {
 
 struct WEBVIEW_API Container {
     // NB: A member that is missing or of the wrong type, or a value that is not known, is an error, not a default.
+    //     Only the proxy may be missing.
     static ErrorOr<Container> from_json(JsonObject const&);
     JsonObject to_json() const;
 
@@ -108,6 +110,8 @@ struct WEBVIEW_API Container {
     ContainerColor color { ContainerColor::Blue };
     ContainerIcon icon { ContainerIcon::Fingerprint };
     bool is_isolated { false };
+    // What the container connects through, or nothing to connect the way the browser as a whole does.
+    Optional<HTTP::Proxy> proxy {};
 };
 
 }

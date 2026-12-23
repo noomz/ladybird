@@ -224,6 +224,24 @@
                         Only sites assigned to this container stay in it. Other sites open outside it.
                     </p>
                 </div>
+                <div>
+                    <label class="field"
+                        >Proxy (optional)
+                        <input
+                            id="proxy"
+                            type="text"
+                            placeholder="socks5h://127.0.0.1:1080"
+                            spellcheck="false"
+                            autocomplete="off"
+                            aria-describedby="proxy-help"
+                        />
+                    </label>
+                    <p class="description" id="proxy-help">
+                        Starts with http, https, socks4, socks4a, socks5, or socks5h. With socks4 and socks5, this computer
+                        looks up site names itself. User names and passwords are not supported. WebRTC cannot connect while
+                        a proxy is set.
+                    </p>
+                </div>
                 <p role="alert" class="description" id="save-error"></p>
                 <div class="actions">
                     <button type="button" id="cancel" class="secondary-button">Cancel</button>
@@ -285,6 +303,7 @@
             const color = document.querySelector("#color");
             const icon = document.querySelector("#icon");
             const isolated = document.querySelector("#isolated");
+            const proxy = document.querySelector("#proxy");
             const save = document.querySelector("#save");
             const saveError = document.querySelector("#save-error");
             const sites = document.querySelector("#sites");
@@ -327,6 +346,7 @@
                 color.value = container?.color ?? "blue";
                 icon.value = container?.icon ?? "fingerprint";
                 isolated.checked = container?.is_isolated ?? false;
+                proxy.value = container?.proxy ?? "";
                 saveError.textContent = "";
                 preview();
                 dialog.showModal();
@@ -501,6 +521,7 @@
                     showIcon(row, container.color, container.icon);
                     const details = [label(container.color), label(container.icon)];
                     if (container.is_isolated) details.push("Isolated mode");
+                    if (container.proxy) details.push(`Proxy ${container.proxy}`);
                     row.querySelector(".description").textContent = details.join(" · ");
                     const up = row.querySelector(".up");
                     const down = row.querySelector(".down");
@@ -553,6 +574,7 @@
                     return;
                 }
                 const container = { name, color: color.value, icon: icon.value, is_isolated: isolated.checked };
+                if (proxy.value.trim()) container.proxy = proxy.value.trim();
                 if (editingId) container.id = editingId;
                 saving = true;
                 save.disabled = true;
@@ -602,7 +624,9 @@
                     } else {
                         saveError.textContent = createButton.disabled
                             ? notice.textContent
-                            : "Could not save this container. Check the settings and try again.";
+                            : proxy.value.trim()
+                              ? "Could not save this container. Enter a proxy such as socks5h://127.0.0.1:1080, without a user name or password."
+                              : "Could not save this container. Check the settings and try again.";
                     }
                 } else if (name === "containerMoved") {
                     error.textContent = data ? "" : "Could not move this container. Reload the page and try again.";

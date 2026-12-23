@@ -176,7 +176,7 @@ T44|x|move container tabs to new window. test|V30,V5,V10,V11,I.ui-qt
 ### P9 later (staged after parity)
 
 id|status|task|cites
-T45|.|per-container proxy: `Container.proxy` → RequestServer instances of that session (`HelperProcess.cpp:729`), WebRTC, about:containers field. #6048 ask. test|V31,V14,I.container-model,I.containers-json,I.webui
+T45|x|per-container proxy: `Container.proxy` → RequestServer instances of that session (`HelperProcess.cpp:729`), WebRTC, about:containers field. #6048 ask. test|V31,V14,I.container-model,I.containers-json,I.webui
 T46|.|WebExtension `contextualIdentities` + real `cookieStoreId` (`cookies.rs:20-23,690`, `tabs.rs:670`, `windows.rs:240`); lift V22 via amend|I.ext,V7,V22
 T47|.|setting: pick container for every new tab|I.ui-qt
 T48|.|docs: `Documentation/Containers.md` (model, dirs, invariants)|-

@@ -17,6 +17,7 @@
 #include <LibHTTP/Cache/Utilities.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
+#include <LibWebView/ContainerProxy.h>
 #include <LibWebView/ContainerSessions.h>
 #include <LibWebView/ExtensionWebRequests.h>
 #include <LibWebView/HSTSStore.h>
@@ -449,6 +450,14 @@ void RequestServerManager::dns_settings_changed()
 {
     for (auto& instance : m_instances)
         apply_dns_settings(instance->control_client());
+}
+
+void RequestServerManager::proxy_changed(BrowsingSession const& session)
+{
+    for (auto& instance : m_instances) {
+        if (instance->session() == &session)
+            instance->control_client().async_set_proxy_configuration(proxy_configuration_for(session));
+    }
 }
 
 ByteString RequestServerManager::cache_root(BrowsingSession const& session)

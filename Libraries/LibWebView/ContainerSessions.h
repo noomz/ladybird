@@ -82,6 +82,9 @@ public:
     // tab has used this run. A container without a directory has nothing to clear and does not get one.
     void load_sessions_with_data();
 
+    // Gives each session created so far the proxy that its container has now, and returns those whose proxy changed.
+    Vector<NonnullRefPtr<BrowsingSession>> update_proxies();
+
     Function<void(BrowsingSession&)> on_session_created;
 
 private:

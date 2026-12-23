@@ -17,6 +17,7 @@
 #include <AK/Types.h>
 #include <AK/Vector.h>
 #include <AK/Weakable.h>
+#include <LibHTTP/Proxy.h>
 #include <LibRequests/CertificateError.h>
 #include <LibWebView/AuthenticationStore.h>
 #include <LibWebView/Export.h>
@@ -69,6 +70,8 @@ public:
     RefPtr<Web::Fetch::Engine::FetchExecutor> fetch_executor;
     // Where the RequestServers of the session keep their disk caches, or nothing for a session that keeps none on disk.
     Optional<ByteString> cache_directory;
+    // The proxy of the session's container, which takes the place of the browser's own proxy configuration.
+    Optional<HTTP::Proxy> proxy;
 
     struct CertificateException {
         ByteString host;

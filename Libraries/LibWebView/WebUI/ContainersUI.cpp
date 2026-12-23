@@ -13,6 +13,7 @@
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/Container.h>
+#include <LibWebView/ContainerProxy.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebUI/ContainersUI.h>
 
@@ -57,7 +58,11 @@ static ErrorOr<void> save_container(JsonValue const& data)
     if (!color.has_value() || !icon.has_value() || !is_isolated.has_value())
         return Error::from_string_literal("Invalid container options");
 
-    TRY(Application::create_container(*name, *color, *icon, *is_isolated));
+    Optional<HTTP::Proxy> proxy;
+    if (object.has("proxy"sv))
+        proxy = TRY(parse_container_proxy(object.get_string("proxy"sv).value_or({})));
+
+    TRY(Application::create_container(*name, *color, *icon, *is_isolated, move(proxy)));
     return {};
 }
 

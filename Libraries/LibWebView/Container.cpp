@@ -7,6 +7,7 @@
 #include <AK/CharacterTypes.h>
 #include <AK/Random.h>
 #include <LibWebView/Container.h>
+#include <LibWebView/ContainerProxy.h>
 
 namespace WebView {
 
@@ -143,12 +144,23 @@ ErrorOr<Container> Container::from_json(JsonObject const& object)
     if (!is_isolated.has_value())
         return Error::from_string_literal("Container has no isolation flag");
 
+    // NB: Files written before containers had proxies have none. A proxy that cannot be used is an error, so that the
+    //     container never connects without the proxy it was given.
+    Optional<HTTP::Proxy> proxy;
+    if (object.has("proxy"sv)) {
+        auto proxy_string = object.get_string("proxy"sv);
+        if (!proxy_string.has_value())
+            return Error::from_string_literal("Container proxy is not a string");
+        proxy = TRY(parse_container_proxy(*proxy_string));
+    }
+
     return Container {
         .id = id.release_value(),
         .name = *name,
         .color = *color,
         .icon = *icon,
         .is_isolated = *is_isolated,
+        .proxy = move(proxy),
     };
 }
 
@@ -160,6 +172,8 @@ JsonObject Container::to_json() const
     object.set("color"sv, container_color_to_string(color));
     object.set("icon"sv, container_icon_to_string(icon));
     object.set("is_isolated"sv, is_isolated);
+    if (proxy.has_value())
+        object.set("proxy"sv, serialize_container_proxy(*proxy));
     return object;
 }
 

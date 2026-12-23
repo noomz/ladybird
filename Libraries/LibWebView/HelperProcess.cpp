@@ -29,6 +29,7 @@
 #include <LibWebView/CameraDaemonSocket.h>
 #include <LibWebView/CameraServerControlClient.h>
 #include <LibWebView/CompositorClient.h>
+#include <LibWebView/ContainerProxy.h>
 #include <LibWebView/ExtensionWebRequests.h>
 #include <LibWebView/HelperProcess.h>
 #include <LibWebView/ImageDecoderControlClient.h>
@@ -488,10 +489,9 @@ ErrorOr<void> launch_webrtc_client_process(WebContentClient& client, IPC::Channe
         (void)Application::process_manager().terminate_child(child_id, Core::Process::TerminationMode::Forceful);
 
     Vector<ByteString> arguments;
-    // None of WebRTC's traffic could go through a proxy, so with one configured the helper gets no network access at
-    // all rather than reveal the user's address.
+    // The helper gets no network access at all rather than reveal the user's address to what a proxy should hide it from.
     auto network_access = WebRTCClient::NetworkAccess::Allowed;
-    if (!Application::request_server_options().proxy_configuration.is_empty() || Application::web_content_options().proxy_autoconfig_url.has_value()) {
+    if (!webrtc_may_use_network(client.session())) {
         arguments.append("--disable-network"sv);
         network_access = WebRTCClient::NetworkAccess::Denied;
     }
@@ -796,7 +796,7 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
     auto response = send_sync_to_helper<Messages::RequestServerControl::SetWebRequestInterception>(*client, observed_events.before_request, observed_events.before_send_headers, observed_events.headers_received, observed_events.finished, observed_events.request_body_url_patterns, observed_events.observed_url_patterns);
     if (!response)
         return Error::from_string_literal("The RequestServer ended as it was launched");
-    client->async_set_proxy_configuration(request_server_options.proxy_configuration);
+    client->async_set_proxy_configuration(proxy_configuration_for(session));
     if (!Application::settings().dns_settings().has<SystemDNS>())
         apply_dns_settings(*client);
 

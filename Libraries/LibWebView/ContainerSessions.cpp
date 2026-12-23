@@ -116,6 +116,7 @@ ErrorOr<NonnullRefPtr<BrowsingSession>> ContainerSessions::session_for(Container
     }
 
     auto result = session.release_nonnull();
+    result->proxy = container->proxy;
     m_sessions.set(id, result);
     if (on_session_created)
         on_session_created(*result);
@@ -206,6 +207,20 @@ void ContainerSessions::for_each_session(Function<void(BrowsingSession&)> const&
 {
     for (auto& entry : m_sessions)
         callback(*entry.value);
+}
+
+Vector<NonnullRefPtr<BrowsingSession>> ContainerSessions::update_proxies()
+{
+    Vector<NonnullRefPtr<BrowsingSession>> changed;
+    for (auto& [id, session] : m_sessions) {
+        // NB: The session of a container that is gone keeps its proxy, so that what still runs never connects directly.
+        auto container = m_registry.find(id);
+        if (!container.has_value() || container->proxy == session->proxy)
+            continue;
+        session->proxy = container->proxy;
+        changed.append(session);
+    }
+    return changed;
 }
 
 void ContainerSessions::load_sessions_with_data()

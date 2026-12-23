@@ -123,6 +123,53 @@ def v8_edit_and_reorder_keep_container_ids(webdriver_binary):
             assert script('return rows().at(-2).querySelector(".name").textContent') == "Garden"
 
 
+def v31_editor_keeps_and_checks_the_proxy(webdriver_binary):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "config" / "Containers.json"
+
+        def save(index, **values):
+            return script(
+                """
+                const [index, values] = arguments;
+                const dialog = document.querySelector("dialog");
+                if (!dialog.open)
+                    (index === null ? document.querySelector("#new") : rows()[index].querySelector(".edit")).click();
+                const saved = nextMessage("containerSaved");
+                for (const [id, value] of Object.entries(values)) document.getElementById(id).value = value;
+                document.querySelector("#save").click();
+                return saved;
+            """,
+                index,
+                values,
+            )
+
+        def proxies():
+            return [entry.get("proxy") for entry in json.loads(path.read_text())["containers"]]
+
+        with open_containers(webdriver_binary, directory) as script:
+            assert proxies() == [None] * 4
+            assert save(0, proxy=" SOCKS5H://Proxy.Example ")
+            assert proxies()[0] == "socks5h://proxy.example:1080"
+            assert "socks5h://proxy.example:1080" in script('return rows()[0].querySelector(".description").textContent')
+
+            # Changing something else must not drop the proxy.
+            assert save(0, name="Renamed")
+            assert proxies()[0] == "socks5h://proxy.example:1080"
+
+            assert not save(0, proxy="http://user:secret@proxy.example:3128")
+            assert script('return document.querySelector("dialog").open')
+            assert "proxy" in script('return document.querySelector("#save-error").textContent')
+            assert "secret" not in path.read_text()
+            assert proxies()[0] == "socks5h://proxy.example:1080"
+
+            assert save(0, proxy="")
+            assert "proxy" not in json.loads(path.read_text())["containers"][0]
+
+            assert not save(None, name="Travel", proxy="ftp://proxy.example")
+            assert save(None, name="Travel", proxy="http://127.0.0.1:3128")
+            assert proxies() == [None] * 4 + ["http://127.0.0.1:3128"]
+
+
 def v12_manage_sites_in_the_selected_container(webdriver_binary):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "config" / "Containers.json"
@@ -362,6 +409,7 @@ if __name__ == "__main__":
     parser.add_argument("webdriver_binary")
     binary = parser.parse_args().webdriver_binary
     v8_edit_and_reorder_keep_container_ids(binary)
+    v31_editor_keeps_and_checks_the_proxy(binary)
     v27_reopen_sites_before_close_event(binary)
     v12_manage_sites_in_the_selected_container(binary)
     v9_v15_confirm_container_actions_in_a_shared_profile(binary)

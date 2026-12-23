@@ -384,7 +384,7 @@ public:
     // The same, after the open views of the container are closed through the UI, which is skipped when it has none.
     NonnullRefPtr<Core::Promise<ClearContainerDataResult>> clear_container_data(ContainerId const&, CloseViews);
     NonnullRefPtr<Core::Promise<RemoveContainerResult>> remove_container(ContainerId const&, CloseViews);
-    static ErrorOr<Container> create_container(String name, ContainerColor, ContainerIcon, bool is_isolated);
+    static ErrorOr<Container> create_container(String name, ContainerColor, ContainerIcon, bool is_isolated, Optional<HTTP::Proxy> proxy = {});
     // NB: A container that is being deleted can be neither changed nor given sites.
     static ErrorOr<void> update_container(Container const&);
     static ErrorOr<void> move_container(ContainerId const&, size_t index);

@@ -333,7 +333,7 @@ static Optional<size_t> index_of(ContainerRegistry::State const& state, Containe
     return state.containers.find_first_index_if([&](auto const& container) { return container.id == id; });
 }
 
-ErrorOr<Container> ContainerRegistry::create_container(String name, ContainerColor color, ContainerIcon icon, bool is_isolated)
+ErrorOr<Container> ContainerRegistry::create_container(String name, ContainerColor color, ContainerIcon icon, bool is_isolated, Optional<HTTP::Proxy> proxy)
 {
     if (name.is_empty())
         return Error::from_string_literal("Container has no name");
@@ -347,7 +347,7 @@ ErrorOr<Container> ContainerRegistry::create_container(String name, ContainerCol
         while (index_of(state, id).has_value() || state.pending_delete.contains_slow(id))
             id = ContainerId::generate();
 
-        created = Container { .id = move(id), .name = name, .color = color, .icon = icon, .is_isolated = is_isolated };
+        created = Container { .id = move(id), .name = name, .color = color, .icon = icon, .is_isolated = is_isolated, .proxy = proxy };
         state.containers.append(*created);
         return {};
     }));

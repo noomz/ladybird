@@ -207,6 +207,7 @@ if (NOT WIN32)
         TestCompositorStartup.cpp
         TestContainerConfirmation.cpp
         TestContainerNavigation.cpp
+        TestContainerProxy.cpp
         TestContainerSessionsInApplication.cpp
         TestCrashOverlay.cpp
         TestCrashReportSubmission.cpp

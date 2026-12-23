@@ -151,6 +151,8 @@ public:
 
     void disk_cache_settings_changed();
     void dns_settings_changed();
+    // Tells each RequestServer of the session what to connect through from now on.
+    void proxy_changed(BrowsingSession const&);
     // Tells each RequestServer whether to ask the Hub about requests that extensions may see.
     void web_request_interception_changed();
 
