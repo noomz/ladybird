@@ -172,6 +172,7 @@ id|status|task|cites
 T42|x|hide/show container tabs: store URLs + pinned, reopen on show. test|V28,V11,V10,V24,I.hidden-tabs,I.ui-qt
 T43|x|sort tabs by container (pinned stay first). test|V29,V10,V11,I.ui-qt
 T44|x|move container tabs to new window. test|V30,V5,V10,V11,I.ui-qt
+T55|.|? tab moved to other window (`BrowserWindow::adopt_tab`) → session store forgets selected tab of both windows. failing test first, then fix|-
 
 ### P9 later (staged after parity)
 
