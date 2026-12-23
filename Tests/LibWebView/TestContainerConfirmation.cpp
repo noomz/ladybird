@@ -312,6 +312,61 @@ TEST_CASE(v24_staying_in_an_isolated_container_holds_for_the_site_only)
     EXPECT(tab->reopenings[0].key == SessionKey { DefaultSession {} });
 }
 
+TEST_CASE(v12_v24_staying_on_a_subdomain_holds_for_that_host_only)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    Sites sites;
+    TRY_OR_FAIL(Application::set_assignment(MUST(String::formatted("*.site.localhost:{}", *sites.target.port())), sites.container, false));
+    auto first = sites.assigned.url("a.site.localhost"sv, "/first"sv);
+    auto next = sites.assigned.url("a.site.localhost"sv, "/next"sv);
+    auto other = sites.assigned.url("b.site.localhost"sv, "/"sv);
+
+    auto tab = Tab::create();
+    tab->load_from_browser_ui(first);
+    tab->wait_until_asked();
+    tab->answer("stay"sv);
+    tab->wait_until_at(first);
+    tab->load_from_browser_ui(next);
+    tab->wait_until_at(next);
+
+    tab->load_from_browser_ui(other);
+    tab->wait_until_asked();
+    EXPECT(tab->reopenings.is_empty());
+}
+
+TEST_CASE(v12_v24_remembering_changes_the_assignment_that_applies_now)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    Sites sites;
+    TRY_OR_FAIL(Application::remove_assignment(sites.host_key));
+    auto wildcard = MUST(String::formatted("*.site.localhost:{}", *sites.target.port()));
+    auto url = sites.assigned.url("a.site.localhost"sv, "/"sv);
+    auto exact = *WebView::host_key_for_url(url);
+    auto remember_after = [&](auto change) {
+        auto tab = Tab::create();
+        tab->load_from_browser_ui(url);
+        tab->wait_until_asked();
+        change();
+        tab->answer("assigned"sv, true);
+        Core::EventLoop::current().spin_until([&] { return !tab->reopenings.is_empty() || tab->is_at(url); });
+        EXPECT_EQ(tab->reopenings.size(), 1u);
+    };
+
+    TRY_OR_FAIL(Application::set_assignment(wildcard, sites.container, false));
+    remember_after([] {});
+    EXPECT_EQ(Application::site_assignments(), (Vector { WebView::SiteAssignment { wildcard, sites.container, true } }));
+
+    // The wildcard is replaced by the exact host while the page is open. It must not come back.
+    TRY_OR_FAIL(Application::set_assignment(wildcard, sites.container, false));
+    remember_after([&] {
+        MUST(Application::remove_assignment(wildcard));
+        MUST(Application::set_assignment(exact, sites.container, false));
+    });
+    EXPECT_EQ(Application::site_assignments(), (Vector { WebView::SiteAssignment { exact, sites.container, true } }));
+}
+
 TEST_CASE(v20_restored_tab_asks_again_and_keeps_its_history)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };

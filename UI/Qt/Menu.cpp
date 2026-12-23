@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
-#include <AK/AnyOf.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/HistoryStore.h>
 #include <LibWebView/SiteAssignment.h>
@@ -118,20 +117,30 @@ void populate_container_site_menu(QMenu& menu, WebView::Container const& contain
     if (!host_key.has_value())
         return;
 
-    auto is_assigned = [host_key = *host_key, id = container.id] {
-        return any_of(RemoteContainers::the().state_for(WebView::IsPrivate::No).site_assignments, [&](auto const& assignment) {
-            return assignment.host_key == host_key && assignment.container == id;
-        });
+    auto rule_for_this_container = [page_url, id = container.id]() -> Optional<String> {
+        auto assignment = WebView::assignment_for_url(RemoteContainers::the().state_for(WebView::IsPrivate::No).site_assignments, page_url);
+        if (!assignment.has_value() || assignment->container != id)
+            return {};
+        return assignment->host_key;
     };
-    action->setChecked(is_assigned());
+    auto rule = rule_for_this_container();
+    action->setChecked(rule.has_value());
+
+    // NB: A wildcard covers more than the site of this page, so it is only changed in about:containers.
+    if (rule.has_value() && WebView::is_wildcard_host_key(*rule)) {
+        action->setText(escape_ampersands(QString("Opens in %1: %2").arg(qstring_from_ak_string(container.name), qstring_from_ak_string(*rule))));
+        action->setEnabled(false);
+        return;
+    }
 
     // NB: The containers and their sites may have changed while the menu was open.
-    QObject::connect(action, &QAction::triggered, action, [host_key = *host_key, id = container.id, is_assigned](bool assign) {
-        if (assign == is_assigned() || !RemoteContainers::the().container_for(id).has_value())
+    QObject::connect(action, &QAction::triggered, action, [host_key = *host_key, id = container.id, rule_for_this_container](bool assign) {
+        auto rule = rule_for_this_container();
+        if (assign == rule.has_value() || !RemoteContainers::the().container_for(id).has_value())
             return;
         if (assign)
             HubConnection::the().async_set_site_assignment(host_key, id, false);
-        else
+        else if (rule == host_key)
             HubConnection::the().async_remove_site_assignment(host_key);
     });
 }

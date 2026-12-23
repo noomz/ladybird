@@ -64,7 +64,7 @@ static ErrorOr<ContainerRegistry::State> parse_state(StringView contents)
             return Error::from_string_literal("Site assignment is not a JSON object");
         auto assignment = TRY(SiteAssignment::from_json(value.as_object()));
 
-        // NB: A host opens in one container only, so it may be assigned only once.
+        // NB: A host key opens in one container only, so it may be assigned only once.
         if (seen_host_keys.set(assignment.host_key) != HashSetResult::InsertedNewEntry)
             return Error::from_string_literal("Site assignment host key is used more than once");
         if (!seen_ids.contains(assignment.container))
@@ -248,17 +248,12 @@ Optional<Container const&> ContainerRegistry::find(ContainerId const& id) const
     return m_state.containers.first_matching([&](auto const& container) { return container.id == id; });
 }
 
-Optional<SiteAssignment const&> ContainerRegistry::assignment_for(URL::URL const& url) const
+Optional<SiteAssignment> ContainerRegistry::assignment_for(URL::URL const& url) const
 {
-    auto host_key = host_key_for_url(url);
-    if (!host_key.has_value())
-        return {};
-    return assignment_for_host_key(*host_key);
-}
-
-Optional<SiteAssignment const&> ContainerRegistry::assignment_for_host_key(StringView host_key) const
-{
-    return m_state.assignments.first_matching([&](auto const& assignment) { return assignment.host_key == host_key; });
+    // NB: These are left out before matching, so that they do not hide a wildcard that still applies.
+    auto assignments = m_state.assignments;
+    assignments.remove_all_matching([&](auto const& assignment) { return m_state.pending_delete.contains_slow(assignment.container); });
+    return assignment_for_url(assignments, url);
 }
 
 ErrorOr<void> ContainerRegistry::reload()
@@ -417,6 +412,8 @@ ErrorOr<void> ContainerRegistry::set_assignment(StringView host_key, ContainerId
     auto canonical_host_key = parse_host_key(host_key);
     if (!canonical_host_key.has_value())
         return Error::from_string_literal("Site assignment host key is not valid");
+    if (is_wildcard_of_public_suffix(*canonical_host_key))
+        return Error::from_string_literal("Site assignment wildcard covers a public suffix");
 
     return mutate([&](State& state) -> ErrorOr<void> {
         // NB: A container that is being deleted must not gain sites, or they would outlive it.

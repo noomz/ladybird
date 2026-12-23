@@ -12,6 +12,8 @@
 
 namespace WebView {
 
+static constexpr auto wildcard_prefix = "*."sv;
+
 static String host_key_from_parts(URL::Host const& host, Optional<u16> port)
 {
     if (!port.has_value())
@@ -36,7 +38,10 @@ Optional<String> host_key_for_url(URL::URL const& url)
     if (!host.has_value() || !is_assignable_host(*host))
         return {};
 
-    return host_key_from_parts(*host, url.port());
+    auto host_key = host_key_from_parts(*host, url.port());
+    if (host_key.contains('*'))
+        return {};
+    return host_key;
 }
 
 Optional<String> parse_host_key(StringView input)
@@ -57,6 +62,10 @@ Optional<String> parse_host_key(StringView input)
         host_input = input.substring_view(0, *port_separator);
     }
 
+    auto is_wildcard = host_input.starts_with(wildcard_prefix);
+    if (is_wildcard)
+        host_input = host_input.substring_view(wildcard_prefix.length());
+
     if (host_input.is_empty())
         return {};
 
@@ -64,7 +73,65 @@ Optional<String> parse_host_key(StringView input)
     if (!host.has_value() || !is_assignable_host(*host))
         return {};
 
-    return host_key_from_parts(*host, port);
+    // NB: The host parser accepts a "*" anywhere, and turns "%2A" into one.
+    auto host_key = host_key_from_parts(*host, port);
+    if (host_key.contains('*'))
+        return {};
+    if (!is_wildcard)
+        return host_key;
+
+    if (!host->is_domain() || host_key.starts_with_bytes("."sv))
+        return {};
+    return MUST(String::formatted("{}{}", wildcard_prefix, host_key));
+}
+
+bool is_wildcard_host_key(StringView host_key)
+{
+    return host_key.starts_with(wildcard_prefix);
+}
+
+bool is_wildcard_of_public_suffix(StringView host_key)
+{
+    if (!is_wildcard_host_key(host_key))
+        return false;
+
+    // NB: The base of a wildcard is a domain, so a colon can only start its port.
+    auto base = host_key.substring_view(wildcard_prefix.length());
+    if (auto port_separator = base.find(':'); port_separator.has_value())
+        base = base.substring_view(0, *port_separator);
+
+    auto host = URL::Parser::parse_host(base);
+    return !host.has_value() || !host->registrable_domain().has_value();
+}
+
+Optional<SiteAssignment> assignment_for_url(ReadonlySpan<SiteAssignment> assignments, URL::URL const& url)
+{
+    auto url_host_key = host_key_for_url(url);
+    if (!url_host_key.has_value())
+        return {};
+    auto host_key = url_host_key->bytes_as_string_view();
+
+    SiteAssignment const* longest_wildcard = nullptr;
+    for (auto const& assignment : assignments) {
+        auto rule = assignment.host_key.bytes_as_string_view();
+        if (rule == host_key)
+            return assignment;
+        if (!is_wildcard_host_key(rule))
+            continue;
+
+        // NB: Both keys end with their port, if any, so this compares the ports as well. Keeping the dot of the wildcard
+        //     matches whole labels only.
+        if (host_key != rule.substring_view(wildcard_prefix.length()) && !host_key.ends_with(rule.substring_view(1)))
+            continue;
+        if (longest_wildcard && longest_wildcard->host_key.bytes_as_string_view().length() >= rule.length())
+            continue;
+        if (!is_wildcard_of_public_suffix(rule))
+            longest_wildcard = &assignment;
+    }
+
+    if (!longest_wildcard)
+        return {};
+    return *longest_wildcard;
 }
 
 ErrorOr<SiteAssignment> SiteAssignment::from_json(JsonObject const& object)
@@ -73,7 +140,7 @@ ErrorOr<SiteAssignment> SiteAssignment::from_json(JsonObject const& object)
     if (!host_key.has_value())
         return Error::from_string_literal("Site assignment has no host key");
 
-    // NB: Matching is by exact host key, so a key that is not canonical would never match.
+    // NB: Matching compares canonical host keys, so a key that is not canonical would never match.
     if (parse_host_key(*host_key) != host_key)
         return Error::from_string_literal("Site assignment host key is not canonical");
 

@@ -370,7 +370,7 @@ public:
     void ask_to_open_in_container(Badge<NavigationParamsCreation>, URL::URL, SiteAssignment, ContainerNavigation, Optional<Utf16String> navigation_id, Web::Bindings::NavigationHistoryBehavior);
     ContainerConfirmation const* container_confirmation() const;
     void answer_container_confirmation(Badge<ContainerConfirmUI>, StringView token, ContainerConfirmationAnswer, bool remember);
-    bool has_declined(SiteAssignment const&) const;
+    bool has_declined(URL::URL const&, ContainerId const&) const;
 
     void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab);
     void open_url_in_new_window(URL::URL const&, IsPrivate);

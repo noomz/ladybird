@@ -184,6 +184,13 @@ TEST_CASE(v12_v24_isolated_container_keeps_only_its_own_sites)
         EXPECT(!chain.leaves_isolated_container(isolated, url, "GET"sv, false));
     }
     EXPECT(target_of(chain, isolated, url, "GET"sv, false) == other);
+
+    // A wildcard keeps every subdomain in the container.
+    TRY_OR_FAIL(Application::set_assignment("*.site.test"sv, isolated, true));
+    auto subdomain = parse("https://a.b.site.test/"sv);
+    EXPECT(!chain.leaves_isolated_container(isolated, subdomain, "GET"sv, false));
+    EXPECT(target_of(chain, DefaultSession {}, subdomain, "GET"sv, false) == isolated);
+    EXPECT(chain.leaves_isolated_container(isolated, parse("https://badsite.test/"sv), "GET"sv, false));
 }
 
 TEST_CASE(v16_redirect_loop_through_an_isolated_container_is_bounded)

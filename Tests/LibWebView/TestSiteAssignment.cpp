@@ -78,6 +78,72 @@ TEST_CASE(v12_parse_host_key_rejects_what_is_not_a_host)
     EXPECT(!parse_host_key("user@example.com"sv).has_value());
 }
 
+TEST_CASE(v12_parse_wildcard_host_key)
+{
+    EXPECT_EQ(parse_host_key("*.Example.COM"sv), "*.example.com"sv);
+    EXPECT_EQ(parse_host_key("*.a.b.example.com:8443"sv), "*.a.b.example.com:8443"sv);
+    EXPECT_EQ(parse_host_key("*.Bücher.example"sv), "*.xn--bcher-kva.example"sv);
+
+    for (auto input : { "*"sv, "*."sv, "*.:80"sv, "*:80"sv, "**.example.com"sv, "*example.com"sv, "foo*.example.com"sv, "a.*.example.com"sv,
+             "*.*.example.com"sv, "*..example.com"sv, "%2A.example.com"sv, "*.%2A.example.com"sv, "*.127.0.0.1"sv, "*.0x7f.1"sv, "*.[::1]"sv, "*.example.com/path"sv })
+        EXPECT(!parse_host_key(input).has_value());
+}
+
+TEST_CASE(v12_url_with_an_asterisk_does_not_make_a_wildcard)
+{
+    EXPECT(!key_for("https://*.example.com/"sv).has_value());
+    EXPECT(!key_for("https://foo*.example.com/"sv).has_value());
+}
+
+TEST_CASE(v12_wildcard_of_public_suffix)
+{
+    for (auto host_key : { "*.com"sv, "*.co.uk"sv, "*.github.io"sv, "*.localhost"sv, "*.com:8080"sv })
+        EXPECT(WebView::is_wildcard_of_public_suffix(host_key));
+    for (auto host_key : { "*.example.com"sv, "*.example.co.uk"sv, "*.opendream.github.io"sv, "*.a.example.com:8080"sv, "com"sv, "github.io"sv })
+        EXPECT(!WebView::is_wildcard_of_public_suffix(host_key));
+}
+
+static Optional<String> rule_for(ReadonlySpan<StringView> host_keys, StringView url)
+{
+    Vector<SiteAssignment> assignments;
+    for (auto host_key : host_keys)
+        assignments.append({ MUST(String::from_utf8(host_key)), WebView::ContainerId::generate(), false });
+    auto assignment = WebView::assignment_for_url(assignments, *URL::Parser::basic_parse(url));
+    if (!assignment.has_value())
+        return {};
+    return assignment->host_key;
+}
+
+TEST_CASE(v12_wildcard_matches_its_domain_and_all_subdomains)
+{
+    Vector<StringView> rules { "*.example.com"sv };
+    for (auto url : { "https://example.com/"sv, "http://a.example.com/path"sv, "https://A.b.C.example.com:443/"sv })
+        EXPECT_EQ(rule_for(rules, url), "*.example.com"sv);
+    for (auto url : { "https://badexample.com/"sv, "https://example.com.evil.test/"sv, "https://com/"sv, "https://a.example.com:8443/"sv,
+             "http://a.example.com:443/"sv, "ws://a.example.com/"sv, "https://127.0.0.1/"sv })
+        EXPECT(!rule_for(rules, url).has_value());
+
+    rules = { "*.example.com:8443"sv };
+    EXPECT_EQ(rule_for(rules, "https://example.com:8443/"sv), "*.example.com:8443"sv);
+    EXPECT_EQ(rule_for(rules, "https://a.example.com:8443/"sv), "*.example.com:8443"sv);
+    EXPECT(!rule_for(rules, "https://a.example.com/"sv).has_value());
+    EXPECT(!rule_for(rules, "https://a.example.com:18443/"sv).has_value());
+}
+
+TEST_CASE(v12_most_specific_assignment_wins_in_any_order)
+{
+    Vector<StringView> rules { "a.b.example.com"sv, "*.b.example.com"sv, "*.example.com"sv };
+    for (size_t i = 0; i < 2; ++i) {
+        EXPECT_EQ(rule_for(rules, "https://a.b.example.com/"sv), "a.b.example.com"sv);
+        EXPECT_EQ(rule_for(rules, "https://x.a.b.example.com/"sv), "*.b.example.com"sv);
+        EXPECT_EQ(rule_for(rules, "https://b.example.com/"sv), "*.b.example.com"sv);
+        EXPECT_EQ(rule_for(rules, "https://c.example.com/"sv), "*.example.com"sv);
+        rules.reverse();
+    }
+
+    EXPECT_EQ(rule_for({ { "*.example.com"sv, "example.com"sv } }, "https://example.com/"sv), "example.com"sv);
+}
+
 TEST_CASE(v12_site_assignment_json_round_trip)
 {
     SiteAssignment assignment {
@@ -87,6 +153,10 @@ TEST_CASE(v12_site_assignment_json_round_trip)
     };
 
     auto parsed = TRY_OR_FAIL(SiteAssignment::from_json(assignment.to_json()));
+    EXPECT_EQ(parsed, assignment);
+
+    assignment.host_key = "*.example.com:8443"_string;
+    parsed = TRY_OR_FAIL(SiteAssignment::from_json(assignment.to_json()));
     EXPECT_EQ(parsed, assignment);
 }
 

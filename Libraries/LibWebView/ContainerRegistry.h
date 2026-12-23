@@ -72,9 +72,8 @@ public:
     Vector<ContainerId> const& pending_clear() const { return m_state.pending_clear; }
     Optional<Container const&> find(ContainerId const&) const;
 
-    // NB: A site matches only by its exact host key, so a subdomain or another port does not match.
-    Optional<SiteAssignment const&> assignment_for(URL::URL const&) const;
-    Optional<SiteAssignment const&> assignment_for_host_key(StringView) const;
+    // NB: The sites of a container that is being deleted no longer apply.
+    Optional<SiteAssignment> assignment_for(URL::URL const&) const;
 
     // Each change takes the lock, reads the file again, changes what it read, and writes it back, so that another
     // browser that shares the profile does not lose its changes.
@@ -87,7 +86,7 @@ public:
     ErrorOr<void> mark_pending_delete(ContainerId const&);
     ErrorOr<void> move_container(ContainerId const&, size_t index);
 
-    // A host has at most one assignment. Assigning it again replaces the assignment where it is in the list.
+    // A host key has at most one assignment. Assigning it again replaces the assignment where it is in the list.
     ErrorOr<void> set_assignment(StringView host_key, ContainerId const&, bool never_ask);
     ErrorOr<void> remove_assignment(StringView host_key, Optional<ContainerId> expected_container = {});
 

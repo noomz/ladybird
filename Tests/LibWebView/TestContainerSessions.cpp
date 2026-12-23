@@ -329,7 +329,7 @@ TEST_CASE(v15_shared_profile_defers_clear_to_next_exclusive_start)
     EXPECT(!exclusive.registry().find(id(deleted_id)).has_value());
     EXPECT(exclusive.registry().pending_clear().is_empty());
     EXPECT(exclusive.registry().find(id(work_id)).has_value());
-    auto assignment = exclusive.registry().assignment_for_host_key("clear.example.test"sv);
+    auto assignment = exclusive.registry().assignment_for(URL::Parser::basic_parse("https://clear.example.test/"sv).release_value());
     EXPECT(assignment.has_value() && assignment->container == id(work_id));
 
     // The clearing is written down as done.

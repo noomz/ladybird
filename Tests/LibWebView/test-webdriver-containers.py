@@ -123,7 +123,7 @@ def v8_edit_and_reorder_keep_container_ids(webdriver_binary):
             assert script('return rows().at(-2).querySelector(".name").textContent') == "Garden"
 
 
-def v12_manage_exact_hosts_in_the_selected_container(webdriver_binary):
+def v12_manage_sites_in_the_selected_container(webdriver_binary):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "config" / "Containers.json"
 
@@ -146,9 +146,19 @@ def v12_manage_exact_hosts_in_the_selected_container(webdriver_binary):
         with open_containers(webdriver_binary, directory) as script:
             first, second = [entry["id"] for entry in json.loads(path.read_text())["containers"][:2]]
             assert open_sites(0) == {"id": first, "permissions": []}
-            for invalid in ("*.example.com", "not a host", "https://example.com", "example.com/path", "example.com:65536"):
+            for invalid in ("*.com", "a.*.example.com", "not a host", "https://example.com", "example.com/path", "example.com:65536"):
                 assert not add(invalid)
                 assert script('return document.querySelector("#site-error").textContent.length > 0')
+            assert json.loads(path.read_text())["assignments"] == []
+            assert add("*.Example.com")
+            wildcard = {"host_key": "*.example.com", "container": first, "never_ask": False}
+            assert json.loads(path.read_text())["assignments"] == [wildcard]
+            assert script('return document.querySelector("#assigned li").textContent.includes("*.example.com")')
+            assert script("""
+                const removed = nextMessage("containerSiteRemoved");
+                document.querySelector("#assigned button").click();
+                return removed;
+            """)
             assert json.loads(path.read_text())["assignments"] == []
             assert add("  BÜCHER.example:8443  ", True)
             assert add("[2001:0db8::1]")
@@ -337,6 +347,6 @@ if __name__ == "__main__":
     binary = parser.parse_args().webdriver_binary
     v8_edit_and_reorder_keep_container_ids(binary)
     v27_reopen_sites_before_close_event(binary)
-    v12_manage_exact_hosts_in_the_selected_container(binary)
+    v12_manage_sites_in_the_selected_container(binary)
     v9_v15_confirm_container_actions_in_a_shared_profile(binary)
     v14_read_only_registry_disables_edits(binary)

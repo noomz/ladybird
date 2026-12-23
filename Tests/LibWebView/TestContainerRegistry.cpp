@@ -495,7 +495,62 @@ TEST_CASE(v12_set_assignment_rejects_bad_hosts)
     EXPECT(registry.set_assignment(""sv, id(work_id), true).is_error());
     EXPECT(registry.set_assignment("example.com:99999"sv, id(work_id), true).is_error());
     EXPECT(registry.set_assignment("https://example.com/"sv, id(work_id), true).is_error());
+    for (auto host_key : { "*.com"sv, "*.co.uk"sv, "*.github.io"sv, "*.127.0.0.1"sv, "a.*.example.com"sv })
+        EXPECT(registry.set_assignment(host_key, id(work_id), true).is_error());
     EXPECT_EQ(read_text(containers_path(directory)), before);
+}
+
+TEST_CASE(v12_wildcard_assignment_persists_next_to_an_exact_one)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), valid_file_with_extra_state);
+    auto registry = ContainerRegistry::load(config_directory(directory));
+
+    TRY_OR_FAIL(registry.set_assignment("*.Example.com"sv, id(bank_id), false));
+    auto reloaded = ContainerRegistry::load(config_directory(directory));
+    EXPECT_EQ(reloaded.load_result(), ContainerRegistry::LoadResult::Loaded);
+    EXPECT_EQ(reloaded.assignments().size(), 3u);
+    EXPECT_EQ(reloaded.assignment_for(url("https://example.com/"sv))->container, id(work_id));
+    EXPECT_EQ(reloaded.assignment_for(url("https://www.example.com/"sv))->container, id(bank_id));
+
+    TRY_OR_FAIL(reloaded.remove_assignment("example.com"sv));
+    EXPECT_EQ(reloaded.assignment_for(url("https://example.com/"sv))->container, id(bank_id));
+}
+
+TEST_CASE(v12_v14_stored_wildcard_of_a_public_suffix_matches_nothing_and_can_be_removed)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), R"({
+        "version": 1,
+        "containers": [
+            { "id": "0f8fad5b-d9cb-469f-a165-70867728950e", "name": "Work", "color": "orange", "icon": "briefcase", "is_isolated": false }
+        ],
+        "assignments": [
+            { "host_key": "*.github.io", "container": "0f8fad5b-d9cb-469f-a165-70867728950e", "never_ask": true }
+        ],
+        "pending_delete": []
+    })"sv);
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    EXPECT_EQ(registry.load_result(), ContainerRegistry::LoadResult::Loaded);
+    EXPECT(!registry.is_read_only());
+    EXPECT(!registry.assignment_for(url("https://github.io/"sv)).has_value());
+    EXPECT(!registry.assignment_for(url("https://someone.github.io/"sv)).has_value());
+
+    TRY_OR_FAIL(registry.remove_assignment("*.github.io"sv));
+    EXPECT(registry.assignments().is_empty());
+}
+
+TEST_CASE(v9_v12_site_of_a_container_being_deleted_does_not_hide_a_wildcard)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), valid_file_with_extra_state);
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    TRY_OR_FAIL(registry.set_assignment("*.example.com"sv, id(bank_id), false));
+    TRY_OR_FAIL(registry.mark_pending_delete(id(work_id)));
+
+    EXPECT_EQ(registry.assignment_for(url("https://example.com/"sv))->container, id(bank_id));
+    TRY_OR_FAIL(registry.mark_pending_delete(id(bank_id)));
+    EXPECT(!registry.assignment_for(url("https://example.com/"sv)).has_value());
 }
 
 TEST_CASE(v26_set_assignment_rejects_unknown_and_pending_delete_containers)

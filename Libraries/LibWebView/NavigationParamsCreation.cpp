@@ -352,7 +352,7 @@ bool NavigationParamsCreation::continue_in_another_session()
     auto has_body = !m_request->body().has<Empty>();
     auto assignment = chain.assignment_to_follow(view->session_key(), m_current_url, m_request->method(), has_body);
     if (assignment.has_value()) {
-        if (!assignment->never_ask && view->has_declined(*assignment))
+        if (!assignment->never_ask && view->has_declined(m_current_url, assignment->container))
             return false;
     } else if (!chain.leaves_isolated_container(view->session_key(), m_current_url, m_request->method(), has_body)) {
         return false;

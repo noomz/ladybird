@@ -87,7 +87,7 @@ static bool add_site(JsonValue const& data)
         return false;
     auto host = parse_host_key(data.as_object().get_string("host_key"sv).value_or({}));
     auto never_ask = data.as_object().get_bool("never_ask"sv);
-    if (!host.has_value() || host->contains('*') || !never_ask.has_value())
+    if (!host.has_value() || !never_ask.has_value())
         return false;
     return !Application::set_assignment(*host, *id, *never_ask).is_error();
 }

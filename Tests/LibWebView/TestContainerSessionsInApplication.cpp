@@ -1123,7 +1123,7 @@ TEST_CASE(v9_container_being_removed_is_neither_listed_with_its_sites_nor_change
     EXPECT(changes >= 1u);
 
     // The containers file keeps the site until a browser that has the profile to itself finishes the removal.
-    EXPECT(WebView::ContainerRegistry::load(paths.config).assignment_for(removed_url).has_value());
+    EXPECT_EQ(WebView::ContainerRegistry::load(paths.config).assignments().size(), 2u);
     EXPECT(!WebView::Application::assignment_for(removed_url).has_value());
     EXPECT(WebView::Application::assignment_for(kept_url).has_value());
     auto assignments = WebView::Application::site_assignments();

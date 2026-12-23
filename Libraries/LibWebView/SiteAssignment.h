@@ -9,6 +9,7 @@
 #include <AK/Error.h>
 #include <AK/JsonObject.h>
 #include <AK/Optional.h>
+#include <AK/Span.h>
 #include <AK/String.h>
 #include <LibURL/Forward.h>
 #include <LibWebView/Container.h>
@@ -17,12 +18,20 @@
 namespace WebView {
 
 // The key a site is assigned by: the lowercase ASCII host of an http or https URL (IPv6 in brackets), followed by
-// ":port" if the URL has a port that is not the default port of its scheme.
+// ":port" if the URL has a port that is not the default port of its scheme. A host with a "*" has no key, as that key
+// would be a wildcard.
 WEBVIEW_API Optional<String> host_key_for_url(URL::URL const&);
 
-// Checks a host key that was stored or typed. NB: Without a scheme it cannot be known whether a port is the default
-// port, so a port is kept as written.
+// Checks a host key that was stored or typed. "*." in front of a domain makes it a wildcard, which stands for that domain
+// and all of its subdomains. NB: Without a scheme it cannot be known whether a port is the default port, so a port is
+// kept as written.
 WEBVIEW_API Optional<String> parse_host_key(StringView);
+
+WEBVIEW_API bool is_wildcard_host_key(StringView host_key);
+
+// Whether a host key is a wildcard for a public suffix, such as "*.co.uk", whose subdomains belong to different sites. It
+// cannot be assigned, and one that was stored before its domain became a public suffix matches nothing.
+WEBVIEW_API bool is_wildcard_of_public_suffix(StringView host_key);
 
 // A site whose top-level pages open in a container. When never_ask is false, the user is asked first.
 struct WEBVIEW_API SiteAssignment {
@@ -36,5 +45,8 @@ struct WEBVIEW_API SiteAssignment {
     ContainerId container;
     bool never_ask { false };
 };
+
+// The assignment that applies to a URL: that of its exact host, or else of the longest wildcard that covers the host.
+WEBVIEW_API Optional<SiteAssignment> assignment_for_url(ReadonlySpan<SiteAssignment>, URL::URL const&);
 
 }

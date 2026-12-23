@@ -113,8 +113,8 @@ void ViewImplementation::answer_container_confirmation(Badge<ContainerConfirmUI>
             return;
         }
         if (remember) {
-            if (auto result = Application::set_assignment(assignment.host_key, assignment.container, true); result.is_error())
-                warnln("Unable to remember to open {} in its container: {}", assignment.host_key, result.error());
+            if (auto result = Application::set_assignment(current->host_key, current->container, true); result.is_error())
+                warnln("Unable to remember to open {} in its container: {}", current->host_key, result.error());
         }
         chain.reopened_in.append(assignment.container);
         on_reopen_in_container(confirmation.url, assignment.container, move(chain));
@@ -123,6 +123,7 @@ void ViewImplementation::answer_container_confirmation(Badge<ContainerConfirmUI>
 
     chain.explicit_session = true;
     chain.declined_assignment = assignment;
+    chain.declined_assignment->host_key = *host_key_for_url(confirmation.url);
     if (answer == ContainerConfirmationAnswer::OpenWithoutContainer && !session_key().has<DefaultSession>() && on_reopen_in_container) {
         on_reopen_in_container(confirmation.url, DefaultSession {}, move(chain));
         return;
@@ -130,9 +131,10 @@ void ViewImplementation::answer_container_confirmation(Badge<ContainerConfirmUI>
     load_here();
 }
 
-bool ViewImplementation::has_declined(SiteAssignment const& assignment) const
+bool ViewImplementation::has_declined(URL::URL const& url, ContainerId const& container) const
 {
-    return m_declined_assignments.get(assignment.host_key) == assignment.container;
+    auto host_key = host_key_for_url(url);
+    return host_key.has_value() && m_declined_assignments.get(*host_key) == container;
 }
 
 // The URL to save in place of that of a confirm page, whose token means nothing once the tab is restored. Loading the

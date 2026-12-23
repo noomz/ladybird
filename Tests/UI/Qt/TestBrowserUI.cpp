@@ -1185,6 +1185,50 @@ TEST_CASE(v12_container_label_menu_assigns_the_site_of_the_page_and_takes_it_bac
     EXPECT(QTest::qWaitFor([&] { return assignments().is_empty() && window.container_state().containers == containers; }));
 }
 
+TEST_CASE(v12_container_label_menu_names_the_wildcard_that_covers_the_page)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto containers = window.container_state().containers;
+    VERIFY(containers.size() >= 2);
+    auto& hub = HubConnection::the();
+    auto assignments = [&]() -> auto const& { return window.container_state().site_assignments; };
+    EXPECT(assignments().is_empty());
+
+    auto const& container = containers.first();
+    window.open_new_tab(BrowserWindow::TabLocation::end(), container.id);
+    auto& tab = *window.current_tab();
+    auto url = URL::Parser::basic_parse("http://a.site.localhost:1/page"sv).release_value();
+    tab.navigate(url);
+    VERIFY(QTest::qWaitFor([&] { return tab.view().url() == url && !tab.view().is_loading(); }));
+
+    auto wildcard = "*.site.localhost:1"_string;
+    hub.async_set_site_assignment(wildcard, container.id, true);
+    VERIFY(QTest::qWaitFor([&] { return assignments().size() == 1; }));
+    auto& covered = container_site_action(tab);
+    EXPECT(covered.isChecked());
+    EXPECT(!covered.isEnabled());
+    EXPECT(covered.text() == QString("Opens in %1: *.site.localhost:1").arg(qstring_from_ak_string(container.name)));
+
+    // The wildcard of another container leaves this site free to be assigned here.
+    hub.async_set_site_assignment(wildcard, containers.last().id, true);
+    VERIFY(QTest::qWaitFor([&] { return assignments().first().container == containers.last().id; }));
+    auto& assign = container_site_action(tab);
+    EXPECT(!assign.isChecked());
+    EXPECT(assign.isEnabled());
+    assign.trigger();
+    EXPECT(QTest::qWaitFor([&] { return assignments().size() == 2; }));
+    EXPECT(assignments().last() == (WebView::SiteAssignment { "a.site.localhost:1"_string, container.id, false }));
+    auto& unassign = container_site_action(tab);
+    EXPECT(unassign.isChecked());
+    EXPECT(unassign.isEnabled());
+    unassign.trigger();
+    EXPECT(QTest::qWaitFor([&] { return assignments().size() == 1; }));
+    EXPECT(assignments().first().host_key == wildcard);
+
+    hub.async_remove_site_assignment(wildcard);
+    EXPECT(QTest::qWaitFor([&] { return assignments().is_empty(); }));
+}
+
 TEST_CASE(v13_default_tab_has_no_container_indicators)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });

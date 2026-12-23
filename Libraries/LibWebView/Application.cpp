@@ -2290,11 +2290,7 @@ Vector<SiteAssignment> Application::site_assignments()
 
 Optional<SiteAssignment> Application::assignment_for(URL::URL const& url)
 {
-    auto const& registry = the().m_container_sessions->registry();
-    auto assignment = registry.assignment_for(url);
-    if (!assignment.has_value() || registry.pending_delete().contains_slow(assignment->container))
-        return {};
-    return *assignment;
+    return the().m_container_sessions->registry().assignment_for(url);
 }
 
 ErrorOr<void> Application::set_assignment(StringView host_key, ContainerId const& container, bool never_ask)
