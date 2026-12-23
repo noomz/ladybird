@@ -165,8 +165,8 @@ endpoint HubServer
     container_state() => (Vector<WebView::Container> containers, Vector<WebView::SiteAssignment> site_assignments, bool is_read_only)
     create_container(String name, WebView::ContainerColor color, WebView::ContainerIcon icon, bool is_isolated) =|
     update_container(WebView::Container container) =|
-    set_site_assignment(String host_key, WebView::ContainerId container_id, bool never_ask) =|
-    remove_site_assignment(String host_key) =|
+    set_site_assignment(String host_key, Optional<String> path, WebView::ContainerId container_id, bool never_ask) =|
+    remove_site_assignment(String host_key, Optional<String> path) =|
     // Removing a container or clearing what it keeps first asks the UI to close its tabs with close_container_views,
     // then waits until their views are destroyed, or until the UI says with container_views_kept_open that a tab stays.
     // The UI hears how it ended with container_removed or container_data_cleared.

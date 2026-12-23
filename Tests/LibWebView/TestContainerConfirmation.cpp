@@ -373,6 +373,64 @@ TEST_CASE(v12_v24_remembering_holds_for_that_host_only)
     EXPECT_EQ(Application::site_assignments(), (Vector { WebView::SiteAssignment { exact, sites.container, true } }));
 }
 
+TEST_CASE(v12_v24_remembering_keeps_the_path)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    Sites sites;
+    TRY_OR_FAIL(Application::remove_assignment(sites.host_key));
+    auto wildcard = MUST(String::formatted("*.site.localhost:{}", *sites.target.port()));
+    TRY_OR_FAIL(Application::set_assignment(wildcard, sites.container, false, "/team"_string));
+    auto url = sites.assigned.url("a.site.localhost"sv, "/team/page?secret=1"sv);
+
+    auto tab = Tab::create();
+    tab->load_from_browser_ui(url);
+    tab->wait_until_asked();
+    // The page names what the user assigned, not the address of the page.
+    tab->run_javascript(R"js(
+        const shown = setInterval(() => {
+            if (document.querySelector("#confirmation").hidden) return;
+            clearInterval(shown);
+            document.title = document.querySelector("#host").textContent;
+        }, 10);
+    )js"_string);
+    Core::EventLoop::current().spin_until([&] { return tab->title() != "Open in Container"sv; });
+    EXPECT(tab->title() == MUST(String::formatted("{}/team", wildcard)));
+
+    tab->answer("assigned"sv, true);
+    Core::EventLoop::current().spin_until([&] { return !tab->reopenings.is_empty() || tab->is_at(url); });
+    EXPECT_EQ(tab->reopenings.size(), 1u);
+    EXPECT_EQ(Application::site_assignments(), (Vector { WebView::SiteAssignment { wildcard, sites.container, false, "/team"_string }, WebView::SiteAssignment { *WebView::host_key_for_url(url), sites.container, true, "/team"_string } }));
+
+    // The rest of the host is still not assigned.
+    auto rest = sites.assigned.url("a.site.localhost"sv, "/login"sv);
+    auto other = Tab::create();
+    other->load_from_browser_ui(rest);
+    Core::EventLoop::current().spin_until([&] { return !other->reopenings.is_empty() || other->is_at(rest); });
+    EXPECT(other->reopenings.is_empty());
+}
+
+TEST_CASE(v12_v24_staying_holds_for_each_container_of_a_host)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    Sites sites;
+    TRY_OR_FAIL(Application::set_assignment(sites.host_key, Application::containers()[1].id, false, "/next"_string));
+
+    auto tab = Tab::create();
+    for (auto const& url : { sites.target, sites.next }) {
+        tab->load_from_browser_ui(url);
+        tab->wait_until_asked();
+        tab->answer("stay"sv);
+        tab->wait_until_at(url);
+    }
+    for (auto const& url : { sites.target, sites.next }) {
+        tab->load_from_browser_ui(url);
+        tab->wait_until_at(url);
+    }
+    EXPECT(tab->reopenings.is_empty());
+}
+
 TEST_CASE(v20_restored_tab_asks_again_and_keeps_its_history)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };

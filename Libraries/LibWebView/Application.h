@@ -391,8 +391,8 @@ public:
     // NB: The sites of a container that is being deleted are not listed, and no URL matches them.
     static Vector<SiteAssignment> site_assignments();
     static Optional<SiteAssignment> assignment_for(URL::URL const&);
-    static ErrorOr<void> set_assignment(StringView host_key, ContainerId const&, bool never_ask);
-    static ErrorOr<void> remove_assignment(StringView host_key, Optional<ContainerId> expected_container = {});
+    static ErrorOr<void> set_assignment(StringView host_key, ContainerId const&, bool never_ask, Optional<String> const& path = {});
+    static ErrorOr<void> remove_assignment(StringView host_key, Optional<String> const& path = {}, Optional<ContainerId> expected_container = {});
     // A containers file that could not be read is left alone, and nothing is changed until it is fixed.
     static bool containers_are_read_only();
     ContainerConfirmations& container_confirmations() { return m_container_confirmations; }

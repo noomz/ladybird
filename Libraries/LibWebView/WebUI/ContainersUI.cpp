@@ -89,7 +89,7 @@ static bool add_site(JsonValue const& data)
     auto never_ask = data.as_object().get_bool("never_ask"sv);
     if (!host.has_value() || !never_ask.has_value())
         return false;
-    return !Application::set_assignment(*host, *id, *never_ask).is_error();
+    return !Application::set_assignment(*host, *id, *never_ask, data.as_object().get_string("path"sv).copy()).is_error();
 }
 
 static bool remove_site(JsonValue const& data)
@@ -98,7 +98,7 @@ static bool remove_site(JsonValue const& data)
     if (!id.has_value())
         return false;
     auto host = data.as_object().get_string("host_key"sv);
-    return host.has_value() && !Application::remove_assignment(*host, *id).is_error();
+    return host.has_value() && !Application::remove_assignment(*host, data.as_object().get_string("path"sv).copy(), *id).is_error();
 }
 
 void ContainersUI::register_interfaces()

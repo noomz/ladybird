@@ -474,15 +474,15 @@ TEST_CASE(v14_removing_a_site_checks_its_container_after_rereading)
 
     auto second = ContainerRegistry::load(config_directory(directory));
     TRY_OR_FAIL(second.set_assignment("example.com"sv, other, true));
-    EXPECT(first.remove_assignment("example.com"sv, work).is_error());
+    EXPECT(first.remove_assignment("example.com"sv, {}, work).is_error());
     TRY_OR_FAIL(first.reload());
     EXPECT_EQ(first.assignments(), second.assignments());
-    TRY_OR_FAIL(first.remove_assignment("Example.com"sv, other));
+    TRY_OR_FAIL(first.remove_assignment("Example.com"sv, {}, other));
     EXPECT(first.assignments().is_empty());
 
     TRY_OR_FAIL(first.set_assignment("example.com"sv, work, false));
     TRY_OR_FAIL(second.mark_pending_delete(work));
-    EXPECT(first.remove_assignment("example.com"sv, work).is_error());
+    EXPECT(first.remove_assignment("example.com"sv, {}, work).is_error());
 }
 
 TEST_CASE(v12_set_assignment_rejects_bad_hosts)
@@ -515,6 +515,44 @@ TEST_CASE(v12_wildcard_assignment_persists_next_to_an_exact_one)
 
     TRY_OR_FAIL(reloaded.remove_assignment("example.com"sv));
     EXPECT_EQ(reloaded.assignment_for(url("https://example.com/"sv))->container, id(bank_id));
+}
+
+TEST_CASE(v12_paths_of_a_host_are_assigned_and_removed_on_their_own)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), valid_file_with_extra_state);
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    auto container_for = [&](StringView address) { return registry.assignment_for(url(address))->container; };
+
+    TRY_OR_FAIL(registry.set_assignment("Example.com"sv, id(bank_id), false, "/bank//"_string));
+    TRY_OR_FAIL(registry.set_assignment("example.com"sv, id(bank_id), false, "/caf\xc3\xa9/x y/"_string));
+    EXPECT_EQ(registry.assignments().size(), 4u);
+    EXPECT_EQ(container_for("https://example.com/bank/login"sv), id(bank_id));
+    EXPECT_EQ(container_for("https://example.com/login"sv), id(work_id));
+
+    auto reloaded = ContainerRegistry::load(config_directory(directory));
+    EXPECT_EQ(reloaded.load_result(), ContainerRegistry::LoadResult::Loaded);
+    EXPECT_EQ(reloaded.assignments(), registry.assignments());
+
+    // The same path again replaces its assignment, and "/" stands for the whole host.
+    TRY_OR_FAIL(registry.set_assignment("example.com"sv, id(work_id), true, "/bank"_string));
+    TRY_OR_FAIL(registry.set_assignment("example.com"sv, id(bank_id), true, "/"_string));
+    EXPECT_EQ(registry.assignments().size(), 4u);
+    EXPECT_EQ(container_for("https://example.com/bank"sv), id(work_id));
+    EXPECT_EQ(container_for("https://example.com/"sv), id(bank_id));
+
+    EXPECT(registry.set_assignment("example.com"sv, id(work_id), true, "/a/*"_string).is_error());
+    EXPECT(registry.set_assignment("example.com"sv, id(work_id), true, "bank"_string).is_error());
+    EXPECT(registry.remove_assignment("example.com"sv, "/other"_string).is_error());
+    EXPECT(registry.remove_assignment("example.com"sv, "/bank"_string, id(bank_id)).is_error());
+    EXPECT_EQ(registry.assignments().size(), 4u);
+
+    TRY_OR_FAIL(registry.remove_assignment("example.com"sv, "/bank/"_string, id(work_id)));
+    EXPECT_EQ(registry.assignments().size(), 3u);
+    EXPECT_EQ(container_for("https://example.com/bank"sv), id(bank_id));
+    TRY_OR_FAIL(registry.remove_assignment("example.com"sv));
+    EXPECT(!registry.assignment_for(url("https://example.com/bank"sv)).has_value());
+    EXPECT(registry.assignment_for(url("https://example.com/caf%C3%A9/x%20y"sv)).has_value());
 }
 
 TEST_CASE(v12_v14_stored_wildcard_of_a_public_suffix_matches_nothing_and_can_be_removed)
@@ -601,6 +639,16 @@ TEST_CASE(v14_duplicate_assignment_is_read_only)
     ], "assignments": [
         { "host_key": "example.com", "container": "0f8fad5b-d9cb-469f-a165-70867728950e", "never_ask": true },
         { "host_key": "example.com", "container": "0f8fad5b-d9cb-469f-a165-70867728950e", "never_ask": false }
+    ], "pending_delete": [] })"sv);
+}
+
+TEST_CASE(v14_duplicate_path_is_read_only)
+{
+    expect_malformed_file_is_left_alone(R"({ "version": 1, "containers": [
+        { "id": "0f8fad5b-d9cb-469f-a165-70867728950e", "name": "A", "color": "red", "icon": "gift", "is_isolated": false }
+    ], "assignments": [
+        { "host_key": "example.com", "path": "/a", "container": "0f8fad5b-d9cb-469f-a165-70867728950e", "never_ask": true },
+        { "host_key": "example.com", "path": "/a", "container": "0f8fad5b-d9cb-469f-a165-70867728950e", "never_ask": false }
     ], "pending_delete": [] })"sv);
 }
 

@@ -113,9 +113,10 @@ void ViewImplementation::answer_container_confirmation(Badge<ContainerConfirmUI>
             return;
         }
         if (remember) {
-            // NB: A wildcard covers more than the site the user answered for, so it goes on asking for the others.
+            // NB: A wildcard covers more than the site the user answered for, so it goes on asking for the others. An
+            //     assigned path stays the limit, as the user did not answer for the rest of the host.
             auto host_key = *host_key_for_url(confirmation.url);
-            if (auto result = Application::set_assignment(host_key, current->container, true); result.is_error())
+            if (auto result = Application::set_assignment(host_key, current->container, true, current->path); result.is_error())
                 warnln("Unable to remember to open {} in its container: {}", host_key, result.error());
         }
         chain.reopened_in.append(assignment.container);
@@ -136,7 +137,10 @@ void ViewImplementation::answer_container_confirmation(Badge<ContainerConfirmUI>
 bool ViewImplementation::has_declined(URL::URL const& url, ContainerId const& container) const
 {
     auto host_key = host_key_for_url(url);
-    return host_key.has_value() && m_declined_assignments.get(*host_key) == container;
+    if (!host_key.has_value())
+        return false;
+    auto containers = m_declined_assignments.get(*host_key);
+    return containers.has_value() && containers->contains(container);
 }
 
 // The URL to save in place of that of a confirm page, whose token means nothing once the tab is restored. Loading the

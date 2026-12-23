@@ -58,15 +58,15 @@ static ErrorOr<ContainerRegistry::State> parse_state(StringView contents)
         state.containers.append(move(container));
     }
 
-    HashTable<String> seen_host_keys;
+    HashTable<String> seen_sites;
     for (auto const& value : assignments->values()) {
         if (!value.is_object())
             return Error::from_string_literal("Site assignment is not a JSON object");
         auto assignment = TRY(SiteAssignment::from_json(value.as_object()));
 
-        // NB: A host key opens in one container only, so it may be assigned only once.
-        if (seen_host_keys.set(assignment.host_key) != HashSetResult::InsertedNewEntry)
-            return Error::from_string_literal("Site assignment host key is used more than once");
+        // NB: A site opens in one container only, so it may be assigned only once.
+        if (seen_sites.set(assignment.site()) != HashSetResult::InsertedNewEntry)
+            return Error::from_string_literal("Site is assigned more than once");
         if (!seen_ids.contains(assignment.container))
             return Error::from_string_literal("Site assignment container does not exist");
         state.assignments.append(move(assignment));
@@ -407,22 +407,28 @@ ErrorOr<void> ContainerRegistry::move_container(ContainerId const& id, size_t ne
     });
 }
 
-ErrorOr<void> ContainerRegistry::set_assignment(StringView host_key, ContainerId const& container, bool never_ask)
+static ErrorOr<Optional<String>> canonical_path(Optional<String> const& path)
+{
+    if (!path.has_value())
+        return Optional<String> {};
+    return parse_assignment_path(*path);
+}
+
+ErrorOr<void> ContainerRegistry::set_assignment(StringView host_key, ContainerId const& container, bool never_ask, Optional<String> const& path)
 {
     auto canonical_host_key = parse_host_key(host_key);
     if (!canonical_host_key.has_value())
         return Error::from_string_literal("Site assignment host key is not valid");
     if (is_wildcard_of_public_suffix(*canonical_host_key))
         return Error::from_string_literal("Site assignment wildcard covers a public suffix");
+    SiteAssignment assignment { .host_key = canonical_host_key.release_value(), .container = container, .never_ask = never_ask, .path = TRY(canonical_path(path)) };
 
     return mutate([&](State& state) -> ErrorOr<void> {
         // NB: A container that is being deleted must not gain sites, or they would outlive it.
         if (!index_of(state, container).has_value() || state.pending_delete.contains_slow(container))
             return Error::from_string_literal("Container does not exist");
 
-        SiteAssignment assignment { .host_key = *canonical_host_key, .container = container, .never_ask = never_ask };
-
-        auto index = state.assignments.find_first_index_if([&](auto const& existing) { return existing.host_key == *canonical_host_key; });
+        auto index = state.assignments.find_first_index_if([&](auto const& existing) { return existing.host_key == assignment.host_key && existing.path == assignment.path; });
         if (index.has_value())
             state.assignments[*index] = move(assignment);
         else
@@ -431,14 +437,15 @@ ErrorOr<void> ContainerRegistry::set_assignment(StringView host_key, ContainerId
     });
 }
 
-ErrorOr<void> ContainerRegistry::remove_assignment(StringView host_key, Optional<ContainerId> expected_container)
+ErrorOr<void> ContainerRegistry::remove_assignment(StringView host_key, Optional<String> const& path, Optional<ContainerId> expected_container)
 {
     auto canonical_host_key = parse_host_key(host_key);
     if (!canonical_host_key.has_value())
         return Error::from_string_literal("Site assignment host key is not valid");
+    auto path_to_remove = TRY(canonical_path(path));
 
     return mutate([&](State& state) -> ErrorOr<void> {
-        auto index = state.assignments.find_first_index_if([&](auto const& assignment) { return assignment.host_key == *canonical_host_key; });
+        auto index = state.assignments.find_first_index_if([&](auto const& assignment) { return assignment.host_key == *canonical_host_key && assignment.path == path_to_remove; });
         if (!index.has_value())
             return Error::from_string_literal("Site assignment does not exist");
 

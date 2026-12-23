@@ -146,7 +146,7 @@ def v12_manage_sites_in_the_selected_container(webdriver_binary):
         with open_containers(webdriver_binary, directory) as script:
             first, second = [entry["id"] for entry in json.loads(path.read_text())["containers"][:2]]
             assert open_sites(0) == {"id": first, "permissions": []}
-            for invalid in ("*.com", "a.*.example.com", "not a host", "https://example.com", "example.com/path", "example.com:65536"):
+            for invalid in ("*.com", "a.*.example.com", "not a host", "https://example.com", "/path", "example.com/a?b", "example.com/*", "example.com:65536"):
                 assert not add(invalid)
                 assert script('return document.querySelector("#site-error").textContent.length > 0')
             assert json.loads(path.read_text())["assignments"] == []
@@ -160,6 +160,22 @@ def v12_manage_sites_in_the_selected_container(webdriver_binary):
                 return removed;
             """)
             assert json.loads(path.read_text())["assignments"] == []
+
+            assert add("github.com")
+            assert add("GitHub.com/opendream/")
+            whole = {"host_key": "github.com", "container": first, "never_ask": False}
+            assert json.loads(path.read_text())["assignments"] == [whole, dict(whole, path="/opendream")]
+            assert script("""
+                return [...document.querySelectorAll("#assigned .identity")].map(site => site.firstChild.textContent);
+            """) == ["github.com", "github.com/opendream"]
+            for remaining in ([whole], []):
+                assert script("""
+                    const removed = nextMessage("containerSiteRemoved");
+                    [...document.querySelectorAll("#assigned button")].at(-1).click();
+                    return removed;
+                """)
+                assert json.loads(path.read_text())["assignments"] == remaining
+
             assert add("  BÜCHER.example:8443  ", True)
             assert add("[2001:0db8::1]")
             domain = {"host_key": "xn--bcher-kva.example:8443", "container": first, "never_ask": True}

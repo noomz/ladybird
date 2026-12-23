@@ -177,7 +177,7 @@ T48|.|docs: `Documentation/Containers.md` (model, dirs, invariants)|-
 T49|.|temporary containers (auto-delete on last tab close)|V9
 T50|x|wildcard / subdomain assignments per V12 (#6048 ask): host_key parse + match, about:containers add, URL-bar item names covering rule. test|V12,V14,I.site-assignment,I.webui,I.ui-qt
 T51|-|sync containers + assignments. dropped: no account system|-
-T54|.|path prefix assignments per V12, after T50: `path` in model + JSON, match, IPC set/remove by (host_key, path), about:containers add, URL-bar item names covering rule. test|V12,V14,I.site-assignment,I.hub-ipc,I.webui,I.ui-qt
+T54|x|path prefix assignments per V12, after T50: `path` in model + JSON, match, IPC set/remove by (host_key, path), about:containers add, URL-bar item names covering rule. test|V12,V14,I.site-assignment,I.hub-ipc,I.webui,I.ui-qt
 
 ## §B bugs
 

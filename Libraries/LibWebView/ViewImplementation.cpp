@@ -1419,7 +1419,7 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
     }
     auto navigation_id = navigation.navigation_id;
     if (chain.has_value() && chain->declined_assignment.has_value())
-        m_declined_assignments.set(chain->declined_assignment->host_key, chain->declined_assignment->container);
+        m_declined_assignments.ensure(chain->declined_assignment->host_key).set(chain->declined_assignment->container);
     traversable().begin_navigation(move(navigation), move(initiator));
     if (chain.has_value()) {
         if (auto admitted = traversable().navigation_with_id(navigation_id))
@@ -6019,7 +6019,7 @@ struct DiscardedTabState {
     Optional<String> last_mute_extension_id;
     bool auto_discardable { true };
     // The user answered for the tab, which stays open.
-    HashMap<String, ContainerId> declined_assignments {};
+    HashMap<String, HashTable<ContainerId>> declined_assignments {};
 };
 
 }

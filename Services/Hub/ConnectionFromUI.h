@@ -55,8 +55,8 @@ public:
     // NB: These live in ConnectionFromUIContainers.cpp.
     static void create_container(String name, WebView::ContainerColor, WebView::ContainerIcon, bool is_isolated);
     static void update_container(WebView::Container);
-    static void set_site_assignment(String host_key, WebView::ContainerId, bool never_ask);
-    static void remove_site_assignment(String host_key);
+    static void set_site_assignment(String host_key, Optional<String> path, WebView::ContainerId, bool never_ask);
+    static void remove_site_assignment(String host_key, Optional<String> path);
     static void remove_container(WebView::ContainerId);
     static void clear_container_data(WebView::ContainerId);
     static void container_views_kept_open(u64 request_id);

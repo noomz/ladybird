@@ -144,6 +144,86 @@ TEST_CASE(v12_most_specific_assignment_wins_in_any_order)
     EXPECT_EQ(rule_for({ { "*.example.com"sv, "example.com"sv } }, "https://example.com/"sv), "example.com"sv);
 }
 
+static Optional<String> path_of(StringView input)
+{
+    return MUST(WebView::parse_assignment_path(input));
+}
+
+TEST_CASE(v12_parse_assignment_path)
+{
+    for (auto input : { "/"sv, "//"sv, "/."sv, "/a/.."sv, "/a/%2e%2e/"sv })
+        EXPECT(!path_of(input).has_value());
+    for (auto input : { "/opendream"sv, "/opendream/"sv, "/opendream//"sv, "/opendream/."sv, "/a/../opendream"sv, "/opendream\\"sv })
+        EXPECT_EQ(path_of(input), "/opendream"sv);
+    EXPECT_EQ(path_of("/OpenDream/a b"sv), "/OpenDream/a%20b"sv);
+    EXPECT_EQ(path_of("/caf\xc3\xa9"sv), "/caf%C3%A9"sv);
+    EXPECT_EQ(path_of("/a//b"sv), "/a//b"sv);
+
+    for (auto input : { ""sv, "opendream"sv, "/a?b"sv, "/a#b"sv, "/a/*"sv, "/*"sv })
+        EXPECT(WebView::parse_assignment_path(input).is_error());
+
+    // A path that changed when it is read back would make the containers file malformed.
+    for (auto input : { "/foo//"sv, "/foo/."sv, "/foo\\"sv, "/\xc3\xa9"sv, "/a b"sv, "/a%2Fb/"sv, "/a//.."sv, "//a"sv, "/a/ "sv, "/%"sv }) {
+        auto path = path_of(input);
+        VERIFY(path.has_value());
+        EXPECT_EQ(path_of(*path), path);
+    }
+}
+
+struct Rule {
+    StringView host_key;
+    StringView path;
+};
+
+static Optional<String> site_for(Vector<Rule> const& rules, StringView url)
+{
+    Vector<SiteAssignment> assignments;
+    for (auto const& rule : rules) {
+        SiteAssignment assignment { MUST(String::from_utf8(rule.host_key)), WebView::ContainerId::generate(), false };
+        if (!rule.path.is_empty())
+            assignment.path = MUST(String::from_utf8(rule.path));
+        assignments.append(move(assignment));
+    }
+    auto assignment = WebView::assignment_for_url(assignments, *URL::Parser::basic_parse(url));
+    if (!assignment.has_value())
+        return {};
+    return assignment->site();
+}
+
+TEST_CASE(v12_path_matches_whole_segments)
+{
+    Vector<Rule> rules { { "github.com"sv, "/opendream"sv } };
+    for (auto url : { "https://github.com/opendream"sv, "https://github.com/opendream/"sv, "https://github.com/opendream/repo/issues"sv,
+             "https://github.com/opendream?tab=repositories"sv, "https://github.com/opendream#top"sv, "https://github.com/x/../opendream"sv })
+        EXPECT_EQ(site_for(rules, url), "github.com/opendream"sv);
+    for (auto url : { "https://github.com/"sv, "https://github.com/opendream-labs"sv, "https://github.com/Opendream"sv, "https://github.com/login"sv,
+             "https://github.com/x/opendream"sv, "https://github.com/?/opendream"sv, "https://github.com:8443/opendream"sv, "https://gist.github.com/opendream"sv })
+        EXPECT(!site_for(rules, url).has_value());
+
+    rules = { { "example.com"sv, "/caf%C3%A9"sv } };
+    EXPECT_EQ(site_for(rules, "https://example.com/caf\xc3\xa9/menu"sv), "example.com/caf%C3%A9"sv);
+}
+
+TEST_CASE(v12_host_then_longest_path_wins_in_any_order)
+{
+    Vector<Rule> rules {
+        { "a.example.com"sv, "/x"sv },
+        { "a.example.com"sv, "/x/y"sv },
+        { "b.example.com"sv, ""sv },
+        { "*.example.com"sv, "/x/y/z"sv },
+        { "*.example.com"sv, ""sv },
+    };
+    for (size_t i = 0; i < 2; ++i) {
+        EXPECT_EQ(site_for(rules, "https://a.example.com/x/y/z"sv), "a.example.com/x/y"sv);
+        EXPECT_EQ(site_for(rules, "https://a.example.com/x/z"sv), "a.example.com/x"sv);
+        // A path that does not match leaves the page to a wildcard.
+        EXPECT_EQ(site_for(rules, "https://a.example.com/login"sv), "*.example.com"sv);
+        EXPECT_EQ(site_for(rules, "https://b.example.com/x/y/z"sv), "b.example.com"sv);
+        EXPECT_EQ(site_for(rules, "https://c.example.com/x/y/z"sv), "*.example.com/x/y/z"sv);
+        rules.reverse();
+    }
+}
+
 TEST_CASE(v12_site_assignment_json_round_trip)
 {
     SiteAssignment assignment {
@@ -158,6 +238,11 @@ TEST_CASE(v12_site_assignment_json_round_trip)
     assignment.host_key = "*.example.com:8443"_string;
     parsed = TRY_OR_FAIL(SiteAssignment::from_json(assignment.to_json()));
     EXPECT_EQ(parsed, assignment);
+    EXPECT(!assignment.to_json().has("path"sv));
+
+    assignment.path = "/team"_string;
+    parsed = TRY_OR_FAIL(SiteAssignment::from_json(assignment.to_json()));
+    EXPECT_EQ(parsed, assignment);
 }
 
 static bool parses(StringView json)
@@ -168,6 +253,13 @@ static bool parses(StringView json)
 
 TEST_CASE(v12_site_assignment_json_is_strict)
 {
+    auto parses_path = [](StringView path) {
+        return parses(MUST(String::formatted(R"({{ "host_key": "example.com", "path": {}, "container": "0f8fad5b-d9cb-469f-a165-70867728950e", "never_ask": false }})", path)));
+    };
+    EXPECT(parses_path(R"("/team")"sv));
+    for (auto path : { "null"sv, "1"sv, R"("")"sv, R"("/")"sv, R"("team")"sv, R"("/team/")"sv, R"("/a b")"sv, R"("/a?b")"sv, R"("/a/../b")"sv })
+        EXPECT(!parses_path(path));
+
     EXPECT(parses(R"({ "host_key": "example.com", "container": "0f8fad5b-d9cb-469f-a165-70867728950e", "never_ask": false })"sv));
 
     EXPECT(!parses(R"({ "container": "0f8fad5b-d9cb-469f-a165-70867728950e", "never_ask": false })"sv));

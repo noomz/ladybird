@@ -68,6 +68,7 @@ TEST_CASE(hub_ipc_containers_changed_carries_containers_and_sites)
     Vector<WebView::SiteAssignment> assignments {
         { .host_key = "work.example.test"_string, .container = containers.last().id, .never_ask = true },
         { .host_key = "[::1]:8080"_string, .container = containers.first().id, .never_ask = false },
+        { .host_key = "work.example.test"_string, .container = containers.first().id, .never_ask = false, .path = "/team"_string },
     };
 
     using Message = Messages::HubClient::ContainersChanged;
@@ -91,13 +92,15 @@ TEST_CASE(hub_ipc_container_changes_reach_the_hub)
     auto updated = receive_as<UpdateContainer, HubServerEndpoint>(bytes_of(MUST(UpdateContainer::static_encode(container))));
     EXPECT(updated->container() == container);
 
-    auto assigned = receive_as<SetSiteAssignment, HubServerEndpoint>(bytes_of(MUST(SetSiteAssignment::static_encode("work.example.test"_string, container.id, true))));
+    auto assigned = receive_as<SetSiteAssignment, HubServerEndpoint>(bytes_of(MUST(SetSiteAssignment::static_encode("work.example.test"_string, "/team"_string, container.id, true))));
     EXPECT_EQ(assigned->host_key(), "work.example.test"sv);
+    EXPECT_EQ(assigned->path(), "/team"sv);
     EXPECT(assigned->container_id() == container.id);
     EXPECT(assigned->never_ask());
 
-    auto unassigned = receive_as<RemoveSiteAssignment, HubServerEndpoint>(bytes_of(MUST(RemoveSiteAssignment::static_encode("work.example.test"_string))));
+    auto unassigned = receive_as<RemoveSiteAssignment, HubServerEndpoint>(bytes_of(MUST(RemoveSiteAssignment::static_encode("work.example.test"_string, Optional<String> {}))));
     EXPECT_EQ(unassigned->host_key(), "work.example.test"sv);
+    EXPECT(!unassigned->path().has_value());
 }
 
 TEST_CASE(hub_ipc_container_removal_closes_tabs_and_reports_back)

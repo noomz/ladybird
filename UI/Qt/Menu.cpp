@@ -117,31 +117,37 @@ void populate_container_site_menu(QMenu& menu, WebView::Container const& contain
     if (!host_key.has_value())
         return;
 
-    auto rule_for_this_container = [page_url, id = container.id]() -> Optional<String> {
-        auto assignment = WebView::assignment_for_url(RemoteContainers::the().state_for(WebView::IsPrivate::No).site_assignments, page_url);
-        if (!assignment.has_value() || assignment->container != id)
-            return {};
-        return assignment->host_key;
+    auto is_whole_site = [host_key = *host_key](WebView::SiteAssignment const& assignment) {
+        return assignment.host_key == host_key && !assignment.path.has_value();
+    };
+    auto rule_for_this_container = [page_url, is_whole_site, id = container.id]() -> Optional<WebView::SiteAssignment> {
+        auto const& assignments = RemoteContainers::the().state_for(WebView::IsPrivate::No).site_assignments;
+        auto rule = WebView::assignment_for_url(assignments, page_url);
+        if (rule.has_value() && rule->container == id)
+            return rule;
+        // NB: The site may be assigned here while another container has the path of this page.
+        return assignments.first_matching([&](auto const& assignment) { return assignment.container == id && is_whole_site(assignment); }).copy();
     };
     auto rule = rule_for_this_container();
     action->setChecked(rule.has_value());
 
-    // NB: A wildcard covers more than the site of this page, so it is only changed in about:containers.
-    if (rule.has_value() && WebView::is_wildcard_host_key(*rule)) {
-        action->setText(escape_ampersands(QString("Opens in %1: %2").arg(qstring_from_ak_string(container.name), qstring_from_ak_string(*rule))));
+    // NB: A wildcard or a path covers something other than the site of this page, so it is only changed in
+    //     about:containers.
+    if (rule.has_value() && !is_whole_site(*rule)) {
+        action->setText(escape_ampersands(QString("Opens in %1: %2").arg(qstring_from_ak_string(container.name), qstring_from_ak_string(rule->site()))));
         action->setEnabled(false);
         return;
     }
 
     // NB: The containers and their sites may have changed while the menu was open.
-    QObject::connect(action, &QAction::triggered, action, [host_key = *host_key, id = container.id, rule_for_this_container](bool assign) {
+    QObject::connect(action, &QAction::triggered, action, [host_key = *host_key, id = container.id, is_whole_site, rule_for_this_container](bool assign) {
         auto rule = rule_for_this_container();
         if (assign == rule.has_value() || !RemoteContainers::the().container_for(id).has_value())
             return;
         if (assign)
-            HubConnection::the().async_set_site_assignment(host_key, id, false);
-        else if (rule == host_key)
-            HubConnection::the().async_remove_site_assignment(host_key);
+            HubConnection::the().async_set_site_assignment(host_key, {}, id, false);
+        else if (is_whole_site(*rule))
+            HubConnection::the().async_remove_site_assignment(host_key, {});
     });
 }
 

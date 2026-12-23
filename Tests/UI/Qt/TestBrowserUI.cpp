@@ -852,7 +852,7 @@ TEST_CASE(v24_link_menu_opens_in_the_chosen_container_in_the_background)
     auto url = URL::Parser::basic_parse("http://127.0.0.1:1/link"sv).release_value();
     auto& hub = HubConnection::the();
     WebView::SiteAssignment assignment { .host_key = "127.0.0.1:1"_string, .container = containers.first().id, .never_ask = true };
-    hub.async_set_site_assignment(assignment.host_key, assignment.container, true);
+    hub.async_set_site_assignment(assignment.host_key, {}, assignment.container, true);
     VERIFY(QTest::qWaitFor([&] { return window.container_state().site_assignments.contains_slow(assignment); }));
     WebView::SessionKey chosen { containers.last().id };
     choose_from_menu_of_link_in_page(window, url, [](QMenu& page_menu) {
@@ -868,7 +868,7 @@ TEST_CASE(v24_link_menu_opens_in_the_chosen_container_in_the_background)
     EXPECT(session_in_hub(tab) == chosen);
     EXPECT(QTest::qWaitFor([&] { return window.view().url() == url && !window.view().is_loading(); }));
     EXPECT(session_in_hub(*window.current_tab()) == chosen);
-    hub.async_remove_site_assignment(assignment.host_key);
+    hub.async_remove_site_assignment(assignment.host_key, {});
     EXPECT(QTest::qWaitFor([&] { return !window.container_state().site_assignments.contains_slow(assignment); }));
 }
 
@@ -1165,7 +1165,7 @@ TEST_CASE(v12_container_label_menu_assigns_the_site_of_the_page_and_takes_it_bac
     EXPECT(!container_site_action(tab).isChecked());
 
     // A site that opens in another container moves to this one. The page is open already, so nothing asks.
-    hub.async_set_site_assignment(assignment.host_key, containers.last().id, true);
+    hub.async_set_site_assignment(assignment.host_key, {}, containers.last().id, true);
     VERIFY(QTest::qWaitFor([&] { return assignments().size() == 1; }));
     auto& reassign = container_site_action(tab);
     EXPECT(!reassign.isChecked());
@@ -1180,7 +1180,7 @@ TEST_CASE(v12_container_label_menu_assigns_the_site_of_the_page_and_takes_it_bac
     EXPECT(read_only.isChecked());
     RemoteContainers::the().set_state(state.containers, state.site_assignments, false);
 
-    hub.async_remove_site_assignment(assignment.host_key);
+    hub.async_remove_site_assignment(assignment.host_key, {});
     hub.async_update_container(containers.first());
     EXPECT(QTest::qWaitFor([&] { return assignments().is_empty() && window.container_state().containers == containers; }));
 }
@@ -1202,7 +1202,7 @@ TEST_CASE(v12_container_label_menu_names_the_wildcard_that_covers_the_page)
     VERIFY(QTest::qWaitFor([&] { return tab.view().url() == url && !tab.view().is_loading(); }));
 
     auto wildcard = "*.site.localhost:1"_string;
-    hub.async_set_site_assignment(wildcard, container.id, true);
+    hub.async_set_site_assignment(wildcard, {}, container.id, true);
     VERIFY(QTest::qWaitFor([&] { return assignments().size() == 1; }));
     auto& covered = container_site_action(tab);
     EXPECT(covered.isChecked());
@@ -1210,7 +1210,7 @@ TEST_CASE(v12_container_label_menu_names_the_wildcard_that_covers_the_page)
     EXPECT(covered.text() == QString("Opens in %1: *.site.localhost:1").arg(qstring_from_ak_string(container.name)));
 
     // The wildcard of another container leaves this site free to be assigned here.
-    hub.async_set_site_assignment(wildcard, containers.last().id, true);
+    hub.async_set_site_assignment(wildcard, {}, containers.last().id, true);
     VERIFY(QTest::qWaitFor([&] { return assignments().first().container == containers.last().id; }));
     auto& assign = container_site_action(tab);
     EXPECT(!assign.isChecked());
@@ -1225,7 +1225,59 @@ TEST_CASE(v12_container_label_menu_names_the_wildcard_that_covers_the_page)
     EXPECT(QTest::qWaitFor([&] { return assignments().size() == 1; }));
     EXPECT(assignments().first().host_key == wildcard);
 
-    hub.async_remove_site_assignment(wildcard);
+    hub.async_remove_site_assignment(wildcard, {});
+    EXPECT(QTest::qWaitFor([&] { return assignments().is_empty(); }));
+}
+
+TEST_CASE(v12_container_label_menu_names_the_path_that_covers_the_page)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto containers = window.container_state().containers;
+    VERIFY(containers.size() >= 2);
+    auto& hub = HubConnection::the();
+    auto assignments = [&]() -> auto const& { return window.container_state().site_assignments; };
+    EXPECT(assignments().is_empty());
+
+    auto const& container = containers.first();
+    window.open_new_tab(BrowserWindow::TabLocation::end(), container.id);
+    auto& tab = *window.current_tab();
+    auto open = [&](StringView url_string) {
+        auto url = URL::Parser::basic_parse(url_string).release_value();
+        tab.navigate(url);
+        VERIFY(QTest::qWaitFor([&] { return tab.view().url() == url && !tab.view().is_loading(); }));
+    };
+    auto host_key = "127.0.0.1:1"_string;
+    WebView::SiteAssignment whole_site { .host_key = host_key, .container = container.id, .never_ask = false };
+
+    hub.async_set_site_assignment(host_key, "/team/"_string, container.id, true);
+    VERIFY(QTest::qWaitFor([&] { return assignments().size() == 1; }));
+    open("http://127.0.0.1:1/team/page?query"sv);
+    auto& covered = container_site_action(tab);
+    EXPECT(covered.isChecked());
+    EXPECT(!covered.isEnabled());
+    EXPECT(covered.text() == QString("Opens in %1: 127.0.0.1:1/team").arg(qstring_from_ak_string(container.name)));
+
+    // The rest of the site is free to be assigned, which leaves the path alone.
+    open("http://127.0.0.1:1/login"sv);
+    auto& assign = container_site_action(tab);
+    EXPECT(!assign.isChecked());
+    EXPECT(assign.isEnabled());
+    assign.trigger();
+    EXPECT(QTest::qWaitFor([&] { return assignments().size() == 2; }));
+    EXPECT(assignments().last() == whole_site);
+
+    // Once another container has the path, the item still shows and removes the assignment of the whole site.
+    open("http://127.0.0.1:1/team"sv);
+    hub.async_set_site_assignment(host_key, "/team"_string, containers.last().id, true);
+    VERIFY(QTest::qWaitFor([&] { return assignments().first().container == containers.last().id; }));
+    auto& unassign = container_site_action(tab);
+    EXPECT(unassign.isChecked());
+    EXPECT(unassign.isEnabled());
+    unassign.trigger();
+    EXPECT(QTest::qWaitFor([&] { return assignments().size() == 1; }));
+    EXPECT(assignments().first().path == "/team"sv);
+
+    hub.async_remove_site_assignment(host_key, "/team"_string);
     EXPECT(QTest::qWaitFor([&] { return assignments().is_empty(); }));
 }
 
@@ -1307,7 +1359,7 @@ TEST_CASE(v5_v11_assigned_navigation_reopens_only_the_target_url_in_a_fresh_view
     auto id = window.container_state().containers.first().id;
     auto& hub = HubConnection::the();
     WebView::SiteAssignment assignment { .host_key = "127.0.0.1:1"_string, .container = id, .never_ask = true };
-    hub.async_set_site_assignment(assignment.host_key, id, true);
+    hub.async_set_site_assignment(assignment.host_key, {}, id, true);
     VERIFY(QTest::qWaitFor([&] { return window.container_state().site_assignments.contains_slow(assignment); }));
 
     auto first = URL::Parser::basic_parse("http://127.0.0.1:7/first"sv).release_value();
@@ -1334,7 +1386,7 @@ TEST_CASE(v5_v11_assigned_navigation_reopens_only_the_target_url_in_a_fresh_view
     VERIFY(QTest::qWaitFor([&] { return window.view().url() == next && !window.view().is_loading(); }));
     EXPECT(session_in_hub(*window.current_tab()) == WebView::SessionKey { id });
 
-    hub.async_remove_site_assignment(assignment.host_key);
+    hub.async_remove_site_assignment(assignment.host_key, {});
     EXPECT(QTest::qWaitFor([&] { return !window.container_state().site_assignments.contains_slow(assignment); }));
 }
 
@@ -1379,7 +1431,7 @@ TEST_CASE(v20_v24_confirm_page_replaces_the_tab_only_with_the_answer)
     VERIFY(containers.size() >= 2);
     auto& hub = HubConnection::the();
     WebView::SiteAssignment assignment { .host_key = "127.0.0.1:1"_string, .container = containers.first().id, .never_ask = false };
-    hub.async_set_site_assignment(assignment.host_key, assignment.container, false);
+    hub.async_set_site_assignment(assignment.host_key, {}, assignment.container, false);
     VERIFY(QTest::qWaitFor([&] { return window.container_state().site_assignments.contains_slow(assignment); }));
 
     auto target = URL::Parser::basic_parse("http://127.0.0.1:1/confirmed?query"sv).release_value();
@@ -1420,7 +1472,7 @@ TEST_CASE(v20_v24_confirm_page_replaces_the_tab_only_with_the_answer)
     EXPECT(session_in_hub(*window.current_tab()) == WebView::SessionKey { WebView::DefaultSession {} });
     EXPECT(window.container_state().site_assignments.contains_slow(assignment));
 
-    hub.async_remove_site_assignment(assignment.host_key);
+    hub.async_remove_site_assignment(assignment.host_key, {});
     EXPECT(QTest::qWaitFor([&] { return !window.container_state().site_assignments.contains_slow(assignment); }));
 }
 
@@ -1431,7 +1483,7 @@ TEST_CASE(v10_private_tabs_stay_private_when_a_site_is_assigned)
     auto id = regular.container_state().containers.first().id;
     WebView::SiteAssignment assignment { .host_key = "127.0.0.1:1"_string, .container = id, .never_ask = true };
     auto& hub = HubConnection::the();
-    hub.async_set_site_assignment(assignment.host_key, assignment.container, assignment.never_ask);
+    hub.async_set_site_assignment(assignment.host_key, {}, assignment.container, assignment.never_ask);
     EXPECT(QTest::qWaitFor([&] { return regular.container_state().site_assignments.contains_slow(assignment); }));
     EXPECT(window.container_state().containers.is_empty());
     EXPECT(window.container_state().site_assignments.is_empty());
@@ -1455,7 +1507,7 @@ TEST_CASE(v10_private_tabs_stay_private_when_a_site_is_assigned)
     window.duplicate_tab(*window.current_tab(), Web::HTML::ActivateTab::Yes);
     EXPECT(session_in_hub(*window.current_tab()) == private_session);
 
-    hub.async_remove_site_assignment(assignment.host_key);
+    hub.async_remove_site_assignment(assignment.host_key, {});
     EXPECT(QTest::qWaitFor([&] { return !regular.container_state().site_assignments.contains_slow(assignment); }));
 }
 

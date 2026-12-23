@@ -34,16 +34,16 @@ void ConnectionFromUI::update_container(WebView::Container container)
         warnln("Unable to update container {}: {}", container.id, result.error());
 }
 
-void ConnectionFromUI::set_site_assignment(String host_key, WebView::ContainerId container_id, bool never_ask)
+void ConnectionFromUI::set_site_assignment(String host_key, Optional<String> path, WebView::ContainerId container_id, bool never_ask)
 {
-    if (auto result = Application::set_assignment(host_key, container_id, never_ask); result.is_error())
-        warnln("Unable to assign {} to container {}: {}", host_key, container_id, result.error());
+    if (auto result = Application::set_assignment(host_key, container_id, never_ask, path); result.is_error())
+        warnln("Unable to assign {}{} to container {}: {}", host_key, path.value_or({}), container_id, result.error());
 }
 
-void ConnectionFromUI::remove_site_assignment(String host_key)
+void ConnectionFromUI::remove_site_assignment(String host_key, Optional<String> path)
 {
-    if (auto result = Application::remove_assignment(host_key); result.is_error())
-        warnln("Unable to remove the container assignment of {}: {}", host_key, result.error());
+    if (auto result = Application::remove_assignment(host_key, path); result.is_error())
+        warnln("Unable to remove the container assignment of {}{}: {}", host_key, path.value_or({}), result.error());
 }
 
 static String describe(Error const& error)

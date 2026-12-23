@@ -19,6 +19,12 @@ bool ContainerNavigation::may_reopen_in(SessionKey const& target) const
     return reopened_in.size() < 5 && !reopened_in.contains_slow(target);
 }
 
+static bool keeps_url_by_path(SessionKey const& current, URL::URL const& url)
+{
+    auto const* id = current.get_pointer<ContainerId>();
+    return id && path_assignment_keeps_url(Application::site_assignments(), *id, url);
+}
+
 Optional<SiteAssignment> ContainerNavigation::assignment_to_follow(SessionKey const& current, URL::URL const& url, StringView method, bool has_body) const
 {
     if (!may_change_session(current, method, has_body))
@@ -28,7 +34,7 @@ Optional<SiteAssignment> ContainerNavigation::assignment_to_follow(SessionKey co
     if (!assignment.has_value() || current == SessionKey { assignment->container })
         return {};
 
-    if (!may_reopen_in(assignment->container))
+    if (!may_reopen_in(assignment->container) || keeps_url_by_path(current, url))
         return {};
     return assignment;
 }
@@ -41,6 +47,8 @@ bool ContainerNavigation::leaves_isolated_container(SessionKey const& current, U
 
     // NB: The browser's own pages, such as the one that asks about a site, belong to no site and stay.
     if (!url.scheme().is_one_of("http"sv, "https"sv) || Application::assignment_for(url).has_value())
+        return false;
+    if (keeps_url_by_path(current, url))
         return false;
 
     auto containers = Application::containers();

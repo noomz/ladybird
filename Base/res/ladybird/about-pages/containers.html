@@ -236,16 +236,17 @@
             <h2 id="sites-title" dir="auto"></h2>
             <h3>Assigned sites</h3>
             <p class="description">
-                Adding a site moves it from any other container. Start with <code>*.</code> to include all subdomains. If
-                several entries match a site, the most specific one applies.
+                Adding a site moves it from any other container. Start with <code>*.</code> to include all subdomains. Add
+                a path to include only that part of a site. If several entries match a page, the most specific one
+                applies.
             </p>
             <form id="add-site">
-                <label for="host">Host and optional port</label>
+                <label for="host">Host, with optional port and path</label>
                 <div class="heading">
                     <input
                         id="host"
                         type="text"
-                        placeholder="example.com, example.com:8443, or *.example.com"
+                        placeholder="example.com, *.example.com, or example.com/path"
                         required
                         autofocus
                         spellcheck="false"
@@ -352,12 +353,12 @@
             function renderSites(container) {
                 document.querySelector("#sites-title").textContent = `Sites and Permissions for ${container.name}`;
                 assigned.replaceChildren();
-                for (const { container: id, host_key, never_ask } of assignments) {
+                for (const { container: id, host_key, path, never_ask } of assignments) {
                     if (id !== sitesId) continue;
                     const description = never_ask ? "Open without asking" : "Ask before opening";
                     assigned.append(
-                        siteRow(host_key, description, "Remove", () => {
-                            ladybird.sendMessage("removeContainerSite", { id: sitesId, host_key });
+                        siteRow(host_key + (path ?? ""), description, "Remove", () => {
+                            ladybird.sendMessage("removeContainerSite", { id: sitesId, host_key, path });
                         })
                     );
                 }
@@ -395,9 +396,12 @@
 
             addSite.onsubmit = event => {
                 event.preventDefault();
+                const site = host.value.trim();
+                const slash = site.indexOf("/");
                 ladybird.sendMessage("addContainerSite", {
                     id: sitesId,
-                    host_key: host.value.trim(),
+                    host_key: slash < 0 ? site : site.slice(0, slash),
+                    path: slash < 0 ? undefined : site.slice(slash),
                     never_ask: neverAsk.checked,
                 });
             };
@@ -580,7 +584,7 @@
                 } else if (name === "containerSiteAdded") {
                     siteError.textContent = data
                         ? ""
-                        : "Could not add the site. Enter a host such as example.com or *.example.com, without a scheme or path. A wildcard cannot cover a public suffix such as *.com or *.co.uk.";
+                        : "Could not add the site. Enter a host such as example.com or *.example.com, without a scheme. A path such as example.com/path cannot contain ?, #, or *. A wildcard cannot cover a public suffix such as *.com or *.co.uk.";
                     if (data) addSite.reset();
                     host.focus();
                 } else if (name === "containerSiteRemoved") {

@@ -1423,7 +1423,7 @@ protected:
 
     Optional<CertificateWarning> m_certificate_warning;
     // The container of each site that the user chose not to use in this tab, by host key.
-    HashMap<String, ContainerId> m_declined_assignments;
+    HashMap<String, HashTable<ContainerId>> m_declined_assignments;
     Optional<Web::HTML::CrossProcessId> m_error_document_to_retry_after_certificate_settings_change;
     Optional<BrowsingSession::CertificateException> m_declined_certificate;
 

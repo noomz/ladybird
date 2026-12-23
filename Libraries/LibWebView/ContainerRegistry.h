@@ -87,8 +87,8 @@ public:
     ErrorOr<void> move_container(ContainerId const&, size_t index);
 
     // A host key has at most one assignment. Assigning it again replaces the assignment where it is in the list.
-    ErrorOr<void> set_assignment(StringView host_key, ContainerId const&, bool never_ask);
-    ErrorOr<void> remove_assignment(StringView host_key, Optional<ContainerId> expected_container = {});
+    ErrorOr<void> set_assignment(StringView host_key, ContainerId const&, bool never_ask, Optional<String> const& path = {});
+    ErrorOr<void> remove_assignment(StringView host_key, Optional<String> const& path = {}, Optional<ContainerId> expected_container = {});
 
     // A container that is being deleted cannot have its data cleared.
     ErrorOr<void> mark_pending_clear(ContainerId const&);

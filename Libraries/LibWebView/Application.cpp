@@ -2293,14 +2293,14 @@ Optional<SiteAssignment> Application::assignment_for(URL::URL const& url)
     return the().m_container_sessions->registry().assignment_for(url);
 }
 
-ErrorOr<void> Application::set_assignment(StringView host_key, ContainerId const& container, bool never_ask)
+ErrorOr<void> Application::set_assignment(StringView host_key, ContainerId const& container, bool never_ask, Optional<String> const& path)
 {
-    return the().m_container_sessions->registry().set_assignment(host_key, container, never_ask);
+    return the().m_container_sessions->registry().set_assignment(host_key, container, never_ask, path);
 }
 
-ErrorOr<void> Application::remove_assignment(StringView host_key, Optional<ContainerId> expected_container)
+ErrorOr<void> Application::remove_assignment(StringView host_key, Optional<String> const& path, Optional<ContainerId> expected_container)
 {
-    return the().m_container_sessions->registry().remove_assignment(host_key, move(expected_container));
+    return the().m_container_sessions->registry().remove_assignment(host_key, path, move(expected_container));
 }
 
 bool Application::containers_are_read_only()

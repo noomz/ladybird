@@ -257,6 +257,101 @@ TEST_CASE(v16_redirect_loop_through_an_isolated_container_is_bounded)
     EXPECT(view->session_key() == SessionKey { isolated });
 }
 
+TEST_CASE(v12_path_container_keeps_rest_of_its_host)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerNavigation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto work = TRY_OR_FAIL(Application::create_container("Isolated"_string, WebView::ContainerColor::Red, WebView::ContainerIcon::Fence, true)).id;
+    auto containers = Application::containers();
+    auto personal = containers[0].id;
+    auto bank = containers[1].id;
+    auto parse = [](StringView url) { return URL::Parser::basic_parse(url).release_value(); };
+    auto login = parse("https://site.example.test/login"sv);
+    ContainerNavigation chain;
+    auto stays = [&](SessionKey const& current, URL::URL const& url) {
+        return !target_of(chain, current, url, "GET"sv, false).has_value() && !chain.leaves_isolated_container(current, url, "GET"sv, false);
+    };
+
+    // Isolated mode sends a site away until the container has a path of its host.
+    EXPECT(!stays(work, login));
+    for (auto host_key : { "site.example.test"sv, "*.example.test"sv }) {
+        TRY_OR_FAIL(Application::set_assignment(host_key, work, true, "/team"_string));
+        EXPECT(stays(work, login));
+        EXPECT(!stays(work, parse("https://site.example.test:8443/login"sv)));
+        EXPECT(!stays(work, parse("https://example.org/login"sv)));
+
+        // It also outranks an assignment of the whole host or of a wildcard, but only in that container.
+        for (auto whole : { "site.example.test"sv, "*.example.test"sv }) {
+            TRY_OR_FAIL(Application::set_assignment(whole, personal, true));
+            EXPECT(stays(work, login));
+            EXPECT(target_of(chain, DefaultSession {}, login, "GET"sv, false) == personal);
+            EXPECT(target_of(chain, bank, login, "GET"sv, false) == personal);
+            EXPECT(target_of(chain, personal, parse("https://site.example.test/team/x"sv), "GET"sv, false) == (whole == host_key || host_key == "site.example.test"sv ? Optional<WebView::ContainerId> { work } : Optional<WebView::ContainerId> {}));
+            TRY_OR_FAIL(Application::remove_assignment(whole));
+        }
+
+        // The path of another container still opens there.
+        TRY_OR_FAIL(Application::set_assignment(host_key, bank, true, "/login"_string));
+        EXPECT(target_of(chain, work, login, "GET"sv, false) == bank);
+        TRY_OR_FAIL(Application::remove_assignment(host_key, "/login"_string));
+        TRY_OR_FAIL(Application::remove_assignment(host_key, "/team"_string));
+    }
+}
+
+TEST_CASE(v12_path_container_follows_its_site_to_the_sign_in_page)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerNavigation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto containers = Application::containers();
+    Test::PageServer server { [](StringView path) {
+        if (path == "/team"sv)
+            return Test::PageResponse { .status = "302 Found"sv, .headers = "Location: /login\r\n"sv };
+        return Test::PageResponse { .body = "<title>done</title>"sv };
+    } };
+    auto team = server.url("127.0.0.1"sv, "/team"sv);
+    auto login = server.url("127.0.0.1"sv, "/login"sv);
+    auto host_key = *WebView::host_key_for_url(team);
+    TRY_OR_FAIL(Application::set_assignment(host_key, containers[0].id, true));
+    TRY_OR_FAIL(Application::set_assignment(host_key, containers[1].id, true, "/team"_string));
+
+    auto view = HeadlessWebView::create(load_theme(), { 800, 600 }, containers[1].id);
+    bool reopened = false;
+    bool loaded = false;
+    view->on_reopen_in_container = [&](auto const&, auto const&, auto) { reopened = true; };
+    view->on_load_finish = [&](auto const& url) { loaded |= url == login; };
+    view->load_from_browser_ui(team);
+    Core::EventLoop::current().spin_until([&] { return loaded || reopened; });
+    EXPECT(loaded);
+    EXPECT(!reopened);
+}
+
+TEST_CASE(v12_path_is_not_followed_until_a_document_loads)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerNavigation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto id = Application::containers().first().id;
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = "<title>start</title>"sv }; } };
+    auto start = server.url("127.0.0.1"sv, "/start"sv);
+    auto team = server.url("127.0.0.1"sv, "/team"sv);
+    TRY_OR_FAIL(Application::set_assignment(*WebView::host_key_for_url(team), id, true, "/team"_string));
+
+    auto view = HeadlessWebView::create(load_theme(), { 800, 600 });
+    Optional<SessionKey> reopened_in;
+    bool loaded = false;
+    view->on_reopen_in_container = [&](auto const&, SessionKey const& key, auto) { reopened_in = key; };
+    view->on_load_finish = [&](auto const& url) { loaded |= url == start; };
+    view->load_from_browser_ui(start);
+    Core::EventLoop::current().spin_until([&] { return loaded || reopened_in.has_value(); });
+
+    view->run_javascript("history.pushState({}, '', '/team'); document.title = 'pushed';"_string);
+    Core::EventLoop::current().spin_until([&] { return (view->title() == "pushed"sv && view->url() == team) || reopened_in.has_value(); });
+    EXPECT(!reopened_in.has_value());
+
+    view->reload();
+    Core::EventLoop::current().spin_until([&] { return reopened_in.has_value(); });
+    EXPECT(*reopened_in == SessionKey { id });
+}
+
 TEST_CASE(v12_post_and_body_preserving_redirects_stay_in_the_original_session)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerNavigation"sv };

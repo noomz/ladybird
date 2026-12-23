@@ -60,8 +60,8 @@ void ContainerConfirmUI::load_confirmation()
 
     JsonObject object;
     object.set("token"sv, *ContainerConfirmations::token_in(view->url()));
-    // Show the host only, to omit credentials, paths and queries.
-    object.set("host"sv, confirmation->assignment.host_key);
+    // Show the site as the user assigned it, to omit the credentials, path and query of the URL.
+    object.set("host"sv, confirmation->assignment.site());
     object.set("assigned"sv, container_to_show(confirmation->assignment.container));
     if (auto const* current = confirmation->session_key.get_pointer<ContainerId>())
         object.set("current"sv, container_to_show(*current));
