@@ -5648,6 +5648,7 @@ TEST_CASE(v30_container_tabs_move_live_to_a_new_window)
     new_window.activate_tab(1);
     EXPECT(a->is_loaded());
     EXPECT(session_in_hub(*a) == container);
+    EXPECT(QTest::qWaitFor([&] { return a->view().url() == unreachable_url("a"sv); }));
     EXPECT_EQ(new_window.current_tab(), a);
     EXPECT_EQ(window.current_tab(), other);
 
