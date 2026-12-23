@@ -620,6 +620,10 @@ void Tab::create_tab_context_menu()
         if (auto const* id = session_key().get_pointer<WebView::ContainerId>())
             m_window->hide_container_tabs(*id);
     });
+    auto* move_container_tabs_action = m_context_menu->addAction(QString {});
+    QObject::connect(move_container_tabs_action, &QAction::triggered, this, [this] {
+        m_window->move_container_tabs_to_new_window(*this);
+    });
     m_context_menu->addAction(copy_link_action);
     m_context_menu->addSeparator();
     m_context_menu->addAction(close_tab_action);
@@ -628,7 +632,7 @@ void Tab::create_tab_context_menu()
     m_context_menu->addSeparator();
     m_context_menu->addAction(Application::the().reopen_recently_closed_tab_action());
 
-    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [this, new_tab_action, reload_tab_action, close_following_tabs_action, mute_tab_action, unload_tab_action, move_to_new_window_action, reopen_in_container_menu, hide_container_tabs_action]() {
+    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [this, new_tab_action, reload_tab_action, close_following_tabs_action, mute_tab_action, unload_tab_action, move_to_new_window_action, reopen_in_container_menu, hide_container_tabs_action, move_container_tabs_action]() {
         auto is_horizontal = m_window->tab_widget().tab_bar()->tab_layout() == TabLayout::Horizontal;
         new_tab_action->setText(is_horizontal ? "New Tab to the &Right" : "New Tab &Below");
         close_following_tabs_action->setText(is_horizontal ? "Close Tabs to the R&ight" : "Close Tabs B&elow");
@@ -654,8 +658,11 @@ void Tab::create_tab_context_menu()
 
         auto container = RemoteContainers::the().container_for(session_key());
         hide_container_tabs_action->setVisible(container.has_value());
-        if (container.has_value())
+        move_container_tabs_action->setVisible(container.has_value() && m_window->nearest_tab_outside_of(session_key(), tab_index()).has_value());
+        if (container.has_value()) {
             hide_container_tabs_action->setText(escape_ampersands(QString("Hide %1 Tabs").arg(qstring_from_ak_string(container->name))));
+            move_container_tabs_action->setText(escape_ampersands(QString("Move %1 Tabs to New Window").arg(qstring_from_ak_string(container->name))));
+        }
 
         // The process hosting the tab exits only once every tab it hosts is unloaded, so those tabs go together. A
         // tab that the user sees, or one that can't be unloaded, keeps the process, so then unloading frees nothing.

@@ -32,6 +32,7 @@ add_library(ladybird_impl STATIC
     ChromeStyle.cpp
     CompositorLayersWindow.cpp
     ContainerAppearance.cpp
+    ContainerTabMove.cpp
     ContainerTabOrder.cpp
     ContextMenus.cpp
     CrashReportReviewWidget.cpp

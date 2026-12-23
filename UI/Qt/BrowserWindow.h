@@ -249,6 +249,10 @@ public:
     void hide_container_tabs(WebView::ContainerId);
     void show_hidden_container_tabs(WebView::ContainerId);
     void sort_tabs_by_container();
+    // Moves the tabs that this window has in the container of the tab, with their pages as they are.
+    void move_container_tabs_to_new_window(Tab&);
+    // The tab closest to the index that is in another session, if this window has one.
+    Optional<int> nearest_tab_outside_of(WebView::SessionKey const&, int index);
     void open_history_entry_in_new_tab(Tab&, int delta, Web::HTML::ActivateTab);
     void update_tab_audio_button(Tab&);
     // Opens a window's restored tabs, keeping the session rows the store re-adopted for them.

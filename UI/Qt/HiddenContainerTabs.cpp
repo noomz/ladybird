@@ -179,16 +179,7 @@ void BrowserWindow::hide_container_tabs(WebView::ContainerId container_id)
     if (tabs_to_close.size() == static_cast<size_t>(tab_count())) {
         open_new_tab();
     } else if (auto current = tab_index(m_current_tab); current >= 0 && is_hidden(current)) {
-        for (int distance = 1; distance < tab_count(); ++distance) {
-            if (auto next = current + distance; next < tab_count() && !is_hidden(next)) {
-                activate_tab(next);
-                break;
-            }
-            if (auto previous = current - distance; previous >= 0 && !is_hidden(previous)) {
-                activate_tab(previous);
-                break;
-            }
-        }
+        activate_tab(*nearest_tab_outside_of(session_key, current));
     }
     for (auto* tab : tabs_to_close)
         close_tab_without_keeping_it(tab_index(tab));

@@ -5577,3 +5577,137 @@ TEST_CASE(v29_tabs_are_sorted_by_container_with_the_pinned_ones_first)
     EXPECT_EQ(other_window.tab_at(2), other_first);
     EXPECT(sort_tabs_action(other_window));
 }
+
+static QAction* move_tabs_action(BrowserWindow& window, Tab& tab)
+{
+    auto* menu = tab.context_menu();
+    VERIFY(menu);
+    menu->popup(window.mapToGlobal(QPoint {}));
+    menu->hide();
+    for (auto* action : menu->actions()) {
+        if (action->isVisible() && action->text().startsWith("Move ") && action->text().endsWith(" Tabs to New Window"))
+            return action;
+    }
+    return nullptr;
+}
+
+TEST_CASE(v30_container_tabs_move_live_to_a_new_window)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto const containers = window.container_state().containers;
+    VERIFY(containers.size() >= 2);
+    WebView::SessionKey const container { containers[0].id };
+    auto add_tab = [](BrowserWindow& window, StringView path, WebView::SessionKey const& key) -> Tab* {
+        return &window.create_deferred_tab(unreachable_url(path), BrowserWindow::TabLocation::end(), key);
+    };
+    auto* blank = window.tab_at(0);
+    auto* a = add_tab(window, "a"sv, container);
+    auto* other = add_tab(window, "other"sv, WebView::SessionKey { containers[1].id });
+    auto* current = add_tab(window, "current"sv, container);
+    auto* b = add_tab(window, "b"sv, container);
+    auto* pinned_blank = add_tab(window, "pinned-default"sv, WebView::SessionKey { WebView::DefaultSession {} });
+    auto* pinned = add_tab(window, "pinned"sv, container);
+    window.pin_tab(*pinned_blank);
+    window.pin_tab(*pinned);
+    window.activate_tab(window.tab_index(current));
+    auto view_id = current->view().view_id();
+
+    auto& other_window = Application::the().new_window({ URL::about_blank() });
+    auto* elsewhere = add_tab(other_window, "elsewhere"sv, container);
+    auto closed_count = window.session().recently_closed_units(100).size();
+
+    EXPECT(!move_tabs_action(window, *blank));
+    auto* move = move_tabs_action(window, *a);
+    VERIFY(move);
+    EXPECT(unescape_ampersands(move->text()) == QString("Move %1 Tabs to New Window").arg(qstring_from_ak_string(containers[0].name)));
+    auto& new_window = window_opened_by(*move);
+
+    Array expected { pinned, a, current, b };
+    VERIFY(static_cast<size_t>(new_window.tab_count()) == expected.size());
+    for (size_t i = 0; i < expected.size(); ++i)
+        EXPECT_EQ(new_window.tab_at(static_cast<int>(i)), expected[i]);
+    EXPECT(new_window.isVisible());
+    EXPECT_EQ(new_window.pinned_tab_count(), 1);
+    EXPECT_EQ(new_window.current_tab(), current);
+    EXPECT_EQ(new_window.tab_widget().current_index(), 2);
+    EXPECT_EQ(current->view().view_id(), view_id);
+    EXPECT(session_in_hub(*current) == container);
+    for (auto* tab : { pinned, a, b })
+        EXPECT(!tab->is_loaded());
+
+    VERIFY(window.tab_count() == 3);
+    EXPECT_EQ(window.tab_at(0), pinned_blank);
+    EXPECT_EQ(window.tab_at(1), blank);
+    EXPECT_EQ(window.tab_at(2), other);
+    EXPECT_EQ(window.current_tab(), other);
+    EXPECT_EQ(other_window.tab_count(), 2);
+    EXPECT_EQ(other_window.tab_at(1), elsewhere);
+    EXPECT_EQ(window.session().recently_closed_units(100).size(), closed_count);
+
+    // A tab that moved before it loaded loads in its new window, still in its container.
+    new_window.activate_tab(1);
+    EXPECT(a->is_loaded());
+    EXPECT(session_in_hub(*a) == container);
+    EXPECT_EQ(new_window.current_tab(), a);
+    EXPECT_EQ(window.current_tab(), other);
+
+    // Every tab of the new window is in the container, so a move would change nothing.
+    EXPECT(!move_tabs_action(new_window, *a));
+    auto window_count = browser_windows().size();
+    new_window.move_container_tabs_to_new_window(*a);
+    EXPECT_EQ(new_window.tab_count(), 4);
+    EXPECT_EQ(browser_windows().size(), window_count);
+}
+
+TEST_CASE(v30_current_tab_that_stays_is_still_selected)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    auto* blank = window.tab_at(0);
+    auto* first = &window.create_deferred_tab(unreachable_url("first"sv), BrowserWindow::TabLocation::end(), container);
+    auto* second = &window.create_deferred_tab(unreachable_url("second"sv), BrowserWindow::TabLocation::end(), container);
+
+    auto* move = move_tabs_action(window, *second);
+    VERIFY(move);
+    auto& new_window = window_opened_by(*move);
+    EXPECT_EQ(window.tab_count(), 1);
+    EXPECT_EQ(window.current_tab(), blank);
+    VERIFY(new_window.tab_count() == 2);
+    EXPECT_EQ(new_window.tab_at(0), first);
+    EXPECT_EQ(new_window.tab_at(1), second);
+    EXPECT_EQ(new_window.current_tab(), second);
+    EXPECT(second->is_loaded());
+    EXPECT(!first->is_loaded());
+}
+
+TEST_CASE(v30_moving_loads_no_tab_that_waits)
+{
+    // The tab that takes the place of the current one depends on which side has a neighbor, so both orders count.
+    for (auto current_index : { 1, 2 }) {
+        auto& window = Application::the().new_window({ URL::about_blank() });
+        auto container = first_container(window);
+        window.create_deferred_tab(unreachable_url("first"sv), BrowserWindow::TabLocation::end(), container);
+        window.create_deferred_tab(unreachable_url("second"sv), BrowserWindow::TabLocation::end(), container);
+        window.activate_tab(current_index);
+        auto* waiting_tab = window.tab_at(3 - current_index);
+        VERIFY(!waiting_tab->is_loaded());
+
+        auto* move = move_tabs_action(window, *window.current_tab());
+        VERIFY(move);
+        auto& new_window = window_opened_by(*move);
+        EXPECT_EQ(new_window.tab_index(waiting_tab), 2 - current_index);
+        EXPECT(!waiting_tab->is_loaded());
+        EXPECT_EQ(window.tab_count(), 1);
+    }
+}
+
+TEST_CASE(v10_private_window_does_not_move_container_tabs)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+    window.open_new_tab();
+    auto window_count = browser_windows().size();
+    EXPECT(!move_tabs_action(window, *window.current_tab()));
+    window.move_container_tabs_to_new_window(*window.current_tab());
+    EXPECT_EQ(window.tab_count(), 2);
+    EXPECT_EQ(browser_windows().size(), window_count);
+}
