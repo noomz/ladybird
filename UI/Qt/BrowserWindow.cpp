@@ -1396,17 +1396,11 @@ void BrowserWindow::adopt_tab(Tab& tab, int index, Web::HTML::ActivateTab activa
     // A tab keeps its pin in its new window, inside that window's matching group.
     index = constrain_insertion_index(index, tab.is_pinned());
 
-    tab.set_window(*this);
-    m_tabs_container->insert_tab(index, &tab, "New Tab");
-    if (tab.is_loaded())
-        tab.view().finish_window_move();
+    // NB: An empty window selects the tab as it is inserted. The session store has to know by then that the tab is in this
+    //     window, or it takes the tab for the selected one of the window that it leaves.
     if (!m_session_window_id.has_value())
         register_window_with_session_store();
-    auto moved_tab_id = tab.session_tab_id();
-    initialize_tab(&tab);
-    tab_title_changed(index, tab.title());
-
-    if (moved_tab_id.has_value()) {
+    if (auto moved_tab_id = tab.session_tab_id(); moved_tab_id.has_value()) {
         if (m_session_window_id.has_value()) {
             SessionStore::TabMoved moved {
                 .tab_id = *moved_tab_id,
@@ -1414,7 +1408,6 @@ void BrowserWindow::adopt_tab(Tab& tab, int index, Web::HTML::ActivateTab activa
                 .ordinal = index,
             };
             session().tab_moved(AK::move(moved));
-            sync_session_tab_order();
         } else {
             // The source window's reported order no longer includes this tab; it must leave
             // tracking rather than stay mapped there.
@@ -1422,6 +1415,14 @@ void BrowserWindow::adopt_tab(Tab& tab, int index, Web::HTML::ActivateTab activa
             tab.clear_session_tab_id();
         }
     }
+
+    tab.set_window(*this);
+    m_tabs_container->insert_tab(index, &tab, "New Tab");
+    if (tab.is_loaded())
+        tab.view().finish_window_move();
+    initialize_tab(&tab);
+    tab_title_changed(index, tab.title());
+    sync_session_tab_order();
 
     if (tab.is_loaded()) {
         tab.view().set_device_pixel_ratio(m_screen_observer->device_pixel_ratio());

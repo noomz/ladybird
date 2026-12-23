@@ -192,6 +192,8 @@ public:
     // dirty, for the next flush to retry.
     ErrorOr<void> tab_pinned_changed(SessionTabId, bool pinned);
     void active_tab_changed(SessionTabId);
+    // Whether the tab is the one that its window selects when it is restored.
+    bool is_active_tab(SessionTabId) const;
     void application_quitting();
     void application_quit_aborted();
 

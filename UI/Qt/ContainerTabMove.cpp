@@ -62,13 +62,6 @@ void BrowserWindow::move_container_tabs_to_new_window(Tab& menu_tab)
         }
     }
 
-    // NB: The session store hears of the selection in the new window while it still has the tab in this one, and it then
-    //     forgets the selection of both as the tab moves.
-    for (auto* tab : { m_current_tab, window.current_tab() }) {
-        if (auto session_tab_id = tab->session_tab_id(); session_tab_id.has_value())
-            session().active_tab_changed(*session_tab_id);
-    }
-
     if (configuration.maximized == true)
         window.showMaximized();
     else

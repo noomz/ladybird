@@ -5640,6 +5640,8 @@ TEST_CASE(v30_container_tabs_move_live_to_a_new_window)
     EXPECT_EQ(window.tab_at(1), blank);
     EXPECT_EQ(window.tab_at(2), other);
     EXPECT_EQ(window.current_tab(), other);
+    for (auto* changed_window : { &window, &new_window })
+        EXPECT(changed_window->session().is_active_tab(*changed_window->current_tab()->session_tab_id()));
     EXPECT_EQ(other_window.tab_count(), 2);
     EXPECT_EQ(other_window.tab_at(1), elsewhere);
     EXPECT_EQ(window.session().recently_closed_units(100).size(), closed_count);
@@ -5699,6 +5701,51 @@ TEST_CASE(v30_moving_loads_no_tab_that_waits)
         EXPECT_EQ(new_window.tab_index(waiting_tab), 2 - current_index);
         EXPECT(!waiting_tab->is_loaded());
         EXPECT_EQ(window.tab_count(), 1);
+    }
+}
+
+static bool session_store_knows_the_current_tab(BrowserWindow& window)
+{
+    auto session_tab_id = window.current_tab()->session_tab_id();
+    return session_tab_id.has_value() && window.session().is_active_tab(*session_tab_id);
+}
+
+TEST_CASE(v32_tab_moved_to_a_new_window_leaves_the_selection_of_both_windows_saved)
+{
+    // The tab that moves is selected in one case, and in the background in the other.
+    for (int moved_index : { 1, 2 }) {
+        auto& window = Application::the().new_window({ URL::about_blank() });
+        window.open_new_tab();
+        window.open_new_tab();
+        VERIFY(window.tab_count() == 3);
+        window.activate_tab(2);
+        EXPECT(session_store_knows_the_current_tab(window));
+
+        auto* moved = window.tab_at(moved_index);
+        auto& new_window = window.detach_tab_to_new_window(moved_index, QPoint(200, 200));
+        EXPECT_EQ(new_window.current_tab(), moved);
+        EXPECT(session_store_knows_the_current_tab(new_window));
+        EXPECT(window.current_tab() != window.tab_at(0));
+        EXPECT(session_store_knows_the_current_tab(window));
+    }
+}
+
+TEST_CASE(v32_tab_moved_to_a_window_with_tabs_leaves_the_selection_of_both_windows_saved)
+{
+    for (auto activate_tab : { Web::HTML::ActivateTab::Yes, Web::HTML::ActivateTab::No }) {
+        auto& window = Application::the().new_window({ URL::about_blank() });
+        window.open_new_tab();
+        window.open_new_tab();
+        window.activate_tab(2);
+        auto& target = Application::the().new_window({ URL::about_blank() });
+        target.open_new_tab();
+        auto* selected_in_target = target.current_tab();
+
+        auto* moved = window.tab_at(2);
+        window.move_tab_to_window(2, target, 1, activate_tab);
+        EXPECT_EQ(target.current_tab(), activate_tab == Web::HTML::ActivateTab::Yes ? moved : selected_in_target);
+        EXPECT(session_store_knows_the_current_tab(target));
+        EXPECT(session_store_knows_the_current_tab(window));
     }
 }
 

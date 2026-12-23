@@ -2069,6 +2069,13 @@ void SessionStore::active_tab_changed(SessionTabId tab_id)
     m_transient_storage.set_active_tab(tab_id);
 }
 
+bool SessionStore::is_active_tab(SessionTabId tab_id) const
+{
+    auto const* tab = m_transient_storage.find_tab(tab_id);
+    auto const* window = tab ? m_transient_storage.find_window(tab->window_id) : nullptr;
+    return window && window->active_tab == tab_id;
+}
+
 void SessionStore::tab_order_changed(TabOrderChanged changed)
 {
     m_transient_storage.set_tab_order(changed.window_id, changed.ordered_tabs);
