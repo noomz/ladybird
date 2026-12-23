@@ -317,8 +317,9 @@ TEST_CASE(v31_webrtc_finds_no_addresses_in_a_container_with_a_proxy)
     auto direct = candidates_in(containers[1].id);
     set_proxy(containers[0].id, proxy_at(server));
     auto proxied = candidates_in(containers[0].id);
-    outln("WebRTC without a proxy: '{}', with one: '{}'", direct, proxied);
-    EXPECT(!proxied.starts_with("found"sv) || proxied == "found 0"sv);
+    // NB: How many addresses there are without a proxy depends on the machine.
+    EXPECT(direct.starts_with("found "sv));
+    EXPECT_EQ(proxied, "found 0"sv);
 }
 
 TEST_CASE(v31_new_proxy_ends_the_webrtc_helpers_of_its_container_alone)

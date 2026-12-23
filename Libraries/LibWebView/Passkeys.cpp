@@ -563,15 +563,19 @@ static bool listen_for_phone(FFI::WaitId wait)
     return true;
 }
 
-static bool open_tunnel(FFI::WaitId wait, FFI::FfiBytes url_string, FFI::FfiBytes subprotocol)
+// NB: The session of the tab that asks connects to the tunnel, so that it goes through the proxy of its container.
+static bool open_tunnel(FFI::RequestId request_id, FFI::WaitId wait, FFI::FfiBytes url_string, FFI::FfiBytes subprotocol)
 {
     auto connection = phone_connections().find(wait);
     if (connection == phone_connections().end())
         return false;
     connection->value.scanner->stop();
     auto url = URL::Parser::basic_parse(string_view(url_string));
-    auto client = Application::the().request_server_client();
-    if (!url.has_value() || client.is_error())
+    auto* view = view_to_ask_user_in(request_id);
+    if (!url.has_value() || !view)
+        return false;
+    auto client = Application::request_server_client(view->session());
+    if (client.is_error())
         return false;
 
     // NB: The tunnel service gets nothing that tells it who the user is: no cookies, and no origin of a page.
