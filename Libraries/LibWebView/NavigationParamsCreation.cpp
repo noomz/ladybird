@@ -330,7 +330,7 @@ void NavigationParamsCreation::create_navigation_params_from_a_srcdoc_resource()
 }
 
 // Whether the navigation ends here, as another view or the page that asks the user takes its URL.
-bool NavigationParamsCreation::follow_site_assignment()
+bool NavigationParamsCreation::continue_in_another_session()
 {
     if (!m_navigable.is_top_level_traversable() || m_navigable.active_browsing_context().opener_browsing_context())
         return false;
@@ -349,15 +349,20 @@ bool NavigationParamsCreation::follow_site_assignment()
             chain.chain_id = *id;
     }
 
-    auto assignment = chain.assignment_to_follow(view->session_key(), m_current_url, m_request->method(), !m_request->body().has<Empty>());
-    if (!assignment.has_value() || (!assignment->never_ask && view->has_declined(*assignment)))
+    auto has_body = !m_request->body().has<Empty>();
+    auto assignment = chain.assignment_to_follow(view->session_key(), m_current_url, m_request->method(), has_body);
+    if (assignment.has_value()) {
+        if (!assignment->never_ask && view->has_declined(*assignment))
+            return false;
+    } else if (!chain.leaves_isolated_container(view->session_key(), m_current_url, m_request->method(), has_body)) {
         return false;
+    }
 
     // A traversal may populate an entry without a navigation ID.
     if (chain.chain_id.is_empty())
         chain.chain_id = Utf16String::from_utf8(generate_random_uuid());
 
-    if (!assignment->never_ask) {
+    if (assignment.has_value() && !assignment->never_ask) {
         // NB: The page takes the place in the history that the navigation was to have. A reload or traversal has no
         //     such place of its own: the page replaces the entry it was for, if that is still the active one.
         auto replaces = m_population_request.navigation_id.has_value()
@@ -368,8 +373,11 @@ bool NavigationParamsCreation::follow_site_assignment()
         return true;
     }
 
-    chain.reopened_in.append(assignment->container);
-    view->on_reopen_in_container(m_current_url, assignment->container, move(chain));
+    SessionKey target = DefaultSession {};
+    if (assignment.has_value())
+        target = assignment->container;
+    chain.reopened_in.append(target);
+    view->on_reopen_in_container(m_current_url, target, move(chain));
     return true;
 }
 
@@ -408,7 +416,7 @@ void NavigationParamsCreation::fetch_the_next_response()
 
     // NB: Check the destination before both the initial fetch and each manual redirect. A redirected request
     //     still has its previous method and body here, so a POST cannot be replayed in a different session.
-    if (follow_site_assignment()) {
+    if (continue_in_another_session()) {
         cancel();
         auto result = null_navigation_population_result();
         result.was_canceled_by_embedder = true;

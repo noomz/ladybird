@@ -102,7 +102,7 @@ private:
     void continue_in_parallel();
     void create_navigation_params_from_a_srcdoc_resource();
     ErrorOr<void> create_navigation_params_by_fetching(RefPtr<Web::Fetch::Infrastructure::ClientContextSnapshot const> source_client_context);
-    bool follow_site_assignment();
+    bool continue_in_another_session();
     void fetch_the_next_response();
     void cancel_fetch();
     void handle_fetch(NonnullRefPtr<Web::Fetch::Infrastructure::Request> const&, Function<void(RefPtr<Web::Fetch::Infrastructure::Response>)> on_complete);

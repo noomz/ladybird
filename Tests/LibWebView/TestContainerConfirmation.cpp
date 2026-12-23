@@ -248,7 +248,7 @@ TEST_CASE(v24_assigned_answer_reopens_once_and_remembers_only_if_asked_to)
         auto const& reopening = tab->reopenings[0];
         EXPECT(reopening.url == sites.target);
         EXPECT(reopening.key == SessionKey { sites.container });
-        EXPECT(reopening.chain.reopened_in.contains_slow(sites.container));
+        EXPECT(reopening.chain.reopened_in.contains_slow(SessionKey { sites.container }));
         EXPECT(!reopening.chain.explicit_session);
 
         // A token answers once. The title comes after the answers on the same connection.
@@ -287,6 +287,29 @@ TEST_CASE(v24_opening_without_a_container_holds_for_the_new_tab)
     replacement->load_from_browser_ui(sites.next);
     replacement->wait_until_at(sites.next);
     EXPECT(replacement->reopenings.is_empty());
+}
+
+TEST_CASE(v24_staying_in_an_isolated_container_holds_for_the_site_only)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    Sites sites;
+    auto isolated = TRY_OR_FAIL(Application::create_container("Isolated"_string, WebView::ContainerColor::Red, WebView::ContainerIcon::Fence, true)).id;
+    auto tab = Tab::create(isolated);
+    tab->load_from_browser_ui(sites.target);
+    tab->wait_until_asked();
+    EXPECT(tab->reopenings.is_empty());
+    tab->answer("stay"sv);
+    tab->wait_until_at(sites.target);
+    tab->load_from_browser_ui(sites.next);
+    tab->wait_until_at(sites.next);
+    EXPECT(tab->reopenings.is_empty());
+
+    tab->load_from_browser_ui(sites.start);
+    Core::EventLoop::current().spin_until([&] { return !tab->reopenings.is_empty() || tab->is_at(sites.start); });
+    VERIFY(tab->reopenings.size() == 1);
+    EXPECT(tab->reopenings[0].url == sites.start);
+    EXPECT(tab->reopenings[0].key == SessionKey { DefaultSession {} });
 }
 
 TEST_CASE(v20_restored_tab_asks_again_and_keeps_its_history)

@@ -149,6 +149,107 @@ TEST_CASE(v16_redirect_loop_bounded)
     EXPECT(view->session_key() == SessionKey { containers[1].id });
 }
 
+TEST_CASE(v12_v24_isolated_container_keeps_only_its_own_sites)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerNavigation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto isolated = TRY_OR_FAIL(Application::create_container("Isolated"_string, WebView::ContainerColor::Red, WebView::ContainerIcon::Fence, true)).id;
+    auto other = Application::containers().first().id;
+    auto parse = [](StringView url) { return URL::Parser::basic_parse(url).release_value(); };
+    auto url = parse("https://example.test/"sv);
+    ContainerNavigation chain;
+
+    EXPECT(chain.leaves_isolated_container(isolated, url, "GET"sv, false));
+    EXPECT(chain.leaves_isolated_container(isolated, url, "HEAD"sv, false));
+    EXPECT(!chain.leaves_isolated_container(isolated, url, "POST"sv, false));
+    EXPECT(!chain.leaves_isolated_container(isolated, url, "GET"sv, true));
+    for (auto const& current : { SessionKey { other }, SessionKey { DefaultSession {} }, SessionKey { WebView::PrivateSession {} } })
+        EXPECT(!chain.leaves_isolated_container(current, url, "GET"sv, false));
+    for (auto page : { "about:blank"sv, "about:container-confirm?token=1"sv, "ftp://example.test/"sv, "data:text/html,"sv })
+        EXPECT(!chain.leaves_isolated_container(isolated, parse(page), "GET"sv, false));
+
+    ContainerNavigation chosen_by_user { .chain_id = {}, .explicit_session = true };
+    EXPECT(!chosen_by_user.leaves_isolated_container(isolated, url, "GET"sv, false));
+
+    ContainerNavigation has_been_in_default { .chain_id = {}, .reopened_in = { DefaultSession {} } };
+    EXPECT(!has_been_in_default.leaves_isolated_container(isolated, url, "GET"sv, false));
+    ContainerNavigation at_the_limit;
+    for (size_t i = 0; i < 5; ++i)
+        at_the_limit.reopened_in.append(WebView::ContainerId::generate());
+    EXPECT(!at_the_limit.leaves_isolated_container(isolated, url, "GET"sv, false));
+
+    // An assignment decides on its own, whether or not it is followed.
+    for (auto const& container : { isolated, other }) {
+        TRY_OR_FAIL(Application::set_assignment("example.test"sv, container, true));
+        EXPECT(!chain.leaves_isolated_container(isolated, url, "GET"sv, false));
+    }
+    EXPECT(target_of(chain, isolated, url, "GET"sv, false) == other);
+}
+
+TEST_CASE(v16_redirect_loop_through_an_isolated_container_is_bounded)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerNavigation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto isolated = TRY_OR_FAIL(Application::create_container("Isolated"_string, WebView::ContainerColor::Red, WebView::ContainerIcon::Fence, true)).id;
+    auto theme = load_theme();
+
+    // The unassigned site leaves the container, and the assigned one goes back to it. The second time, the unassigned
+    // site must stay.
+    ByteString to_assigned;
+    ByteString to_unassigned;
+    Test::PageServer unassigned { [&](StringView path) {
+        if (path == "/start"sv)
+            return Test::PageResponse { .status = "302 Found"sv, .headers = to_assigned };
+        return Test::PageResponse { .body = "<title>done</title>"sv };
+    } };
+    Test::PageServer assigned { [&](StringView) {
+        return Test::PageResponse { .status = "302 Found"sv, .headers = to_unassigned };
+    } };
+    auto start = unassigned.url("127.0.0.1"sv, "/start"sv);
+    auto middle = assigned.url("127.0.0.1"sv, "/middle"sv);
+    auto end = unassigned.url("127.0.0.1"sv, "/end"sv);
+    to_assigned = ByteString::formatted("Location: {}\r\n", middle);
+    to_unassigned = ByteString::formatted("Location: {}\r\n", end);
+    TRY_OR_FAIL(Application::set_assignment(*WebView::host_key_for_url(middle), isolated, true));
+
+    struct Reopening {
+        URL::URL url;
+        SessionKey key;
+        ContainerNavigation chain;
+    };
+    Optional<Reopening> reopening;
+    bool finished = false;
+    OwnPtr<HeadlessWebView> view;
+    auto open_view = [&](SessionKey const& key) {
+        view = HeadlessWebView::create(theme, { 800, 600 }, key);
+        view->on_load_finish = [&](auto const& url) { finished |= url == end; };
+        view->on_reopen_in_container = [&](URL::URL const& url, SessionKey const& key, ContainerNavigation chain) {
+            reopening = Reopening { url, key, move(chain) };
+        };
+    };
+    open_view(isolated);
+    view->load_from_browser_ui(start);
+
+    Reopening const expected[] = {
+        { start, DefaultSession {}, { .chain_id = {}, .reopened_in = { DefaultSession {} } } },
+        { middle, isolated, { .chain_id = {}, .reopened_in = { DefaultSession {}, isolated } } },
+    };
+    for (auto const& step : expected) {
+        Core::EventLoop::current().spin_until([&] { return finished || reopening.has_value(); });
+        VERIFY(reopening.has_value());
+        auto next = reopening.release_value();
+        EXPECT(next.url == step.url);
+        EXPECT(next.key == step.key);
+        EXPECT(next.chain.reopened_in == step.chain.reopened_in);
+        open_view(next.key);
+        view->load_from_browser_ui(next.url, Web::Bindings::NavigationHistoryBehavior::Auto, move(next.chain));
+    }
+    Core::EventLoop::current().spin_until([&] { return finished || reopening.has_value(); });
+    EXPECT(finished);
+    EXPECT(!reopening.has_value());
+    EXPECT(view->session_key() == SessionKey { isolated });
+}
+
 TEST_CASE(v12_post_and_body_preserving_redirects_stay_in_the_original_session)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerNavigation"sv };

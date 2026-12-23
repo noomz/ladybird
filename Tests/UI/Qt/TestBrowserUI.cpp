@@ -1294,6 +1294,40 @@ TEST_CASE(v5_v11_assigned_navigation_reopens_only_the_target_url_in_a_fresh_view
     EXPECT(QTest::qWaitFor([&] { return !window.container_state().site_assignments.contains_slow(assignment); }));
 }
 
+TEST_CASE(v11_v24_isolated_container_tab_opens_other_sites_without_a_container)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto original = window.container_state().containers.first();
+    auto isolated = original;
+    isolated.is_isolated = true;
+    auto& hub = HubConnection::the();
+    hub.async_update_container(isolated);
+    VERIFY(QTest::qWaitFor([&] { return window.container_state().containers.first().is_isolated; }));
+    WebView::SessionKey container { original.id };
+
+    // The browser's own page stays in the container.
+    window.open_new_tab(BrowserWindow::TabLocation::end(), container);
+    auto tab_count = window.tab_count();
+    QPointer<Tab> old_tab = window.current_tab();
+    VERIFY(QTest::qWaitFor([&] { return old_tab && !old_tab->view().is_loading(); }));
+    EXPECT(session_in_hub(*old_tab) == container);
+
+    auto target = URL::Parser::basic_parse("http://127.0.0.1:1/unassigned"sv).release_value();
+    old_tab->navigate(target);
+    VERIFY(QTest::qWaitFor([&] { return !old_tab && window.view().url() == target && !window.view().is_loading(); }));
+    EXPECT_EQ(window.tab_count(), tab_count);
+    EXPECT(window.current_tab()->session_key() == WebView::SessionKey { WebView::DefaultSession {} });
+    EXPECT(session_in_hub(*window.current_tab()) == WebView::SessionKey { WebView::DefaultSession {} });
+
+    // The user may still pick the container for the site.
+    window.reopen_tab_in_session(*window.current_tab(), container);
+    VERIFY(QTest::qWaitFor([&] { return window.view().url() == target && !window.view().is_loading(); }));
+    EXPECT(session_in_hub(*window.current_tab()) == container);
+
+    hub.async_update_container(original);
+    EXPECT(QTest::qWaitFor([&] { return !window.container_state().containers.first().is_isolated; }));
+}
+
 TEST_CASE(v20_v24_confirm_page_replaces_the_tab_only_with_the_answer)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });

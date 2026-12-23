@@ -158,7 +158,7 @@ T37|x|top-level navigation hook (CanonicalNavigable / Application): assigned hos
 T38|x|confirm page w/ opaque token: assigned / stay / no container + remember → never_ask. confirm URL ⊥ history, ⊥ session restore|I.confirm-page,V20,V24
 T39|x|URL-bar container menu: "Always open this site in…" toggle|I.ui-qt,I.site-assignment
 T40|-|redirect guard. merged into hook task above (guard must exist before first reopen)|V16
-T41|.|isolate mode: isolated container + unassigned host → reopen in default. test|V12,V11,V24
+T41|x|isolate mode: isolated container + unassigned host → reopen in default. test|V12,V11,V24
 
 ### P8 should
 
