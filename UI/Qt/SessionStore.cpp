@@ -2599,6 +2599,7 @@ Vector<RecentlyClosedSessionUnit> SessionStore::recently_closed_units(size_t lim
             .closed_at = unit.closed_time,
             .source_tab_index = unit.source_tab_index,
             .pinned = representative->pinned,
+            .container_id = representative->container_id,
         });
     }
     return units;

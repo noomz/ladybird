@@ -13,6 +13,7 @@
 #include <LibWebView/AutocompleteService.h>
 #include <LibWebView/CaptureAuthorizer.h>
 #include <LibWebView/CrashReportOutbox.h>
+#include <LibWebView/ExtensionCookieStores.h>
 #include <LibWebView/NotificationBackend.h>
 #include <UI/Qt/Application.h>
 #include <UI/Qt/Bookmarks.h>
@@ -435,6 +436,8 @@ void HubConnection::extension_read_closed_tabs(IPC::Reply<String> reply)
         if (unit.source_tab_index.has_value() && *unit.source_tab_index >= 0)
             object.set("index"sv, *unit.source_tab_index);
         object.set("pinned"sv, unit.pinned);
+        auto session_key = unit.container_id.has_value() ? WebView::SessionKey { *unit.container_id } : WebView::SessionKey { WebView::DefaultSession {} };
+        object.set("cookieStoreId"sv, WebView::ExtensionCookieStores::id_of(session_key));
         array.must_append(move(object));
         if (array.size() == max_closed_tabs)
             break;

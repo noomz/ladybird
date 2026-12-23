@@ -25,6 +25,10 @@ COMPARISON = re.compile(r"is_private\b.*[!=]=|[!=]=.*is_private\b")
 
 # (file, text on the line) -> (number of such lines, why comparing privacy is the policy there)
 POLICY = {
+    ("Libraries/LibWebView/Application.h", "session.is_private() == IsPrivate::No"): (
+        1,
+        "extensions see every session but the private one (V22)",
+    ),
     ("Libraries/LibWebView/Autocomplete.cpp", "m_is_private == IsPrivate::Yes"): (
         1,
         "private autocomplete asks no remote engine and records nothing",
@@ -90,8 +94,8 @@ POLICY = {
         "the system media controls show nothing of a private page",
     ),
     ("Libraries/LibWebView/WebContentPage.cpp", "client().is_private() == IsPrivate::Yes"): (
-        7,
-        "the API of extensions is narrower in private sessions; no extension document runs in a container (V22)",
+        8,
+        "the API of extensions is narrower in private sessions",
     ),
     ("Libraries/LibWebView/WebUI/ContainersUI.cpp", "if (client().is_private() == IsPrivate::Yes)"): (
         1,

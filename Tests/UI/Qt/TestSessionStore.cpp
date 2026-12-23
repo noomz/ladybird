@@ -2880,6 +2880,23 @@ TEST_CASE(v18_container_tab_persists_and_restores_into_same_container)
     EXPECT_EQ(closed->tabs[1].container_id, Optional<ContainerId> { banking });
 }
 
+TEST_CASE(v22_closed_tab_tells_its_container)
+{
+    auto database = create_session_database();
+    auto work = ContainerId::generate();
+    auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::Everything, [work](ContainerId const& id) { return id == work; }));
+    auto window = TRY_OR_FAIL(store->window_opened());
+    for (Optional<ContainerId> container_id : { Optional<ContainerId> {}, Optional<ContainerId> { work } }) {
+        auto tab = TRY_OR_FAIL(store->tab_opened({ .window_id = window, .initial_url = parse_url("https://a.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = container_id }));
+        TRY_OR_FAIL(store->tab_closed({ .tab_id = tab, .closed_at = UnixDateTime::from_seconds_since_epoch(100) }));
+    }
+
+    auto closed = store->recently_closed_units(10);
+    VERIFY(closed.size() == 2);
+    EXPECT(closed[0].container_id == work);
+    EXPECT(!closed[1].container_id.has_value());
+}
+
 TEST_CASE(v18_missing_container_tab_is_dropped_on_restore)
 {
     auto database = create_session_database();

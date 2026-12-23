@@ -124,7 +124,7 @@ TEST_CASE(v1_each_container_has_one_session_of_its_own)
     auto second_id = sessions.registry().containers()[1].id;
 
     size_t created = 0;
-    sessions.on_session_created = [&](WebView::BrowsingSession&) { ++created; };
+    sessions.on_session_created = [&](WebView::ContainerId const&, WebView::BrowsingSession&) { ++created; };
 
     auto first = TRY_OR_FAIL(sessions.session_for(first_id));
     auto first_again = TRY_OR_FAIL(sessions.session_for(first_id));
@@ -216,7 +216,7 @@ TEST_CASE(v19_dormant_containers_with_data_load_for_clearing)
     // The next run finds the data without any tab of the container, and loads nothing else.
     auto sessions = sessions_in(directory);
     size_t created = 0;
-    sessions.on_session_created = [&](WebView::BrowsingSession&) { ++created; };
+    sessions.on_session_created = [&](WebView::ContainerId const&, WebView::BrowsingSession&) { ++created; };
     sessions.load_sessions_with_data();
     EXPECT_EQ(created, 1u);
 

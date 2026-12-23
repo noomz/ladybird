@@ -47,6 +47,9 @@ public:
     // The session of the container if it was created, without creating it.
     RefPtr<BrowsingSession> loaded_session(ContainerId const&);
 
+    // The container whose session it is, if it is one of the sessions created so far.
+    Optional<ContainerId> container_of(BrowsingSession const&) const;
+
     // Load a dormant container's data without creating a directory for an unused container.
     ErrorOr<RefPtr<BrowsingSession>> session_with_data(ContainerId const&);
 
@@ -85,7 +88,7 @@ public:
     // Gives each session created so far the proxy that its container has now, and returns those whose proxy changed.
     Vector<NonnullRefPtr<BrowsingSession>> update_proxies();
 
-    Function<void(BrowsingSession&)> on_session_created;
+    Function<void(ContainerId const&, BrowsingSession&)> on_session_created;
 
 private:
     bool keeps_data_in_memory_only() const;

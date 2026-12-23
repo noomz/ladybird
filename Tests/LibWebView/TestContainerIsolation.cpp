@@ -32,6 +32,7 @@
 #include <LibWebView/DownloadStore.h>
 #include <LibWebView/Extension.h>
 #include <LibWebView/ExtensionBackgroundPage.h>
+#include <LibWebView/ExtensionCookieStores.h>
 #include <LibWebView/FileSystemStore.h>
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
@@ -437,39 +438,91 @@ constexpr auto observing_extension_manifest = R"json({
     "content_scripts": [{ "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_start" }]
 })json"sv;
 
+// NB: Each thing seen is told as "<store ID> <marker>". A cookie is told by the store it was asked of or came with.
 constexpr auto observing_extension_background = R"js(const seen = { requests: [], changed: [] };
+const stores = new Set([undefined]);
 browser.webRequest.onBeforeRequest.addListener(details => {
     const url = new URL(details.url);
-    if (url.pathname === "/v22")
-        seen.requests.push(url.searchParams.get("marker"));
+    if (url.pathname !== "/v22")
+        return;
+    stores.add(details.cookieStoreId);
+    seen.requests.push(`${details.cookieStoreId} ${url.searchParams.get("marker")}`);
 }, { urls: ["<all_urls>"] });
 browser.cookies.onChanged.addListener(change => {
     if (change.cookie.name === "v22" && !change.removed)
-        seen.changed.push(change.cookie.value);
+        seen.changed.push(`${change.cookie.storeId} ${change.cookie.value}`);
 });
 let reportURL = null;
 const report = async () => {
-    const cookies = await browser.cookies.getAll({ name: "v22" });
-    const seenSoFar = { ...seen, all: cookies.map(cookie => cookie.value) };
-    fetch(reportURL + "?" + encodeURIComponent(JSON.stringify(seenSoFar)));
+    const all = [];
+    for (const storeId of stores) {
+        const cookies = await browser.cookies.getAll(storeId ? { name: "v22", storeId } : { name: "v22" });
+        all.push(...cookies.map(cookie => `${storeId ?? "unnamed"} ${cookie.value}`));
+    }
+    fetch(reportURL + "?" + encodeURIComponent(JSON.stringify({ ...seen, all })));
 };
 browser.runtime.onMessage.addListener((message, sender) => {
     if (!reportURL) {
         reportURL = new URL("/report", sender.url).href;
         setInterval(report, 50);
     }
+    return Promise.resolve(sender.tab.cookieStoreId);
 });
 )js"sv;
 
-constexpr auto observing_extension_content_script = R"js(document.addEventListener("DOMContentLoaded", () => (document.documentElement.dataset.extension = "marked"));
-browser.runtime.sendMessage("loaded");
+constexpr auto observing_extension_content_script = R"js(browser.runtime.sendMessage("loaded").then(storeId => {
+    const answer = () => (document.title = "answered " + storeId);
+    if (document.readyState === "complete")
+        answer();
+    else
+        addEventListener("load", answer);
+});
 )js"sv;
 
-// The page that the tab of each session loads, which sets a cookie named after that session, and says whether a content
-// script marked it.
-constexpr auto observed_page = R"html(<!DOCTYPE html><script>
-addEventListener("load", () => (document.title = "ready " + (document.documentElement.dataset.extension ?? "unmarked")));
-</script>)html"sv;
+// The page that the tab of each session loads, which sets a cookie named after that session. A content script that the
+// background page answers changes its title.
+constexpr auto observed_page = "<!DOCTYPE html><title>ready</title>"sv;
+
+constexpr auto changing_extension_manifest = R"json({
+    "manifest_version": 2,
+    "name": "Changes containers",
+    "version": "1.0",
+    "permissions": ["contextualIdentities", "cookies", "tabs", "<all_urls>"],
+    "background": { "scripts": ["background.js"] }
+})json"sv;
+
+// NB: The test puts the URL of its server before this.
+constexpr auto changing_extension_background = R"js(const log = { events: [] };
+const messageOf = promise => promise.then(() => "no error", error => error.message);
+const containers = browser.contextualIdentities;
+for (const event of ["onCreated", "onUpdated", "onRemoved"])
+    containers[event].addListener(({ contextualIdentity }) => log.events.push(`${event} ${contextualIdentity.name}`));
+const run = async () => {
+    const { cookieStoreId: storeId } = await containers.create({ name: "Made", color: "red", icon: "pet" });
+    log.storeId = storeId;
+    const updated = await containers.update(storeId, { name: "Renamed" });
+    log.updated = `${updated.name} ${updated.color} ${updated.icon}`;
+    await containers.move(storeId, 0);
+    log.order = (await containers.query({})).map(container => container.name).join();
+    log.badColor = await messageOf(containers.create({ name: "Bad", color: "beige", icon: "pet" }));
+
+    const cookie = { url: server, name: "c", storeId };
+    log.set = (await browser.cookies.set({ ...cookie, value: "v" })).storeId === storeId;
+    log.inStore = (await browser.cookies.get(cookie)).value;
+    log.inDefault = await browser.cookies.get({ url: server, name: "c" });
+
+    const tab = await browser.tabs.create({ url: server + "page", cookieStoreId: storeId });
+    log.tab = tab.cookieStoreId === storeId;
+    log.queried = (await browser.tabs.query({ cookieStoreId: storeId })).map(({ id }) => id).join() === String(tab.id);
+    log.stores = (await browser.cookies.getAllCookieStores()).some(({ id, tabIds }) => id === storeId && tabIds.includes(tab.id));
+    log.unknownStore = await messageOf(browser.tabs.create({ cookieStoreId: "firefox-container-1" }));
+
+    log.removed = (await containers.remove(storeId)).name;
+    log.gone = await messageOf(containers.get(storeId));
+    log.setInGone = await messageOf(browser.cookies.set({ ...cookie, value: "v" }));
+};
+run().catch(error => (log.error = error.message)).then(() => fetch(server + "report?" + encodeURIComponent(JSON.stringify(log))));
+)js"sv;
 
 void write_file(LexicalPath const& path, StringView contents)
 {
@@ -524,6 +577,39 @@ private:
     }
 
     Vector<WebView::SessionKey> m_sessions_of_notification_tabs;
+};
+
+// Opens the tabs that extensions ask for, and closes those of a container before it is removed, as the UI does.
+class ExtensionTabsApplication : public Test::HeadlessApplication {
+    WEB_VIEW_APPLICATION(ExtensionTabsApplication)
+
+public:
+    explicit ExtensionTabsApplication(Optional<ByteString> ladybird_binary_path)
+        : Test::HeadlessApplication(move(ladybird_binary_path))
+    {
+    }
+
+    virtual Optional<WebView::ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab, WebView::ViewImplementation const*, Optional<WebView::SessionKey> const& session_key) const override
+    {
+        auto key = session_key.value_or(WebView::DefaultSession {});
+        m_store_ids_of_opened_tabs.append(WebView::ExtensionCookieStores::id_of(key));
+        m_opened_tabs.append(WebView::HeadlessWebView::create(load_test_theme(), { 800, 600 }, key));
+        return *m_opened_tabs.last();
+    }
+
+    virtual CloseViews close_views_in_ui(bool) override
+    {
+        return [this](Vector<u64> ids, Function<void()> done) {
+            m_opened_tabs.remove_all_matching([&](auto const& tab) { return ids.contains_slow(tab->view_id()); });
+            done();
+        };
+    }
+
+    Vector<String> const& store_ids_of_opened_tabs() const { return m_store_ids_of_opened_tabs; }
+
+private:
+    mutable Vector<NonnullOwnPtr<WebView::HeadlessWebView>> m_opened_tabs;
+    mutable Vector<String> m_store_ids_of_opened_tabs;
 };
 
 // A tab that keeps the views that the browser UI would open as new tabs or windows for it.
@@ -708,7 +794,16 @@ TEST_CASE(v7_worker_limit_counts_the_workers_of_each_session_apart)
     }
 }
 
-TEST_CASE(v22_container_cookie_hidden_from_extensions)
+TEST_CASE(v22_store_id_follows_from_the_container)
+{
+    // NB: Extensions keep these IDs, so the same container must have the same one in every version of the browser.
+    auto id = WebView::ContainerId::from_string("0000000a-000b-4000-8000-000000000000"sv).release_value();
+    EXPECT_EQ(WebView::ExtensionCookieStores::id_of(id), "firefox-container-655371"sv);
+    EXPECT_EQ(WebView::ExtensionCookieStores::id_of(WebView::DefaultSession {}), "firefox-default"sv);
+    EXPECT_EQ(WebView::ExtensionCookieStores::id_of(WebView::PrivateSession {}), "firefox-private"sv);
+}
+
+TEST_CASE(v22_extensions_see_each_container_by_its_store_and_no_private_session)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
     auto app = TRY_OR_FAIL(environment.create_application());
@@ -746,34 +841,93 @@ TEST_CASE(v22_container_cookie_hidden_from_extensions)
         WebView::SessionKey key;
     };
     Array visits {
-        Visit { "container"sv, WebView::Application::containers()[0].id },
         Visit { "private"sv, WebView::PrivateSession {} },
+        Visit { "work"sv, WebView::Application::containers()[1].id },
+        Visit { "personal"sv, WebView::Application::containers()[0].id },
         Visit { "default"sv, WebView::DefaultSession {} },
     };
     Vector<HeadlessTab> tabs;
     for (auto const& visit : visits)
-        tabs.append(open_tab(theme, visit.key, server.url("127.0.0.1"sv, ByteString::formatted("/v22?marker={}", visit.marker))));
-
-    // Content scripts run in the page of the default session only.
-    for (size_t index = 0; index < visits.size(); ++index)
-        EXPECT_EQ(title_of(*tabs[index]), visits[index].marker == "default"sv ? "ready marked"sv : "ready unmarked"sv);
+        tabs.append(WebView::HeadlessWebView::create(theme, { 800, 600 }, visit.key));
+    for (size_t index = 0; index < visits.size(); ++index) {
+        tabs[index]->load_from_browser_ui(server.url("127.0.0.1"sv, ByteString::formatted("/v22?marker={}", visits[index].marker)));
+        // A content script runs in each tab but the private one, and the background page answers it.
+        auto expected_title = visits[index].key.has<WebView::PrivateSession>()
+            ? ByteString { "ready"sv }
+            : ByteString::formatted("answered {}", WebView::ExtensionCookieStores::id_of(visits[index].key));
+        wait_for_title(*tabs[index], [&](auto const& title) { return title == expected_title; });
+    }
 
     constexpr Array channels { "requests"sv, "changed"sv, "all"sv };
-    auto saw = [&](StringView channel, StringView marker) {
-        auto markers = seen->get_array(channel);
-        return markers.has_value() && any_of(markers->values(), [&](JsonValue const& value) { return value.is_string() && value.as_string() == marker; });
+    auto saw = [&](StringView channel, StringView store_id, StringView marker) {
+        auto entries = seen->get_array(channel);
+        auto expected = MUST(String::formatted("{} {}", store_id, marker));
+        return entries.has_value() && any_of(entries->values(), [&](JsonValue const& value) { return value.is_string() && value.as_string() == expected; });
     };
-
-    // The extension sees the default session on every channel, so the checks below can fail.
     Core::EventLoop::current().spin_until([&] {
-        return seen.has_value() && all_of(channels, [&](auto channel) { return saw(channel, "default"sv); });
+        return seen.has_value() && all_of(channels, [&](auto channel) {
+            return all_of(visits, [&](auto const& visit) {
+                return visit.key.template has<WebView::PrivateSession>() || saw(channel, WebView::ExtensionCookieStores::id_of(visit.key), visit.marker);
+            });
+        });
     });
+
+    // Nothing is told of the private tab, and what is told of the others has the store of its own session.
     for (auto channel : channels) {
-        for (auto marker : { "container"sv, "private"sv }) {
-            if (saw(channel, marker))
-                FAIL(ByteString::formatted("The extension saw the {} tab through {}", marker, channel));
+        for (auto const& entry : seen->get_array(channel)->values()) {
+            auto is_expected = entry.as_string() == "unnamed default"sv || any_of(visits, [&](auto const& visit) {
+                return !visit.key.template has<WebView::PrivateSession>()
+                    && entry.as_string() == MUST(String::formatted("{} {}", WebView::ExtensionCookieStores::id_of(visit.key), visit.marker));
+            });
+            if (!is_expected)
+                FAIL(ByteString::formatted("The extension saw \"{}\" through {}", entry.as_string(), channel));
         }
     }
+}
+
+TEST_CASE(v22_extension_makes_uses_and_removes_a_container)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExtensionTabsApplication>());
+
+    Optional<JsonObject> log;
+    Test::PageServer server { [&](StringView path) -> Test::PageResponse {
+        if (path.starts_with("/report?"sv))
+            log = MUST(JsonValue::from_string(URL::percent_decode(path.substring_view("/report?"sv.length())))).as_object();
+        return { .body = "<!DOCTYPE html><title>ready</title>"sv };
+    } };
+
+    Test::TemporaryDirectory directory { "TestContainerIsolation"sv };
+    write_file(directory.path().append("manifest.json"sv), changing_extension_manifest);
+    write_file(directory.path().append("background.js"sv), ByteString::formatted("const server = \"{}\";\n{}", server.url("127.0.0.1"sv, "/"sv), changing_extension_background));
+    auto extension = app->load_extension_with_new_id_for_testing(directory.path().string());
+    if (extension.is_error())
+        FAIL(ByteString::formatted("Unable to load the extension: {}", extension.error()));
+    Core::EventLoop::current().spin_until([&] { return log.has_value(); });
+
+    auto expect_string = [&](StringView key, StringView expected) {
+        auto actual = log->get_string(key).value_or("(none)"_string);
+        if (actual != expected)
+            FAIL(ByteString::formatted("{} is \"{}\", not \"{}\"", key, actual, expected));
+    };
+    expect_string("error"sv, "(none)"sv);
+    expect_string("updated"sv, "Renamed red pet"sv);
+    expect_string("order"sv, "Renamed,Personal,Work,Banking,Shopping"sv);
+    expect_string("badColor"sv, "Invalid color name beige for container"sv);
+    expect_string("inStore"sv, "v"sv);
+    EXPECT(log->get("inDefault"sv).has_value() && log->get("inDefault"sv)->is_null());
+    for (auto key : { "set"sv, "tab"sv, "queried"sv, "stores"sv })
+        EXPECT(log->get_bool(key).value_or(false));
+    expect_string("unknownStore"sv, "No cookie store exists with ID firefox-container-1"sv);
+    expect_string("removed"sv, "Renamed"sv);
+    auto store_id = log->get_string("storeId"sv).value_or({});
+    expect_string("gone"sv, ByteString::formatted("Invalid contextual identity: {}", store_id));
+    expect_string("setInGone"sv, ByteString::formatted("Invalid cookie store id: \"{}\"", store_id));
+    EXPECT_EQ(log->get_array("events"sv)->serialized(), R"(["onCreated Made","onUpdated Renamed","onRemoved Renamed"])"sv);
+
+    // The tab was in the container, and closed before the container went away.
+    EXPECT_EQ(app->store_ids_of_opened_tabs(), Vector<String> { store_id });
+    EXPECT_EQ(WebView::Application::containers().size(), 4u);
 }
 
 TEST_CASE(v5_container_popup_passes_session_verify)
@@ -927,13 +1081,18 @@ TEST_CASE(v6_new_tab_from_container_tab_stays_in_its_session)
             expect_in_session_of(*view, *tab);
     }
 
-    // A tab that an extension opens is never in a container, which the extension could not see (V22).
-    auto extension_tab = tab->open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes);
+    // A tab that an extension opens is in a container only if the extension names it.
+    auto extension_tab = tab->open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes, WebView::DefaultSession {});
     EXPECT(extension_tab.has_value());
     if (!extension_tab.has_value())
         return;
     EXPECT(extension_tab->session_key().has<WebView::DefaultSession>());
     EXPECT_EQ(&extension_tab->session(), &WebView::Application::default_session());
+
+    auto container_tab = tab->open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes, WebView::Application::containers()[0].id);
+    EXPECT(container_tab.has_value());
+    if (container_tab.has_value())
+        expect_in_session_of(*container_tab, *tab);
 }
 
 TEST_CASE(v6_new_window_opens_in_the_session_it_is_given)

@@ -131,6 +131,7 @@ private:
     CompletionSteps m_completion_steps;
 
     RefPtr<Web::Fetch::Infrastructure::Request> m_request;
+    Optional<ContainerNavigation> m_container_navigation_of_copied_history;
     RefPtr<FetchController> m_fetch_controller;
     RefPtr<Web::Fetch::Infrastructure::Response const> m_response;
     Web::Fetch::Engine::LocalBodyPresentation m_response_body { Web::Fetch::Engine::NullBody {} };

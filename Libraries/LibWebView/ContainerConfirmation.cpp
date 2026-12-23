@@ -171,4 +171,23 @@ void ViewImplementation::replace_container_confirmations(Vector<Web::HTML::Sessi
     }
 }
 
+void ViewImplementation::replace_container_confirmations(TraversableSessionHistory& history) const
+{
+    for (size_t i = 0; i < history.size(); ++i) {
+        auto& entry = *history.entry_at(i);
+        auto url = url_to_restore(entry.url);
+        if (url == entry.url)
+            continue;
+        entry.url = move(url);
+        entry.directive_state_value = {};
+        // NB: As above, the site gets neither the origin nor the policies of the browser's own page.
+        auto const& page_state = *entry.document_state;
+        auto state = CanonicalDocumentState::create(page_state.id);
+        state->initiator_origin = page_state.initiator_origin;
+        state->ever_populated = page_state.ever_populated;
+        state->navigable_target_name = page_state.navigable_target_name;
+        entry.document_state = move(state);
+    }
+}
+
 }

@@ -21,6 +21,7 @@
 #include <LibWebView/BuildInformation.h>
 #include <LibWebView/Extension.h>
 #include <LibWebView/ExtensionBackgroundPage.h>
+#include <LibWebView/ExtensionCookieStores.h>
 #include <LibWebView/ExtensionIdle.h>
 #include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/ExtensionTabs.h>
@@ -101,9 +102,7 @@ bool Extension::may_run_in(IsPrivate is_private) const
 
 bool Extension::may_run_in(BrowsingSession const& session) const
 {
-    if (session.is_private() == IsPrivate::Yes)
-        return m_private_browsing_allowed;
-    return &session == &Application::default_session();
+    return may_run_in(session.is_private());
 }
 
 void Extension::permissions_did_change(Badge<ExtensionRegistry>)
@@ -644,14 +643,16 @@ static bool cookie_jar_counts_as_secure(FFI::FfiBytes url_bytes)
     return url.has_value() && HTTP::Cookie::denotes_secure_connection(*url);
 }
 
-ExtensionCookiesAnswer Extension::handle_cookies_request(StringView function_name, StringView arguments_json, StringView cookies_json, ReadonlySpan<u64> tab_ids, Optional<ReadonlySpan<u64>> private_tab_ids, IsPrivate caller) const
+static Vector<FFI::FfiTab> ffi_tabs_of(ReadonlySpan<ExtensionTab>, bool private_browsing_allowed);
+
+ExtensionCookiesAnswer Extension::handle_cookies_request(StringView function_name, StringView arguments_json, StringView cookies_json, ReadonlySpan<ExtensionTab> tabs, bool has_private_store, String const& caller_store_id) const
 {
     // NB: A page of the extension can still send requests after the extension is unloaded.
     if (!m_extension)
         return { .kind = ExtensionCookiesAnswer::Kind::Error, .value = "The extension is not loaded"_string, .cookie_json = {} };
+    auto ffi_tabs = ffi_tabs_of(tabs, m_private_browsing_allowed);
     ExtensionCookiesAnswer answer;
-    auto open_private_tab_ids = private_tab_ids.value_or({});
-    FFI::web_extensions_extension_cookies_request(m_extension, bytes_of(function_name), bytes_of(arguments_json), bytes_of(cookies_json), tab_ids.data(), tab_ids.size(), private_tab_ids.has_value(), open_private_tab_ids.data(), open_private_tab_ids.size(), caller == IsPrivate::Yes, partition_site_of, cookie_jar_counts_as_secure, &answer, [](void* context, FFI::FfiCookiesAnswerKind kind, FFI::FfiBytes value, FFI::FfiBytes cookie) {
+    FFI::web_extensions_extension_cookies_request(m_extension, bytes_of(function_name), bytes_of(arguments_json), bytes_of(cookies_json), ffi_tabs.data(), ffi_tabs.size(), has_private_store, bytes_of(caller_store_id), partition_site_of, cookie_jar_counts_as_secure, &answer, [](void* context, FFI::FfiCookiesAnswerKind kind, FFI::FfiBytes value, FFI::FfiBytes cookie) {
         auto& answer = *static_cast<ExtensionCookiesAnswer*>(context);
         switch (kind) {
         case FFI::FfiCookiesAnswerKind::Result:
@@ -1063,6 +1064,7 @@ bool Extension::for_each_web_request_recipient(StringView event_name, ExtensionW
     auto request_body_error = request.request_body.has_value() ? request.request_body->error.value_or({}) : ByteString {};
     auto tab = request.tab_id.has_value() ? ViewImplementation::find_view_by_id(*request.tab_id) : Optional<ViewImplementation&> {};
     auto window_id = tab.has_value() ? ExtensionTabs::window_id_of(*tab) : Optional<u64> {};
+    auto cookie_store_id = ExtensionCookieStores::id_of(request.session_key);
     FFI::FfiWebRequest ffi_request {
         .web_request_id = request.id,
         .url = bytes_of(url),
@@ -1094,7 +1096,8 @@ bool Extension::for_each_web_request_recipient(StringView event_name, ExtensionW
         .request_body_bytes = request_body_bytes ? bytes_of(StringView { request_body_bytes->bytes() }) : FFI::FfiBytes {},
         .request_body_size = request.request_body.has_value() ? request.request_body->size : 0,
         .request_body_error = bytes_of(request_body_error),
-        .incognito = request.is_private,
+        .incognito = WebView::is_private(request.session_key) == IsPrivate::Yes,
+        .cookie_store_id = bytes_of(cookie_store_id),
     };
     return FFI::web_extensions_extension_web_request_recipients(m_extension, bytes_of(event_name), &ffi_request, document_ids.data(), documents.size(), const_cast<void*>(static_cast<void const*>(&callback)), [](void* context, u64 namespace_id, u64 local_id, bool blocking, FFI::FfiBytes arguments_json) {
         auto const& callback = *static_cast<Function<void(Web::HTML::CrossProcessId, bool, String)> const*>(context);
@@ -1176,7 +1179,7 @@ ExtensionAPIAnswer Extension::handle_web_navigation_frames_request(StringView fu
 ExtensionBlockingResponse Extension::evaluate_request_rules(StringView event_name, ExtensionWebRequest const& request, Extension const* unloading)
 {
     Vector<FFI::FfiExtension const*> extensions;
-    auto is_private = request.is_private ? IsPrivate::Yes : IsPrivate::No;
+    auto is_private = WebView::is_private(request.session_key);
     for (auto const& extension : Application::extension_registry().extensions()) {
         if (extension.ptr() != unloading && extension->m_extension && extension->m_uses_request_rules && extension->may_run_in(is_private))
             extensions.append(extension->m_extension);
@@ -1319,6 +1322,7 @@ static FFI::FfiTab ffi_tab_of(ExtensionTab const& tab)
         .title = bytes_of(tab.title),
         .fav_icon_url = bytes_of(tab.favicon_url),
         .incognito = tab.is_private,
+        .cookie_store_id = bytes_of(tab.cookie_store_id),
     };
 }
 
@@ -1480,6 +1484,8 @@ ExtensionTabsAction Extension::handle_tabs_request(StringView function_name, Str
         action.allow_scripts_to_close = ffi_action->allow_scripts_to_close;
         if (ffi_action->pinned >= 0)
             action.pinned = ffi_action->pinned > 0;
+        if (ffi_action->cookie_store_id.length > 0)
+            action.cookie_store_id = string_of(ffi_action->cookie_store_id);
         action.window_key = ffi_action->window_key;
         action.window_id = ffi_action->window_id;
         for (size_t index = 0; index < ffi_action->move_count; ++index) {
@@ -1693,7 +1699,7 @@ Optional<Web::WebExtensions::ContentScriptsOfExtension> Extension::user_scripts_
     return scripts;
 }
 
-Optional<Web::WebExtensions::ContentScriptsOfExtension> Extension::content_scripts_of_document(URL::URL const& url, Optional<URL::URL> const& principal_url, StringView fallback_url, bool is_top_level, IsPrivate is_private) const
+Optional<Web::WebExtensions::ContentScriptsOfExtension> Extension::content_scripts_of_document(URL::URL const& url, Optional<URL::URL> const& principal_url, StringView fallback_url, bool is_top_level, SessionKey const& session_key) const
 {
     if (!m_extension)
         return {};
@@ -1705,7 +1711,7 @@ Optional<Web::WebExtensions::ContentScriptsOfExtension> Extension::content_scrip
         {
             .extension_uuid = m_uuid,
             .extension_load_serial = m_load_serial,
-            .api_bootstrap_json = api_bootstrap_json(is_private),
+            .api_bootstrap_json = api_bootstrap_json(WebView::is_private(session_key)),
             .style_sheets = {},
             .user_style_sheets = {},
             .document_start_scripts = {},
@@ -1716,7 +1722,8 @@ Optional<Web::WebExtensions::ContentScriptsOfExtension> Extension::content_scrip
     };
     auto serialized_url = url.serialize();
     auto serialized_principal_url = principal_url.has_value() ? principal_url->serialize() : String {};
-    FFI::web_extensions_extension_content_scripts_of_document(m_extension, bytes_of(serialized_url.bytes_as_string_view()), bytes_of(serialized_principal_url.bytes_as_string_view()), bytes_of(fallback_url), is_top_level, &context, [](void* context_pointer, FFI::ContentScriptInjection injection, bool is_in_main_world, u64 user_script_number, FFI::FfiBytes user_script_metadata_json, FFI::FfiBytes path, FFI::FfiBytes contents) {
+    auto cookie_store_id = ExtensionCookieStores::id_of(session_key);
+    FFI::web_extensions_extension_content_scripts_of_document(m_extension, bytes_of(serialized_url.bytes_as_string_view()), bytes_of(serialized_principal_url.bytes_as_string_view()), bytes_of(fallback_url), is_top_level, bytes_of(cookie_store_id), &context, [](void* context_pointer, FFI::ContentScriptInjection injection, bool is_in_main_world, u64 user_script_number, FFI::FfiBytes user_script_metadata_json, FFI::FfiBytes path, FFI::FfiBytes contents) {
         auto& context = *static_cast<Context*>(context_pointer);
         auto world = is_in_main_world ? Web::WebExtensions::ContentScriptWorld::Main : Web::WebExtensions::ContentScriptWorld::Isolated;
         if (user_script_number != 0)

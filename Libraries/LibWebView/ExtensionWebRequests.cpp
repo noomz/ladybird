@@ -158,8 +158,6 @@ static bool s_extensions_keep_state_of_documents = false;
 
 ObservedEvents observed_events(BrowsingSession const& session)
 {
-    if (Application::is_container_session(session))
-        return {};
     return current_listened_events(session.is_private());
 }
 
@@ -172,8 +170,6 @@ static Vector<String>& observed_urls(IsPrivate is_private)
 
 ReadonlySpan<String> urls_that_extensions_observe(BrowsingSession const& session)
 {
-    if (Application::is_container_session(session))
-        return {};
     return observed_urls(session.is_private());
 }
 
@@ -194,7 +190,7 @@ static void observed_urls_may_have_changed(IsPrivate is_private)
         return;
     observed_urls(is_private) = move(unique_urls);
     WebContentClient::for_each_client([&](WebContentClient& client) {
-        if (client.is_private() == is_private && !Application::is_container_session(client.session()))
+        if (client.is_private() == is_private)
             client.async_set_urls_that_extensions_observe(observed_urls(is_private));
         return IterationDecision::Continue;
     });
@@ -633,7 +629,7 @@ static void dispatch(StringView event_name, ExtensionWebRequest const& request, 
     //     pages of extensions, and of the frames in background pages, do not wait, as the background page may need
     //     them to start.
     bool is_of_extension_page = request.document_url.has_value() && URL::is_extension_scheme(request.document_url->scheme());
-    auto is_private = request.is_private ? IsPrivate::Yes : IsPrivate::No;
+    auto is_private = WebView::is_private(request.session_key);
     if (!is_of_extension_page && !request.is_of_background_page) {
         for (auto const& extension : Application::extension_registry().extensions()) {
             if (extension->may_run_in(is_private) && extension->web_request_holds_at_start(event_name, request.url, request.resource_type, is_private)) {
@@ -906,7 +902,7 @@ void will_start_request(RefPtr<BrowsingSession> const& session, int client_id, D
         decide_request({});
         return;
     }
-    request.is_private = session->is_private() == IsPrivate::Yes;
+    request.session_key = Application::session_key_of(*session);
     // NB: A request that follows a redirect has the name of the request that redirected. The random ID comes from the
     //     process that makes the request, so it only names the requests of that process. The Hub makes the requests of
     //     navigations itself, also when a redirect moves the navigation to another process.
@@ -933,8 +929,7 @@ void will_start_request(RefPtr<BrowsingSession> const& session, int client_id, D
 //        request fails, as the listener did not want the file to load.
 void will_load_extension_resource(ExtensionWebRequest request, ResourceRequesterID requester, Function<void(bool may_load)> on_decided)
 {
-    // NB: No process of a container gets here, as it loads no file of an extension.
-    if (!current_listened_events(request.is_private ? IsPrivate::Yes : IsPrivate::No).before_request) {
+    if (!current_listened_events(is_private(request.session_key)).before_request) {
         on_decided(true);
         return;
     }
@@ -972,7 +967,7 @@ void will_send_headers(RefPtr<BrowsingSession> const& session, DecisionID web_re
         decide_request({});
         return;
     }
-    request.is_private = session->is_private() == IsPrivate::Yes;
+    request.session_key = Application::session_key_of(*session);
     dispatch_for_request_server("onBeforeSendHeaders"sv, web_request_id, move(request), move(decide_request), [](ExtensionWebRequest request, Decision decision, auto decide_request) {
         if (decision.headers.has_value())
             request.request_headers = *decision.headers;
@@ -990,7 +985,7 @@ void headers_received(RefPtr<BrowsingSession> const& session, DecisionID web_req
         decide_request({});
         return;
     }
-    request.is_private = session->is_private() == IsPrivate::Yes;
+    request.session_key = Application::session_key_of(*session);
     dispatch_for_request_server("onHeadersReceived"sv, web_request_id, move(request), move(decide_request), [web_request_id, takes_supplied_credentials](ExtensionWebRequest request, Decision decision, auto decide_request) {
         if (decision.redirect_url.has_value())
             return decide_request(decision);
@@ -1072,7 +1067,7 @@ void request_did_finish(RefPtr<BrowsingSession> const& session, ExtensionWebRequ
     }
     if (!session || !observed_events(*session).finished)
         return;
-    request.is_private = session->is_private() == IsPrivate::Yes;
+    request.session_key = Application::session_key_of(*session);
     if (request.id == 0)
         request.id = Extension::allocate_event_token();
     // NB: RequestServer reports a redirect that the client stopped as it followed it as one that was not stopped.

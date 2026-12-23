@@ -1086,9 +1086,10 @@ ErrorOr<URL::URL> CanonicalTraversable::restore_session_history_from_ui_snapshot
     return m_session_history.current_entry().url;
 }
 
-void CanonicalTraversable::copy_session_history_from(CanonicalTraversable const& source)
+void CanonicalTraversable::copy_session_history_from(CanonicalTraversable const& source, Function<void(TraversableSessionHistory&)> const& change_copy)
 {
     m_session_history = source.m_session_history.copy_with_fresh_ids([] { return Application::the().allocate_ui_process_cross_process_id(); });
+    change_copy(m_session_history);
     session_history_changed();
 }
 

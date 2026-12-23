@@ -20,7 +20,7 @@ use libwebcommon_rust::web_extensions::match_pattern::MatchPatternSet;
 use serde_json::{Map, Value, json};
 
 use super::api::{self, MAX_ARGUMENTS_LENGTH};
-use super::cookies;
+use super::cookies::{CONTAINER_STORE_ID_PREFIX, DEFAULT_STORE_ID, PRIVATE_STORE_ID};
 use super::manifest::{ContentScriptWorld, Manifest, RunAt};
 use super::parse_url;
 use super::ui_text::sanitize_ui_text;
@@ -186,6 +186,8 @@ pub struct Tab<'a> {
     pub fav_icon_url: Option<&'a str>,
     /// Whether the tab is in a private window.
     pub incognito: bool,
+    /// The ID of the cookie store that the tab uses.
+    pub cookie_store_id: &'a str,
 }
 
 impl Tab<'_> {
@@ -240,6 +242,8 @@ pub enum UiRequest {
         title_preface: Option<String>,
         urls: Vec<String>,
         allow_scripts_to_close: bool,
+        /// The cookie store that the tabs for the URLs, or the new tab, use, as for Action::Create.
+        cookie_store_id: Option<String>,
         tab_id: Option<u64>,
         state: Option<WindowState>,
         is_popup: bool,
@@ -335,9 +339,11 @@ pub enum Action {
     Result(String),
     /// tabs.create() and tabs.duplicate(): opens a tab with the URL, or a blank one, in the window of the tab that it
     /// copies or else of the caller, and resolves with it. With `opens_window`, as windows.create() does from a window
-    /// that no UI reported, where each tab is a window of its own, it resolves with the tab's window and its tabs.
+    /// that no UI reported, where each tab is a window of its own, it resolves with the tab's window and its tabs. The
+    /// tab uses the cookie store with the ID, which may be of a container that does not exist, or else the default one.
     Create {
         url: Option<String>,
+        cookie_store_id: Option<String>,
         active: bool,
         muted: bool,
         source_tab: Option<SourceTab>,
@@ -834,11 +840,6 @@ impl TabAccess {
         }
     }
 
-    /// Each window uses one store, so a tab can only be opened in the store of its window.
-    pub(super) fn check_cookie_store(&self, store: &str, is_private: bool) -> Result<(), String> {
-        cookies::check_store(store, is_private, self.has_cookies_permission)
-    }
-
     /// The user acted on the UI of the extension for the tab, which shows a page with the URL, as with its toolbar
     /// button or one of its menu items. With the activeTab permission, the extension then has host access to the origin
     /// of the page in the tab, until the tab shows a page of another origin or goes away. Returns whether it got that.
@@ -945,7 +946,7 @@ impl TabAccess {
             tab.successor_tab_id.map_or(json!(-1), Value::from),
         );
         object.insert("incognito".to_owned(), json!(tab.incognito));
-        object.insert("cookieStoreId".to_owned(), json!(cookies::store_id(tab.incognito)));
+        object.insert("cookieStoreId".to_owned(), json!(tab.cookie_store_id));
         object.insert(
             "status".to_owned(),
             json!(if tab.loading { "loading" } else { "complete" }),
@@ -1011,6 +1012,39 @@ impl TabAccess {
             return None;
         }
         Some(json!([tab.id, change_info, self.tab_json(tab)]).to_string())
+    }
+
+    /// The ID of the cookie store that the properties of a new tab or window name, if they name one.
+    // NB: The Hub knows the containers and the window that a new tab goes to, so it refuses the store of a container that
+    //     does not exist, and one that does not fit the window of a tab.
+    pub(super) fn cookie_store_id(&self, object: &Map<String, Value>) -> Result<Option<String>, String> {
+        let Some(id) = optional_string(object, "cookieStoreId")?.filter(|id| !id.is_empty()) else {
+            return Ok(None);
+        };
+        let shown: String = id.chars().take(64).collect();
+        if !self.has_cookies_permission {
+            return Err(format!("No permission for cookieStoreId: {shown}"));
+        }
+        if id == PRIVATE_STORE_ID && !self.private_browsing_allowed {
+            return Err("Extension disallowed access to the private cookies storeId.".to_owned());
+        }
+        if id != DEFAULT_STORE_ID && id != PRIVATE_STORE_ID && !id.starts_with(CONTAINER_STORE_ID_PREFIX) {
+            return Err(format!("Illegal cookieStoreId: {shown}"));
+        }
+        Ok(Some(id.to_owned()))
+    }
+
+    /// Fails if a tab with the cookie store, if one is named, cannot be in a window that is as private as given.
+    pub(super) fn check_store_fits_window(store: Option<&str>, is_private: bool) -> Result<(), String> {
+        match store {
+            Some(PRIVATE_STORE_ID) if !is_private => {
+                Err("Illegal to set private cookieStoreId in a non-private window".to_owned())
+            }
+            Some(id) if id != PRIVATE_STORE_ID && is_private => {
+                Err("Illegal to set non-private cookieStoreId in a private window".to_owned())
+            }
+            _ => Ok(()),
+        }
     }
 
     /// The URL that an extension asked to open, relative to the extension's root: an http or https URL, about:blank,
@@ -1243,20 +1277,14 @@ impl TabAccess {
                     return Err(format!("Tab {} is not in window {}", opener.id, window.id));
                 }
                 let index = optional_index(object)?;
-                let store = optional_string(object, "cookieStoreId")?.filter(|id| !id.is_empty());
+                let cookie_store_id = self.cookie_store_id(object)?;
                 let needs_ui = pinned || index.is_some() || opener.is_some() || window.is_some();
                 let window_id = match (opener, window) {
                     (Some(opener), _) => Some(opener.window_id),
                     (None, Some(window)) => Some(window.id),
-                    (None, None) if needs_ui || store.is_some() => current_window,
+                    (None, None) if needs_ui || cookie_store_id.is_some() => current_window,
                     (None, None) => None,
                 };
-                if let Some(store) = store {
-                    let is_private = windows
-                        .iter()
-                        .any(|window| Some(window.id) == window_id && window.is_private);
-                    self.check_cookie_store(store, is_private)?;
-                }
                 let source_tab = match (opener, window_id) {
                     (Some(opener), _) => Some(SourceTab::Opener(opener.id)),
                     (None, Some(window_id)) => Some(SourceTab::Related(
@@ -1273,6 +1301,7 @@ impl TabAccess {
                     .and_then(|window_id| created_tab_placement(window_id, pinned, index, tabs, windows));
                 Ok(Action::Create {
                     url,
+                    cookie_store_id,
                     active: active.unwrap_or(!discarded),
                     muted: optional_bool(object, "muted")?.unwrap_or(false),
                     source_tab,
@@ -1555,6 +1584,7 @@ impl TabAccess {
                     .map_err(|_| format!("Tab {} cannot be duplicated", tab.id))?;
                 Ok(Action::Create {
                     url: Some(url),
+                    cookie_store_id: Some(tab.cookie_store_id.to_owned()),
                     active: active.unwrap_or(true),
                     muted: tab.muted,
                     source_tab: Some(SourceTab::Related(tab.id)),
@@ -1729,17 +1759,6 @@ impl TabAccess {
         let discarded = optional_bool(query_info, "discarded")?;
         let auto_discardable = optional_bool(query_info, "autoDiscardable")?;
         let opener_tab_id = query_id(query_info, "openerTabId")?;
-        let stores = match query_info.get("cookieStoreId") {
-            Some(Value::String(id)) => Some(vec![id.as_str()]),
-            _ => optional_strings(query_info, "cookieStoreId")?,
-        };
-        let matches_store = |private| {
-            stores
-                .as_ref()
-                .is_none_or(|ids| ids.contains(&cookies::store_id(private)))
-        };
-        let include_normal = matches_store(false);
-        let include_private = matches_store(true);
         let camera = optional_bool(query_info, "camera")?;
         let microphone = optional_bool(query_info, "microphone")?;
         let screen = ScreenQuery::parse(query_info)?;
@@ -1776,6 +1795,13 @@ impl TabAccess {
             .map(|urls| MatchPatternSet::parse_documents(urls, &self.uuid))
             .transpose()?;
 
+        let cookie_store_ids = match query_info.get("cookieStoreId") {
+            Some(Value::String(id)) => Some(vec![id.as_str()]),
+            _ => optional_strings(query_info, "cookieStoreId")?,
+        };
+        if cookie_store_ids.is_some() && !self.has_cookies_permission {
+            return Err("cookieStoreId needs the cookies permission".to_owned());
+        }
         let window_type = optional_string(query_info, "windowType")?
             .map(windows::window_type)
             .transpose()?;
@@ -1799,7 +1825,6 @@ impl TabAccess {
 
         Ok(tabs
             .iter()
-            .filter(|tab| if tab.incognito { include_private } else { include_normal })
             .filter(|tab| active.is_none_or(|active| tab.active == active))
             .filter(|tab| highlighted.is_none_or(|highlighted| tab.active == highlighted))
             .filter(|tab| current_window.is_none_or(|current| is_in_current_window(tab) == current))
@@ -1809,6 +1834,11 @@ impl TabAccess {
             .filter(|tab| window_id.is_none_or(|id| is_in_window(tab, id)))
             .filter(|tab| matching_windows.as_ref().is_none_or(|ids| ids.contains(&tab.window_id)))
             .filter(|tab| pinned.is_none_or(|pinned| tab.pinned == pinned))
+            .filter(|tab| {
+                cookie_store_ids
+                    .as_ref()
+                    .is_none_or(|ids| ids.contains(&tab.cookie_store_id))
+            })
             .filter(|tab| audible.is_none_or(|audible| tab.audible == audible))
             .filter(|tab| muted.is_none_or(|muted| tab.muted == muted))
             .filter(|tab| discarded.is_none_or(|value| tab.discarded == value))
@@ -1892,6 +1922,7 @@ mod tests {
                 url: "https://a.example/page",
                 title: "Page A",
                 fav_icon_url: Some("https://a.example/favicon.ico"),
+                cookie_store_id: DEFAULT_STORE_ID,
                 default_zoom: 1.0,
                 auto_discardable: true,
                 ..Tab::default()
@@ -1905,6 +1936,7 @@ mod tests {
                 default_zoom: 1.25,
                 url: "https://b.example/",
                 title: "Page B",
+                cookie_store_id: DEFAULT_STORE_ID,
                 auto_discardable: true,
                 ..Tab::default()
             },
@@ -1915,6 +1947,7 @@ mod tests {
                 active: true,
                 url: "https://a.example/other",
                 title: "Other window",
+                cookie_store_id: "firefox-container-7",
                 auto_discardable: true,
                 ..Tab::default()
             },
@@ -2099,7 +2132,7 @@ mod tests {
 
     #[test]
     fn queries_match_properties_shared_by_all_tabs() {
-        let access = access(&[]);
+        let access = access(&["cookies"]);
         for key in ["attention", "discarded", "frozen", "hidden", "autoDiscardable"] {
             let value = key == "autoDiscardable";
             assert_eq!(ids(&query(&access, json!({(key): value})).unwrap()), [1, 2, 3], "{key}");
@@ -2112,10 +2145,7 @@ mod tests {
             assert!(query(&access, json!({(key): 1.5})).is_err());
         }
         for stores in [json!("firefox-default"), json!(["other", "firefox-default"])] {
-            assert_eq!(
-                ids(&query(&access, json!({"cookieStoreId": stores})).unwrap()),
-                [1, 2, 3]
-            );
+            assert_eq!(ids(&query(&access, json!({"cookieStoreId": stores})).unwrap()), [1, 2]);
         }
         for stores in [json!("other"), json!(["other"]), json!([])] {
             assert!(query(&access, json!({"cookieStoreId": stores})).unwrap().is_empty());
@@ -2259,6 +2289,7 @@ mod tests {
             handle("duplicate", json!([2, {"active": false}])),
             Ok(Action::Create {
                 url: Some("https://b.example/".to_owned()),
+                cookie_store_id: Some(DEFAULT_STORE_ID.to_owned()),
                 active: false,
                 muted: false,
                 source_tab: Some(SourceTab::Related(2)),
@@ -2338,6 +2369,7 @@ mod tests {
             create("https://example.org/"),
             Ok(Action::Create {
                 url: Some("https://example.org/".to_owned()),
+                cookie_store_id: None,
                 active: true,
                 muted: false,
                 source_tab: None,
@@ -2351,6 +2383,7 @@ mod tests {
             create("page.html"),
             Ok(Action::Create {
                 url: Some(format!("{SCHEME}://{UUID}/page.html")),
+                cookie_store_id: None,
                 active: true,
                 muted: false,
                 source_tab: None,
@@ -2370,6 +2403,7 @@ mod tests {
             access.handle("create", &[json!({ "active": false })], &[], &[], None),
             Ok(Action::Create {
                 url: None,
+                cookie_store_id: None,
                 active: false,
                 muted: false,
                 source_tab: None,
@@ -2379,6 +2413,52 @@ mod tests {
                 placement: None,
             })
         );
+    }
+
+    #[test]
+    fn v22_tabs_tell_open_and_match_their_cookie_store() {
+        const CONTAINER: &str = "firefox-container-7";
+        let access = access(&["tabs", "cookies"]);
+        let ids = |query_info: Value| -> Vec<u64> {
+            let tabs = query(&access, query_info).unwrap();
+            tabs.iter().map(|tab| tab["id"].as_u64().unwrap()).collect()
+        };
+        assert_eq!(ids(json!({ "cookieStoreId": CONTAINER })), [3]);
+        assert_eq!(
+            ids(json!({ "cookieStoreId": [CONTAINER, DEFAULT_STORE_ID] })),
+            [1, 2, 3]
+        );
+        assert!(ids(json!({ "cookieStoreId": "firefox-container-8" })).is_empty());
+        assert_eq!(access.tab_json(&tabs()[2])["cookieStoreId"], CONTAINER);
+
+        let store_of = |access: &TabAccess, function: &str, arguments: Value| match access.handle(
+            function,
+            arguments.as_array().unwrap(),
+            &tabs(),
+            &windows(),
+            Some(1),
+        ) {
+            Ok(Action::Create { cookie_store_id, .. }) => Ok(cookie_store_id),
+            Ok(action) => panic!("not a new tab: {action:?}"),
+            Err(error) => Err(error),
+        };
+        assert_eq!(
+            store_of(&access, "create", json!([{ "cookieStoreId": CONTAINER }])),
+            Ok(Some(CONTAINER.to_owned()))
+        );
+        assert_eq!(store_of(&access, "create", json!([{}])), Ok(None));
+        assert_eq!(
+            store_of(&access, "duplicate", json!([3, null])),
+            Ok(Some(CONTAINER.to_owned()))
+        );
+        assert!(store_of(&access, "create", json!([{ "cookieStoreId": "firefox-private" }])).is_err());
+        assert!(store_of(&access, "create", json!([{ "cookieStoreId": "x" }])).is_err());
+        let without_cookies = self::access(&["tabs"]);
+        assert_eq!(
+            store_of(&without_cookies, "create", json!([{ "cookieStoreId": CONTAINER }])),
+            Err(format!("No permission for cookieStoreId: {CONTAINER}"))
+        );
+        assert!(query(&without_cookies, json!({ "cookieStoreId": CONTAINER })).is_err());
     }
 
     #[test]
@@ -2613,6 +2693,7 @@ mod tests {
         let created = |source_tab, placement| {
             Ok(Action::Create {
                 url: None,
+                cookie_store_id: None,
                 active: true,
                 muted: false,
                 source_tab: Some(source_tab),

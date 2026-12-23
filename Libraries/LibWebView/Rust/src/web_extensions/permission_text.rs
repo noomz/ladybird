@@ -167,6 +167,7 @@ const FEATURES: &[(&str, Rank, &str)] = &[
     ("clipboardRead", Rank::Sensitive, "Read your clipboard"),
     ("clipboardWrite", Rank::Other, "Write to your clipboard"),
     ("contextMenus", Rank::Other, "Add menu items"),
+    ("contextualIdentities", Rank::Other, "See and change your containers"),
     ("cookies", Rank::Sensitive, "Read and change cookies"),
     ("declarativeNetRequest", Rank::Sensitive, "Block content on websites"),
     (

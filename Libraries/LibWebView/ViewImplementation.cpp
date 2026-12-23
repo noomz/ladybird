@@ -1307,15 +1307,16 @@ void ViewImplementation::allow_scripts_to_close()
     page().async_set_top_level_traversable_is_closable_by_script(true);
 }
 
-void ViewImplementation::defer_first_load(URL::URL const& url, String const& title)
+void ViewImplementation::defer_first_load(URL::URL const& url, String const& title, Optional<ContainerNavigation> chain)
 {
     // A new tab can be the first tab of a new window, in which case it is already selected.
     if (is_current_tab_of_window() && Application::the().ui_places_tabs_in_windows()) {
-        load_for_extension(url);
+        load_for_extension(url, Web::Bindings::NavigationHistoryBehavior::Auto, move(chain));
         return;
     }
     // Keep the destination separate from the URL of the actual initial empty document.
     m_deferred_first_load = url;
+    m_container_navigation_of_deferred_first_load = move(chain);
     update_displayed_url();
     set_title(Utf16String::from_utf8(title));
 }
@@ -1323,7 +1324,7 @@ void ViewImplementation::defer_first_load(URL::URL const& url, String const& tit
 void ViewImplementation::load_if_deferred()
 {
     if (m_deferred_first_load.has_value()) {
-        load_for_extension(*m_deferred_first_load);
+        load_for_extension(*m_deferred_first_load, Web::Bindings::NavigationHistoryBehavior::Auto, move(m_container_navigation_of_deferred_first_load));
         return;
     }
     if (!m_document_discarded || is_loading() || m_waiting_to_restore_discarded_document)
@@ -1358,10 +1359,10 @@ void ViewImplementation::load_from_browser_ui(URL::URL const& url, Web::Bindings
     load(traversable().prepare_navigation(page_url, {}, history_handling), WebContentPage::BrowserUI {}, move(chain));
 }
 
-void ViewImplementation::load_for_extension(URL::URL const& url, Web::Bindings::NavigationHistoryBehavior history_handling)
+void ViewImplementation::load_for_extension(URL::URL const& url, Web::Bindings::NavigationHistoryBehavior history_handling, Optional<ContainerNavigation> chain)
 {
     // NB: An extension can load a URL that a page gave it.
-    load(traversable().prepare_navigation(url, {}, history_handling), WebContentPage::BrowserUI {}, ShowPendingURL::No);
+    load(traversable().prepare_navigation(url, {}, history_handling), WebContentPage::BrowserUI {}, ShowPendingURL::No, move(chain));
 }
 
 // A navigation a page asked the browser's UI to start for it — a link opened with a middle-click, e.g. — whose
@@ -1383,6 +1384,7 @@ void ViewImplementation::clear_deferred_first_load()
     if (!m_deferred_first_load.has_value())
         return;
     m_deferred_first_load.clear();
+    m_container_navigation_of_deferred_first_load.clear();
     ExtensionTabs::view_did_change(*this);
 }
 
@@ -1430,17 +1432,17 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
     dump_session_history("load"sv);
 }
 
-Optional<ViewImplementation&> ViewImplementation::open_blank_new_tab_for_extension(Web::HTML::ActivateTab activate_tab, IsPrivate is_private)
+Optional<ViewImplementation&> ViewImplementation::open_blank_new_tab_for_extension(Web::HTML::ActivateTab activate_tab, SessionKey const& session_key)
 {
     // NB: A background page is in no window, so the tabs it opens go to the active one, unless that is private. A tab
-    //     opens next to this view only if it is as private, and a private tab opens only next to a private view. An
-    //     extension never opens one in a container, which it could not see (V22).
+    //     opens next to this view only if it is as private, and a private tab opens only next to a private view.
+    auto is_private = WebView::is_private(session_key);
     auto const* related_view = is_extension_background_page() || is_private != this->is_private() ? nullptr : this;
     if (related_view || is_private == IsPrivate::No) {
-        if (auto view = Application::the().open_blank_new_tab(activate_tab, related_view, is_private == IsPrivate::Yes ? Application::MayBePrivate::Yes : Application::MayBePrivate::No); view.has_value())
+        if (auto view = Application::the().open_blank_new_tab(activate_tab, related_view, session_key); view.has_value())
             return view;
     }
-    if (auto* view = create_view_for_new_tab_or_window(session_key_for(is_private)))
+    if (auto* view = create_view_for_new_tab_or_window(session_key))
         return *view;
     return {};
 }
@@ -5999,12 +6001,16 @@ ErrorOr<void> ViewImplementation::restore_session_history_from_snapshot(SessionH
     return {};
 }
 
-bool ViewImplementation::copy_session_history_from(ViewImplementation const& source)
+bool ViewImplementation::copy_session_history_from(ViewImplementation const& source, Optional<ContainerNavigation> const& chain)
 {
     if (!source.traversable().session_history().current_entry().document_state->ever_populated)
         return false;
 
-    traversable().copy_session_history_from(source.traversable());
+    VERIFY(&session() == &source.session());
+    // NB: The token of a confirm page is of no use in another view, which asks again instead.
+    traversable().copy_session_history_from(source.traversable(), [&](auto& history) { source.replace_container_confirmations(history); });
+    if (traversable().session_history().current_entry().url.scheme().is_one_of("http"sv, "https"sv))
+        m_container_navigation_of_copied_history = chain;
     reconstruct_current_session_history_entry_with_history_operation("copied-session-history-of-another-tab"sv);
     update_navigation_action_state();
     return true;

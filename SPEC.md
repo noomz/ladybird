@@ -58,7 +58,8 @@ Ladybird fork: per-tab containers = named, colored, persistent isolated Browsing
   - `contextualIdentities` (own permission, no prompt): get, query, getSupportedColors, getSupportedIcons, create, update, move, remove, onCreated, onUpdated, onRemoved. identity = name, icon, iconUrl, color, colorCode, cookieStoreId.
   - `cookies.*`: `storeId` picks jar, missing → default store. `getAllCookieStores` = stores of open tabs w/ their tab ids. `onChanged` ∀ non-private store.
   - `tabs.Tab.cookieStoreId` real; `tabs.query` filters by it (string or list); `tabs.create` + `windows.create` open in it, ! `cookies` permission. `tabs.duplicate` keeps store.
-  - `cookieStoreId` for downloads + registered content scripts, site association API: T56. until then a container named there → error, ⊥ ignored.
+  - `contentScripts.register` + `userScripts.register`: `cookieStoreId` (string or list) limits script to those stores; unknown store → error. webRequest details + `sessions.getRecentlyClosed` tabs carry `cookieStoreId`. extension popup of container tab = default session (= background page).
+  - `cookieStoreId` for `downloads.download`, site association API: T56. until then store named for download → error, ⊥ ignored.
 
 ## §V invariants
 
@@ -184,14 +185,14 @@ T55|x|tab moved to new window (`BrowserWindow::adopt_tab`) → session store for
 
 id|status|task|cites
 T45|x|per-container proxy: `Container.proxy` → RequestServer instances of that session (`HelperProcess.cpp:729`), WebRTC, about:containers field. #6048 ask. test|V31,V14,I.container-model,I.containers-json,I.webui
-T46|.|WebExtension `contextualIdentities` + real `cookieStoreId` in cookies, tabs, windows; content scripts, webRequest, messages in container tabs. test|I.ext,V7,V22,V24,V25
+T46|x|WebExtension `contextualIdentities` + real `cookieStoreId` in cookies, tabs, windows; content scripts, webRequest, messages in container tabs. test|I.ext,V7,V22,V24,V25
 T47|.|setting: pick container for every new tab|I.ui-qt
 T48|.|docs: `Documentation/Containers.md` (model, dirs, invariants)|-
 T49|.|temporary containers (auto-delete on last tab close)|V9
 T50|x|wildcard / subdomain assignments per V12 (#6048 ask): host_key parse + match, about:containers add, URL-bar item names covering rule. test|V12,V14,I.site-assignment,I.webui,I.ui-qt
 T51|-|sync containers + assignments. dropped: no account system|-
 T54|x|path prefix assignments per V12, after T50: `path` in model + JSON, match, IPC set/remove by (host_key, path), about:containers add, URL-bar item names covering rule. test|V12,V14,I.site-assignment,I.hub-ipc,I.webui,I.ui-qt
-T56|.|extensions, rest of I.ext: `cookieStoreId` for `downloads.download` + registered content scripts, site association API (setSiteAssociation, removeSiteAssociation, getSiteAssociation, querySiteAssociations, onSiteAssociationChanged). test|I.ext,V12,V21,V22
+T56|.|extensions, rest of I.ext: `cookieStoreId` for `downloads.download`, site association API (setSiteAssociation, removeSiteAssociation, getSiteAssociation, querySiteAssociations, onSiteAssociationChanged). test|I.ext,V12,V21,V22
 
 ## §B bugs
 

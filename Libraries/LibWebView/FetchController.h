@@ -31,6 +31,7 @@
 #include <LibWebView/Extension.h>
 #include <LibWebView/Forward.h>
 #include <LibWebView/PartitionedRequestServerClient.h>
+#include <LibWebView/SessionKey.h>
 #include <LibWebView/WebDriverBiDiNetworkEvents.h>
 
 namespace WebView {
@@ -69,8 +70,8 @@ struct ExtensionNavigationAccess {
     // The tab and the frame of the navigable, as extensions see them in the webRequest events of the navigation.
     Optional<u64> tab_id;
     NavigationFrame frame;
-    // Whether the navigation is in a private session, where it loads files only of the extensions that run there.
-    IsPrivate is_private { IsPrivate::No };
+    // The session of the navigation. In the private one, it loads files only of the extensions that run there.
+    SessionKey session_key { DefaultSession {} };
 };
 
 // Loads each request through a RequestServer client bound to its network partition key's sites.

@@ -109,7 +109,7 @@ pub fn request(function: &str, arguments: &[Value], ids: &SessionIds) -> Result<
 }
 
 /// The answer of sessions.getRecentlyClosed() from the JSON of the closed tabs that the UI gave, most recently closed
-/// first: an array of {id, url, closedAt, index, pinned}, where index is left out if the UI does not know it. The URL is only in the answer if the extension sees it, which
+/// first: an array of {id, url, closedAt, cookieStoreId, index, pinned}, where index is left out if the UI does not know it. The URL is only in the answer if the extension sees it, which
 /// `sees_url` tells, as for an open tab.
 // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/sessions/Session
 pub fn recently_closed_result(
@@ -147,6 +147,10 @@ pub fn recently_closed_result(
             json!(closed_tab.get("pinned").and_then(Value::as_bool).unwrap_or(false)),
         );
         tab.insert("incognito".to_owned(), json!(false));
+        tab.insert(
+            "cookieStoreId".to_owned(),
+            closed_tab.get("cookieStoreId").cloned().unwrap_or(Value::Null),
+        );
         if let Some(url) = closed_tab.get("url").and_then(Value::as_str)
             && sees_url(url)
         {
@@ -165,7 +169,7 @@ mod tests {
     use super::*;
 
     const CLOSED_TABS: &str = r#"[
-        { "id": 7, "url": "https://a.example/", "closedAt": 20, "index": 2, "pinned": true },
+        { "id": 7, "url": "https://a.example/", "closedAt": 20, "index": 2, "pinned": true, "cookieStoreId": "firefox-container-7" },
         { "id": 3, "url": "https://b.example/", "closedAt": 10, "index": 0, "pinned": false }
     ]"#;
 
@@ -200,6 +204,7 @@ mod tests {
         let mut other_ids = SessionIds::default();
         let sessions = recently_closed_result(CLOSED_TABS, 25, &mut ids, |_| true).unwrap();
         let other_sessions = recently_closed_result(CLOSED_TABS, 25, &mut other_ids, |_| true).unwrap();
+        assert_eq!(sessions[0]["tab"]["cookieStoreId"], "firefox-container-7");
         let session_id = sessions[0]["tab"]["sessionId"].as_str().unwrap();
         assert_eq!(session_id.len(), 32);
         assert_ne!(session_id, other_sessions[0]["tab"]["sessionId"].as_str().unwrap());

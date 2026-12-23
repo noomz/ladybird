@@ -32,6 +32,7 @@ const GRANTED_WITHOUT_PROMPT: &[&str] = &[
     "activeTab",
     "alarms",
     "contextMenus",
+    "contextualIdentities",
     "idle",
     "menus",
     "storage",

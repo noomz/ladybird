@@ -69,6 +69,7 @@
 #include <LibWebView/CrashReportStore.h>
 #include <LibWebView/ExtensionBackgroundPage.h>
 #include <LibWebView/ExtensionContentScripts.h>
+#include <LibWebView/ExtensionContainers.h>
 #include <LibWebView/ExtensionCookies.h>
 #include <LibWebView/ExtensionDownloads.h>
 #include <LibWebView/ExtensionIdentity.h>
@@ -1640,7 +1641,7 @@ void Application::remove_installed_extension(StringView id)
     auto url = uninstall_url.has_value() ? URL::Parser::basic_parse(*uninstall_url) : Optional<URL::URL> {};
     if (!url.has_value())
         return;
-    if (auto view = open_blank_new_tab(Web::HTML::ActivateTab::Yes, nullptr, MayBePrivate::No); view.has_value())
+    if (auto view = open_blank_new_tab(Web::HTML::ActivateTab::Yes, nullptr, SessionKey { DefaultSession {} }); view.has_value())
         view->load_from_browser_ui(*url);
 }
 
@@ -2236,7 +2237,7 @@ ErrorOr<NonnullRefPtr<BrowsingSession>> Application::session_for(SessionKey cons
                 auto current = the().m_private_session.ptr();
                 if (!current || current->cookie_jar.ptr() != jar)
                     return;
-                ExtensionCookies::cookie_did_change(cookie, change, IsPrivate::Yes);
+                ExtensionCookies::cookie_did_change(PrivateSession {}, cookie, change);
             });
             session->permission_manager = PermissionManager::create_for_private_session(*the().m_default_session->permission_manager);
             session->permission_manager->register_observer(*the().m_permission_manager_observer);
@@ -2250,6 +2251,14 @@ ErrorOr<NonnullRefPtr<BrowsingSession>> Application::session_for(SessionKey cons
 ErrorOr<RefPtr<BrowsingSession>> Application::container_session_with_data(ContainerId const& id)
 {
     return the().m_container_sessions->session_with_data(id);
+}
+
+// NB: Each session that is not private is the default one or that of a container.
+SessionKey Application::session_key_of(BrowsingSession const& session)
+{
+    if (auto id = the().m_container_sessions->container_of(session); id.has_value())
+        return id.release_value();
+    return session_key_for(session.is_private());
 }
 
 Vector<Container> Application::containers()
@@ -3176,7 +3185,10 @@ ErrorOr<void> Application::launch_services()
             .might_share_profile = might_share_profile,
             .previous_session_cookies = previous_session_cookies,
         });
-    m_container_sessions->on_session_created = [this](BrowsingSession& session) {
+    m_container_sessions->on_session_created = [this](ContainerId const& id, BrowsingSession& session) {
+        session.cookie_jar->set_on_cookie_change([id](HTTP::Cookie::Cookie const& cookie, CookieChange change) {
+            ExtensionCookies::cookie_did_change(id, cookie, change);
+        });
         apply_permission_defaults(*session.permission_manager);
         session.permission_manager->set_os_denies_geolocation(os_denies_geolocation());
         session.permission_manager->register_observer(*m_permission_manager_observer);
@@ -3188,9 +3200,12 @@ ErrorOr<void> Application::launch_services()
         for (auto& session : m_container_sessions->update_proxies())
             apply_changed_proxy(*session);
         ContainersUI::containers_changed();
+        auto containers_before = exchange(m_containers_known_to_extensions, containers());
+        ExtensionContainers::containers_changed(containers_before, m_containers_known_to_extensions);
         if (on_containers_changed)
             on_containers_changed();
     };
+    m_containers_known_to_extensions = containers();
 
     m_settings_observer = make<ApplicationSettingsObserver>();
 
@@ -3233,7 +3248,7 @@ ErrorOr<void> Application::launch_services()
     }
 
     m_default_session->cookie_jar->set_on_cookie_change([](HTTP::Cookie::Cookie const& cookie, CookieChange change) {
-        ExtensionCookies::cookie_did_change(cookie, change, IsPrivate::No);
+        ExtensionCookies::cookie_did_change(DefaultSession {}, cookie, change);
     });
 
     m_file_downloader.adopt_download_store({}, *m_download_store);

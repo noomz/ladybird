@@ -23,7 +23,7 @@ use super::api;
 use super::bookmarks;
 use super::browser_settings;
 use super::content_scripts::{ContentScriptInjection, ContentScripts};
-use super::cookies::{self, CookieAccess, CookieToSet, JarCookie, JarRules, Outcome};
+use super::cookies::{self, CookieAccess, CookieToSet, JarCookie, JarRules, Outcome, TabStore};
 use super::declarative_net_request::{self, Rules};
 use super::dns;
 use super::downloads::{self, ExtensionDownloads};
@@ -1840,13 +1840,13 @@ pub enum FfiCookiesAnswerKind {
     Remove,
 }
 
-/// Runs the function of the cookies API with the arguments, a JSON array, on the cookies of the jars, a JSON list of
-/// what cookies::JarCookie::from_json() reads. `tab_ids` are the tabs of the default store, and `private_tab_ids` those
-/// of the private one if `has_private_store`, see cookies::Stores. Calls `on_answer` with what the Hub does, a JSON value
-/// or an error, and for a cookie to set or remove, its JSON.
+/// Runs the function of the cookies API with the arguments, a JSON array, on the cookies of the jar, a JSON list of
+/// what cookies::JarCookie::from_json() reads. `tabs` are the tabs that the extension sees, `has_private_store` tells
+/// whether there is a private session, and `caller_store_id` is the store of the calling page, see cookies::Stores. Calls
+/// `on_answer` with what the Hub does, a JSON value or an error, and for a cookie to set or remove, its JSON.
 ///
 /// # Safety
-/// `extension` must be live, the bytes and the IDs must be lent for the call, and `site_of`, `is_secure` and `on_answer`
+/// `extension` must be live, the bytes and the tabs must be lent for the call, and `site_of`, `is_secure` and `on_answer`
 /// must be safe to call, `on_answer` with `ctx`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn web_extensions_extension_cookies_request(
@@ -1854,28 +1854,34 @@ pub unsafe extern "C" fn web_extensions_extension_cookies_request(
     function: FfiBytes,
     arguments_json: FfiBytes,
     cookies_json: FfiBytes,
-    tab_ids: *const u64,
+    tabs: *const FfiTab,
     tab_count: usize,
     has_private_store: bool,
-    private_tab_ids: *const u64,
-    private_tab_count: usize,
-    caller_is_private: bool,
+    caller_store_id: FfiBytes,
     site_of: SiteOf,
     is_secure: IsSecureUrl,
     ctx: *mut c_void,
     on_answer: unsafe extern "C" fn(ctx: *mut c_void, kind: FfiCookiesAnswerKind, value: FfiBytes, cookie: FfiBytes),
 ) {
     abort_on_panic(|| {
-        // SAFETY: The caller lends the bytes and the IDs.
-        let (function, arguments_json, cookies_json, tab_ids, private_tab_ids) = unsafe {
+        // SAFETY: The caller lends the bytes and the tabs.
+        let (function, arguments_json, cookies_json, caller_store_id, ffi_tabs) = unsafe {
             (
                 function.to_string_lossy(),
                 arguments_json.to_string_lossy(),
                 cookies_json.to_string_lossy(),
-                ak::slice_from_raw_parts(tab_ids, tab_count),
-                ak::slice_from_raw_parts(private_tab_ids, private_tab_count),
+                caller_store_id.to_string_lossy(),
+                ak::slice_from_raw_parts(tabs, tab_count),
             )
         };
+        // SAFETY: The caller lends the strings of the tabs.
+        let strings = unsafe { strings_of(ffi_tabs) };
+        let stores = TabStore::of_tabs(
+            ffi_tabs
+                .iter()
+                .zip(&strings)
+                .map(|(tab, strings)| (tab.id, strings.cookie_store_id.as_str())),
+        );
         let now = alarms::now();
         let outcome = match (
             &extension.cookies,
@@ -1889,9 +1895,9 @@ pub unsafe extern "C" fn web_extensions_extension_cookies_request(
                 &arguments,
                 &JarCookie::list_from_json(&cookies_json, now),
                 &cookies::Stores {
-                    tab_ids,
-                    private_tab_ids: has_private_store.then_some(private_tab_ids),
-                    caller_is_private,
+                    of_tabs: &stores,
+                    private_store_is_open: has_private_store,
+                    caller: &caller_store_id,
                 },
                 now,
                 &JarRules {
@@ -2722,6 +2728,8 @@ pub struct FfiWebRequest {
     pub request_body_size: u64,
     pub request_body_error: FfiBytes,
     pub incognito: bool,
+    /// The ID of the cookie store of the session that the request is of.
+    pub cookie_store_id: FfiBytes,
 }
 
 /// A header of a request or a response.
@@ -3223,6 +3231,8 @@ pub unsafe extern "C" fn web_extensions_extension_web_request_recipients(
             )
         };
         // SAFETY: The caller lends the bytes.
+        let cookie_store_id = unsafe { request.cookie_store_id.to_string_lossy() };
+        // SAFETY: The caller lends the bytes.
         let request_body = unsafe { request_body_of(request) }.map(|request_body| {
             web_request::request_body_json(&request_body, &|bytes| {
                 String::from_utf16_lossy(&ak::encode_base64(bytes, ak::Base64Alphabet::Base64, false).to_utf16())
@@ -3250,6 +3260,7 @@ pub unsafe extern "C" fn web_extensions_extension_web_request_recipients(
             error: (!error.is_empty()).then_some(error.as_str()),
             request_body: request_body.as_ref(),
             incognito: request.incognito,
+            cookie_store_id: &cookie_store_id,
         };
         for recipient in web_requests.recipients(&event, &request) {
             let (namespace_id, local_id) = recipient.document;
@@ -3443,6 +3454,7 @@ pub struct FfiTab {
     /// Empty if the tab has no favicon.
     pub fav_icon_url: FfiBytes,
     pub incognito: bool,
+    pub cookie_store_id: FfiBytes,
 }
 
 /// The strings of a tab that the C++ side lends.
@@ -3451,6 +3463,7 @@ struct TabStrings {
     url: String,
     title: String,
     fav_icon_url: String,
+    cookie_store_id: String,
 }
 
 impl FfiTab {
@@ -3464,6 +3477,7 @@ impl FfiTab {
                 url: self.url.to_string_lossy(),
                 title: tabs::bounded_title(&self.title.to_string_lossy()).to_owned(),
                 fav_icon_url: self.fav_icon_url.to_string_lossy(),
+                cookie_store_id: self.cookie_store_id.to_string_lossy(),
             }
         }
     }
@@ -3501,6 +3515,7 @@ impl FfiTab {
             title: &strings.title,
             fav_icon_url: (!strings.fav_icon_url.is_empty()).then_some(strings.fav_icon_url.as_str()),
             incognito: self.incognito,
+            cookie_store_id: &strings.cookie_store_id,
         }
     }
 }
@@ -4105,6 +4120,8 @@ pub struct FfiTabsAction {
     /// The moves of MoveTabs.
     pub moves: *const FfiTabMove,
     pub move_count: usize,
+    /// The ID of the cookie store that the tabs of Create and OpenWindow use, or empty for the default one.
+    pub cookie_store_id: FfiBytes,
     /// The URLs that OpenWindow opens.
     pub urls: *const FfiBytes,
     pub url_count: usize,
@@ -4317,6 +4334,7 @@ pub unsafe extern "C" fn web_extensions_extension_handle_tabs_request(
             window_id: 0,
             moves: std::ptr::null(),
             move_count: 0,
+            cookie_store_id: FfiBytes::from_slice(&[]),
             urls: std::ptr::null(),
             url_count: 0,
             focused: -1,
@@ -4400,6 +4418,7 @@ pub unsafe extern "C" fn web_extensions_extension_handle_tabs_request(
             }
             Ok(tabs::Action::Create {
                 url,
+                cookie_store_id,
                 active,
                 muted,
                 source_tab,
@@ -4425,6 +4444,8 @@ pub unsafe extern "C" fn web_extensions_extension_handle_tabs_request(
                 action.active = i8::from(*active);
                 action.muted = i8::from(*muted);
                 action.opens_window = *opens_window;
+                action.cookie_store_id =
+                    FfiBytes::from_slice(cookie_store_id.as_deref().unwrap_or_default().as_bytes());
                 if let Some(placement) = placement {
                     action.window_key = placement.window_key;
                     if placement.pinned {
@@ -4508,6 +4529,7 @@ pub unsafe extern "C" fn web_extensions_extension_handle_tabs_request(
                     from_key,
                     allow_scripts_to_close,
                     title_preface,
+                    cookie_store_id,
                     tab_id,
                     state,
                     is_popup,
@@ -4515,6 +4537,8 @@ pub unsafe extern "C" fn web_extensions_extension_handle_tabs_request(
                     is_private,
                     ..
                 } => {
+                    action.cookie_store_id =
+                        FfiBytes::from_slice(cookie_store_id.as_deref().unwrap_or_default().as_bytes());
                     action.kind = FfiTabsActionKind::OpenWindow;
                     action.allow_scripts_to_close = *allow_scripts_to_close;
                     action.is_private = *is_private;
@@ -4783,6 +4807,7 @@ pub unsafe extern "C" fn web_extensions_extension_content_scripts_of_document(
     principal_url: FfiBytes,
     fallback_url: FfiBytes,
     is_top_level: bool,
+    cookie_store_id: FfiBytes,
     ctx: *mut c_void,
     on_file: unsafe extern "C" fn(
         ctx: *mut c_void,
@@ -4805,6 +4830,8 @@ pub unsafe extern "C" fn web_extensions_extension_content_scripts_of_document(
         };
         let principal_url = (!principal_url.is_empty()).then_some(principal_url.as_str());
         let fallback_url = (!fallback_url.is_empty()).then_some(fallback_url.as_str());
+        // SAFETY: The caller lends the bytes.
+        let cookie_store_id = unsafe { cookie_store_id.to_string_lossy() };
         let has_user_scripts = core::cell::Cell::new(false);
         // NB: The files of a user script come one after another, and only the first one has its metadata, so that it
         //     is sent once.
@@ -4856,6 +4883,7 @@ pub unsafe extern "C" fn web_extensions_extension_content_scripts_of_document(
                 principal_url,
                 fallback_url,
                 is_top_level,
+                &cookie_store_id,
                 |effective_url, match_about_blank| {
                     extension
                         .tabs

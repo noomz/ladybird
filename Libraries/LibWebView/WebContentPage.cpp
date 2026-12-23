@@ -48,6 +48,8 @@
 #include <LibWebView/ExtensionActions.h>
 #include <LibWebView/ExtensionBackgroundPage.h>
 #include <LibWebView/ExtensionContentScripts.h>
+#include <LibWebView/ExtensionContainers.h>
+#include <LibWebView/ExtensionCookieStores.h>
 #include <LibWebView/ExtensionCookies.h>
 #include <LibWebView/ExtensionDownloads.h>
 #include <LibWebView/ExtensionIdentity.h>
@@ -1769,7 +1771,7 @@ void WebContentPage::did_request_extension_resource(URL::URL url, ByteString met
         client().rebind_named_blob_url_entry(*url_that_redirected);
     if (url_that_redirected.has_value() && !extension->narrow_access_after_redirect(url.serialize_path(), *url_that_redirected, access, requester))
         return;
-    web_request.is_private = client().is_private() == IsPrivate::Yes;
+    web_request.session_key = Application::session_key_of(client().session());
     ExtensionWebRequests::will_load_extension_resource(move(web_request), m_resource_requester_id, [page = NonnullRefPtr { *this }, extension = extension.release_nonnull(), path = url.serialize_path(), access, requester, reply = move(reply)](bool may_load) mutable {
         if (!page->is_open() || !may_load)
             return;
@@ -1948,6 +1950,15 @@ void WebContentPage::did_send_extension_api_request(Web::HTML::CrossProcessId do
         return;
     }
 
+    // NB: Private windows neither list nor change the containers (V10).
+    if (namespace_name == "contextualIdentities"sv) {
+        if (client().is_private() == IsPrivate::Yes)
+            reply("contextualIdentities is not available in private browsing"_string, {});
+        else
+            ExtensionContainers::handle_request(*extension, move(reply), function_name, arguments_json);
+        return;
+    }
+
     if (namespace_name.is_one_of("action"sv, "browserAction"sv, "pageAction"sv)) {
         auto view = sender->navigable.top_level_traversable().view();
         auto current_window = view.has_value() ? ExtensionTabs::window_id_of(*view) : Optional<u64> {};
@@ -2007,6 +2018,11 @@ void WebContentPage::did_send_extension_api_request(Web::HTML::CrossProcessId do
     //     again, and the two agree on what is left of it.
     if (namespace_name == "permissions"sv && function_name == "request"sv && !consume_extension_user_activation(document_id)) {
         reply("permissions.request may only be called from a user input handler"_string, {});
+        return;
+    }
+
+    if (namespace_name.is_one_of("contentScripts"sv, "userScripts"sv) && function_name == "register"sv && !ExtensionCookieStores::names_known_stores_only(*extension, Application::session_key_of(client().session()), arguments_json)) {
+        reply("Invalid cookieStoreId"_string, {});
         return;
     }
 
@@ -3831,21 +3847,19 @@ Optional<WebContentPage::NavigationFromPage> WebContentPage::take_held_navigatio
 static ExtensionNavigationAccess extension_navigation_access(WebContentClient const& requesting_client, WebContentPage::NavigationInitiator const& initiator, Optional<String> const& held_extension_uuid)
 {
     using Scope = ExtensionNavigationAccess::Scope;
-    if (Application::is_container_session(requesting_client.session()))
-        return { Scope::None, {}, {}, {}, {} };
     // NB: A navigation in a private session loads the files only of the extensions that run in private sessions.
-    auto is_private = requesting_client.is_private();
+    auto session_key = Application::session_key_of(requesting_client.session());
     if (initiator.has<WebContentPage::BrowserUI>())
-        return { Scope::EveryExtension, {}, {}, {}, {}, is_private };
+        return { Scope::EveryExtension, {}, {}, {}, {}, session_key };
     auto const* source = initiator.get_pointer<WebContentPage::SourceOfNavigation>();
     ExtensionResourceRequester requester;
     if (source)
         requester.origin = source->client_context->origin;
     if (held_extension_uuid.has_value())
-        return { Scope::OneExtension, *held_extension_uuid, move(requester), {}, {}, is_private };
+        return { Scope::OneExtension, *held_extension_uuid, move(requester), {}, {}, session_key };
     if (source && source->hosted_extension && source->hosted_extension->is_loaded())
-        return { Scope::OneExtension, source->hosted_extension->uuid(), move(requester), {}, {}, is_private };
-    return { Scope::WebAccessibleResources, {}, move(requester), {}, {}, is_private };
+        return { Scope::OneExtension, source->hosted_extension->uuid(), move(requester), {}, {}, session_key };
+    return { Scope::WebAccessibleResources, {}, move(requester), {}, {}, session_key };
 }
 
 RefPtr<NavigationParamsCreation> WebContentPage::start_creating_navigation_params(CanonicalNavigable& navigable, Web::HTML::NavigationPopulationRequest const& request, OngoingNavigation expected_ongoing_navigation, NavigationInitiator const& initiator, AllowPOST allow_POST, MayReadLocalFile may_read_local_file, Optional<String> const& held_extension_uuid, NavigationParamsCreation::CompletionSteps completion_steps)

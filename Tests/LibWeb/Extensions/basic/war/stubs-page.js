@@ -31,7 +31,8 @@
     report(`theme.update without permission: ${typeof browser.theme?.update}`);
 
     const identities = browser.contextualIdentities;
-    report(`contextualIdentities.query(): ${await settle(identities?.query({}))}`);
+    // NB: The store of a container has another ID in each profile.
+    report(`contextualIdentities.query(): ${(await identities?.query({}))?.map(({ name }) => name)}`);
     // Sidebery asks for both lists alongside the identities when it opens its sidebar.
     for (const name of ["getSupportedColors", "getSupportedIcons"]) {
         const choices = await identities?.[name]?.();
@@ -39,13 +40,16 @@
             if (chrome.contextualIdentities?.[name]) chrome.contextualIdentities[name](resolve);
             else resolve();
         });
-        report(`${name}(): ${JSON.stringify(choices)}, callback: ${JSON.stringify(fromCallback)}`);
-        report(`${name}(true): ${await settle(identities?.[name]?.(true))}`);
+        report(`${name}(): ${choices?.length}, callback: ${JSON.stringify(fromCallback) === JSON.stringify(choices)}`);
+        // NB: A function of a feature that the browser has throws at once for wrong arguments.
+        report(`${name}(true): ${await settle((async () => identities?.[name]?.(true))())}`);
     }
     report(`query by name: ${await settle(chrome.contextualIdentities?.query({ name: "work" }))}`);
     report(`get default store: ${await settle(identities?.get("firefox-default"))}`);
     report(`remove unknown container: ${await settle(identities?.remove("firefox-container-1"))}`);
-    report(`create container: ${await settle(identities?.create({ name: "work", icon: "briefcase", color: "blue" }))}`);
+    const created = await identities?.create({ name: "work", icon: "briefcase", color: "blue" });
+    report(`create container: ${created?.name} ${created?.icon} ${created?.color}`);
+    report(`remove container: ${(await identities?.remove(created?.cookieStoreId))?.name}`);
     report(
         `contextualIdentities events: ${["onCreated", "onUpdated", "onRemoved"].every(name => isEvent(identities?.[name]))}`
     );

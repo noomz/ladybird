@@ -190,6 +190,8 @@ pub struct RequestInfo<'a> {
     pub error: Option<&'a str>,
     /// Whether the request is one of a private session.
     pub incognito: bool,
+    /// The ID of the cookie store of the session that the request is of.
+    pub cookie_store_id: &'a str,
 }
 
 /// The listeners of one document that a request goes to: those that block it, or those that only see it.
@@ -792,6 +794,7 @@ impl WebRequestListeners {
         details.insert("frameId".to_owned(), json!(request.frame_id));
         details.insert("parentFrameId".to_owned(), json!(request.parent_frame_id));
         details.insert("incognito".to_owned(), json!(request.incognito));
+        details.insert("cookieStoreId".to_owned(), json!(request.cookie_store_id));
         let time_stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |duration| duration.as_secs_f64() * 1000.0);
@@ -1245,6 +1248,7 @@ mod tests {
             error: None,
             request_body: None,
             incognito: false,
+            cookie_store_id: "firefox-container-7",
         }
     }
 

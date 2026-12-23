@@ -374,25 +374,24 @@ Optional<WebView::ViewImplementation&> Application::active_web_view() const
     return {};
 }
 
-Optional<WebView::ViewImplementation&> Application::open_blank_new_tab(Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const* related_view, MayBePrivate may_be_private) const
+Optional<WebView::ViewImplementation&> Application::open_blank_new_tab(Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const* related_view, Optional<WebView::SessionKey> const& session_key) const
 {
     auto* ui = ConnectionFromUI::the();
     if (!ui)
-        return WebView::Application::open_blank_new_tab(activate_tab, related_view, may_be_private);
+        return WebView::Application::open_blank_new_tab(activate_tab, related_view, session_key);
 
-    auto* view = FFI::hub_open_blank_new_tab(&ui->service(), related_view ? related_view->view_id() : 0, activate_tab == Web::HTML::ActivateTab::Yes, may_be_private == MayBePrivate::Yes);
+    auto* view = FFI::hub_open_blank_new_tab(&ui->service(), related_view ? related_view->view_id() : 0, activate_tab == Web::HTML::ActivateTab::Yes, session_key.has_value() ? &*session_key : nullptr);
     if (!view)
         return {};
     return *view;
 }
 
-u64 FFI::hub_create_blank_view(View const* source, bool may_be_private)
+u64 FFI::hub_create_blank_view(View const* source, void const* session_key)
 {
     auto initial_state = source ? source->initial_state_for_related_view() : View::InitialState {};
-    // NB: A tab opened for an extension or for no page is in neither a private session nor a container, which
-    //     extensions cannot see (V22). The UI puts it in a window that is not private, opening one if it has to.
-    if (!may_be_private)
-        initial_state.session_key = WebView::DefaultSession {};
+    // NB: The UI puts a tab that is not private in a window that is not either, opening one if it has to.
+    if (session_key)
+        initial_state.session_key = *static_cast<WebView::SessionKey const*>(session_key);
     auto* view = Application::the().create_view_for_new_tab(move(initial_state));
     return view ? view->view_id() : 0;
 }
@@ -788,7 +787,7 @@ OwnPtr<WebView::ExtensionPopup> Application::create_extension_popup(WebView::Vie
 
     auto& owner = static_cast<View&>(owner_view);
     auto initial_state = owner.initial_state_for_related_view();
-    // NB: Extension pages stay out of containers until extensions can see them (V22).
+    // NB: As in other browsers, the popup of a tab in a container is in the ordinary session, where the background page is.
     initial_state.session_key = WebView::session_key_for(owner.is_private());
     initial_state.owner_view_id = owner.view_id();
     initial_state.page_host_id = {};

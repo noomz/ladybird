@@ -251,7 +251,7 @@ public:
 
 private:
     HeadlessExtensionPopupView(Core::AnonymousBuffer theme, ViewImplementation& owner_view)
-        : HeadlessWebView(move(theme), ExtensionPopup::minimum_size.to_type<Web::DevicePixels>(), owner_view.is_private())
+        : HeadlessWebView(move(theme), ExtensionPopup::minimum_size.to_type<Web::DevicePixels>(), MUST(Application::session_for_new_view(session_key_for(owner_view.is_private()))))
     {
         m_is_extension_popup = true;
         on_request_alert = [this](auto const&, auto const&) { alert_closed(); };
@@ -312,7 +312,7 @@ ErrorOr<URL::URL, String> Application::extension_popup_url(ViewImplementation co
     if (!owner_view.is_exposed_to_webdriver())
         return "Only a tab has the toolbar buttons of extensions"_string;
     if (!extension->may_run_in(owner_view.session()))
-        return "The extension does not run in private browsing or in containers"_string;
+        return "The extension does not run in private browsing"_string;
 
     return extension->popup_url(owner_view.view_id());
 }

@@ -362,14 +362,12 @@ public:
     static BrowsingSession& default_session() { return *the().m_default_session; }
     // The private session, while a view or a process keeps it.
     static RefPtr<BrowsingSession> private_session_if_open() { return the().m_private_session.strong_ref(); }
-    // Whether the session is that of a container, of which no extension sees anything until they learn of containers
-    // (SPEC V22).
-    static bool is_container_session(BrowsingSession const& session) { return session.is_private() == IsPrivate::No && &session != the().m_default_session.ptr(); }
 
     static ErrorOr<ViewSession> session_for_new_view(SessionKey const&);
     // NB: A container that does not exist or is being deleted has no session, and is never replaced by another one.
     static ErrorOr<NonnullRefPtr<BrowsingSession>> session_for(SessionKey const&);
     static ErrorOr<RefPtr<BrowsingSession>> container_session_with_data(ContainerId const&);
+    static SessionKey session_key_of(BrowsingSession const&);
     // NB: A container that is being deleted is not listed, though another browser may be using it until it is gone.
     static Vector<Container> containers();
     // Clears what the container keeps, but neither the container nor its sites. Its tabs must be closed first.
@@ -518,13 +516,9 @@ public:
     // Whether a UI puts the tabs in its windows and reports them to the Hub. Without one, each tab is a window of its own.
     virtual bool ui_places_tabs_in_windows() const { return false; }
 
-    // Opens a tab like the related view, or like the active one if there is none. The tab is private only if that view
-    // is and `may_be_private` lets it be.
-    enum class MayBePrivate : u8 {
-        No,
-        Yes,
-    };
-    virtual Optional<ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab, ViewImplementation const* = nullptr, MayBePrivate = MayBePrivate::Yes) const { return {}; }
+    // Opens a tab like the related view, or like the active one if there is none. It browses in the session with the key,
+    // or without one, in that of the view.
+    virtual Optional<ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab, ViewImplementation const* = nullptr, Optional<SessionKey> const& = {}) const { return {}; }
     virtual void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab, ViewImplementation const* source_view = nullptr) const;
     virtual void open_urls_in_new_tabs(ReadonlySpan<URL::URL>) const;
     virtual void open_url_in_new_window(URL::URL const&, SessionKey const&) { }
@@ -1082,6 +1076,8 @@ private:
     RefPtr<BrowsingSession> m_default_session;
     WeakPtr<BrowsingSession> m_private_session;
     OwnPtr<ContainerSessions> m_container_sessions;
+    // The containers as extensions last heard of them, from which the next change tells what changed.
+    Vector<Container> m_containers_known_to_extensions;
     ContainerConfirmations m_container_confirmations;
     struct WebContentExitWait {
         WeakPtr<BrowsingSession> session;

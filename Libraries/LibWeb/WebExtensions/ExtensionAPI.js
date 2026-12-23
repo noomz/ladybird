@@ -230,6 +230,9 @@
     const onStorageChanged = makeEvent();
     const onAlarm = makeEvent();
     const onCookieChanged = makeEvent();
+    const onContainerCreated = makeEvent();
+    const onContainerUpdated = makeEvent();
+    const onContainerRemoved = makeEvent();
     const onDownloadCreated = makeEvent();
     const onDownloadChanged = makeEvent();
     const onDownloadErased = makeEvent();
@@ -1697,6 +1700,18 @@
         }
         if (text === "cookies.onChanged") {
             dispatchJSONEvent(onCookieChanged, json);
+            return;
+        }
+        if (text === "contextualIdentities.onCreated") {
+            dispatchEvent(onContainerCreated, JSONParse(json));
+            return;
+        }
+        if (text === "contextualIdentities.onUpdated") {
+            dispatchEvent(onContainerUpdated, JSONParse(json));
+            return;
+        }
+        if (text === "contextualIdentities.onRemoved") {
+            dispatchEvent(onContainerRemoved, JSONParse(json));
             return;
         }
         if (text === "settings.onChange") {
@@ -3385,41 +3400,6 @@
             onUpdated: makeEvent().event,
         };
 
-        // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/contextualIdentities
-        // Neither the default nor the private cookie store is a container. Extensions such as Sidebery
-        // and Simple Tab Groups enumerate containers even when there are none.
-        if (hasPermission("contextualIdentities")) {
-            const missingIdentity = stubFunction(isChrome, args => {
-                throw new ErrorConstructor(`Invalid contextual identity: ${args[0]}`);
-            });
-            api.contextualIdentities = {
-                query: stubFunction(isChrome, args => {
-                    const { name } = queryObject(args, "contextualIdentities.query", ["name"], "details");
-                    if (name != null && typeof name !== "string")
-                        throw new TypeErrorConstructor("The name is not a string");
-                    return [];
-                }),
-                // No containers means there are no colors or icons to offer in a container editor.
-                getSupportedColors: stubFunction(
-                    isChrome,
-                    atMostArguments("contextualIdentities.getSupportedColors", 0, () => [])
-                ),
-                getSupportedIcons: stubFunction(
-                    isChrome,
-                    atMostArguments("contextualIdentities.getSupportedIcons", 0, () => [])
-                ),
-                get: missingIdentity,
-                update: missingIdentity,
-                remove: missingIdentity,
-                create: stubFunction(isChrome, () => {
-                    throw new ErrorConstructor("Contextual identities are currently disabled");
-                }),
-                onCreated: makeEvent().event,
-                onUpdated: makeEvent().event,
-                onRemoved: makeEvent().event,
-            };
-        }
-
         // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabGroups
         // Every tab has TAB_GROUP_ID_NONE. Tree Style Tab subscribes to group events even when
         // there are no groups.
@@ -4101,6 +4081,29 @@
                     atMostArguments("cookies.getAllCookieStores", 0)
                 ),
                 onChanged: onCookieChanged.event,
+            };
+        }
+        // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/contextualIdentities
+        if (hasPermission("contextualIdentities")) {
+            const containersFunction = hubFunctions("contextualIdentities");
+            api.contextualIdentities = {
+                get: containersFunction("get"),
+                query: containersFunction("query"),
+                create: containersFunction("create"),
+                update: containersFunction("update", args => [args[0], args[1]]),
+                move: containersFunction("move", args => [args[0], args[1]]),
+                remove: containersFunction("remove"),
+                getSupportedColors: containersFunction(
+                    "getSupportedColors",
+                    atMostArguments("contextualIdentities.getSupportedColors", 0)
+                ),
+                getSupportedIcons: containersFunction(
+                    "getSupportedIcons",
+                    atMostArguments("contextualIdentities.getSupportedIcons", 0)
+                ),
+                onCreated: onContainerCreated.event,
+                onUpdated: onContainerUpdated.event,
+                onRemoved: onContainerRemoved.event,
             };
         }
         // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/downloads

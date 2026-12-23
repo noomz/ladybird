@@ -75,6 +75,8 @@ struct RecentlyClosedSessionUnit {
     // Where the tab was in its window, if it was closed alone.
     Optional<i64> source_tab_index;
     bool pinned { false };
+    // The container of the tab that active_url is of.
+    Optional<WebView::ContainerId> container_id {};
 };
 
 // What startup recovery does with the windows the last run left open.

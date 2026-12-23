@@ -347,6 +347,11 @@ bool NavigationParamsCreation::continue_in_another_session()
             chain = *navigation->container_navigation;
         else
             chain.chain_id = *id;
+    } else {
+        if (!m_container_navigation_of_copied_history.has_value())
+            m_container_navigation_of_copied_history = view->take_container_navigation_of_copied_history();
+        if (m_container_navigation_of_copied_history.has_value())
+            chain = *m_container_navigation_of_copied_history;
     }
 
     auto has_body = !m_request->body().has<Empty>();

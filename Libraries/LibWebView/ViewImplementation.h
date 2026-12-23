@@ -345,12 +345,14 @@ public:
 
     // A background tab created with tabs.create({ discarded: true }) has an ID and a place in
     // the strip from the start, but the browser does not request its page until it is selected.
-    void defer_first_load(URL::URL const&, String const& title);
+    void defer_first_load(URL::URL const&, String const& title, Optional<ContainerNavigation> = {});
     Optional<URL::URL> const& deferred_first_load() const { return m_deferred_first_load; }
     void load_if_deferred();
 
     void load_from_browser_ui(URL::URL const&, Web::Bindings::NavigationHistoryBehavior = Web::Bindings::NavigationHistoryBehavior::Auto, Optional<ContainerNavigation> = {});
-    void load_for_extension(URL::URL const&, Web::Bindings::NavigationHistoryBehavior = Web::Bindings::NavigationHistoryBehavior::Auto);
+    void load_for_extension(URL::URL const&, Web::Bindings::NavigationHistoryBehavior = Web::Bindings::NavigationHistoryBehavior::Auto, Optional<ContainerNavigation> = {});
+    // The choice of a session for the history that copy_session_history_from() has the view load, once.
+    Optional<ContainerNavigation> take_container_navigation_of_copied_history() { return exchange(m_container_navigation_of_copied_history, {}); }
 
     // Shown by about:certificate so only the user, never a web page, can answer it.
     struct CertificateWarning {
@@ -376,7 +378,7 @@ public:
     void open_url_in_new_window(URL::URL const&, SessionKey const&);
     // Opens a blank tab that an extension asked for from this view: one of the application's, or a view of this view's
     // own if the application has none, as in a headless browser.
-    Optional<ViewImplementation&> open_blank_new_tab_for_extension(Web::HTML::ActivateTab, IsPrivate);
+    Optional<ViewImplementation&> open_blank_new_tab_for_extension(Web::HTML::ActivateTab, SessionKey const&);
     void load(Web::HTML::PreparedNavigationDescriptor, WebContentPage::NavigationInitiator, Optional<ContainerNavigation> = {});
     void load(WebContentPage::NavigationFromPage, Optional<ContainerNavigation> = {});
     void open_navigation_in_new_tab(WebContentPage::NavigationFromPage, Web::HTML::ActivateTab);
@@ -408,7 +410,7 @@ public:
     [[nodiscard]] ErrorOr<void> restore_session_history_from_snapshot(SessionHistorySnapshot);
     // Gives the view a copy of another view's session history, and loads its current entry. Returns false, and changes
     // nothing, if no document was ever loaded for that entry.
-    [[nodiscard]] bool copy_session_history_from(ViewImplementation const&);
+    [[nodiscard]] bool copy_session_history_from(ViewImplementation const&, Optional<ContainerNavigation> const& = {});
 
     // The UI keeps the session history of a discarded tab. The Hub keeps what else the tab should have once it is
     // loaded again, until the UI restores or forgets it. The UI asks the Hub to keep it as it discards the tab.
@@ -1092,6 +1094,7 @@ protected:
     void notify_session_history_changed();
     URL::URL url_to_restore(URL::URL const&) const;
     void replace_container_confirmations(Vector<Web::HTML::SessionHistoryEntryDescriptor>&) const;
+    void replace_container_confirmations(TraversableSessionHistory&) const;
     enum class SessionHistoryDumpMode {
         IfDebuggingEnabled,
         Always,
@@ -1207,6 +1210,8 @@ protected:
     Optional<BrowserUILoad> m_browser_ui_load;
     RefPtr<Core::Timer> m_browser_ui_load_timer;
     Optional<URL::URL> m_deferred_first_load;
+    Optional<ContainerNavigation> m_container_navigation_of_deferred_first_load;
+    Optional<ContainerNavigation> m_container_navigation_of_copied_history;
     URL::URL m_displayed_url { URL::about_blank() };
     bool m_text_fragment_indication_is_visible { false };
     String m_echo_server_hostname;

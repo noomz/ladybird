@@ -194,8 +194,9 @@ public:
     // Whether a document this page hosts may use the feature. The process hosting the page can act for any of them.
     bool hosts_a_document_allowed_to_use(Web::PermissionsPolicy::PolicyControlledFeature) const;
     void for_each_navigable_with_a_hosted_active_document(Function<IterationDecision(CanonicalNavigable const&)> const&) const;
-    // Calls the callback for each active document of the extension's origin, in a process of the private-ness that
-    // hosts the extension's pages.
+    // Calls the callback for each active document of the extension's origin that may hear of what happens in the session:
+    // for a session that extensions see, those in every such session, as a background page is in the default session and
+    // must hear of containers, and for the private one, those in it.
     // NB: A document that its navigable commits next sends requests already, as its scripts run, so it has listeners.
     //     It gets events, but no message or port waits for it, as it may never commit.
     enum class IncludeDocumentsToCommit : u8 {

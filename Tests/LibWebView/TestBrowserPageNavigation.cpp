@@ -25,7 +25,7 @@ public:
         browser_options.allow_popups = WebView::AllowPopups::Yes;
     }
 
-    virtual Optional<WebView::ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab, WebView::ViewImplementation const*, MayBePrivate) const override
+    virtual Optional<WebView::ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab, WebView::ViewImplementation const*, Optional<WebView::SessionKey> const&) const override
     {
         opened_tabs.append(Test::create_view());
         return *opened_tabs.last();

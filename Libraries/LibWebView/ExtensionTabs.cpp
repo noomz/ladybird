@@ -34,6 +34,7 @@
 #include <LibWebView/ExtensionActions.h>
 #include <LibWebView/ExtensionBackgroundPage.h>
 #include <LibWebView/ExtensionContentScripts.h>
+#include <LibWebView/ExtensionCookieStores.h>
 #include <LibWebView/ExtensionPorts.h>
 #include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/ExtensionTabs.h>
@@ -183,7 +184,7 @@ static HashMap<Web::HTML::CrossProcessId, u16>& listening_documents()
 
 bool is_tab(ViewImplementation const& view)
 {
-    return view.is_exposed_to_webdriver() && !Application::is_container_session(view.session());
+    return view.is_exposed_to_webdriver();
 }
 
 bool is_tab_of(Extension const& extension, ViewImplementation const& view)
@@ -300,6 +301,7 @@ static ExtensionTab tab_of(ViewImplementation const& view, FFI::FfiPlacement pla
         .title = move(state.title),
         .favicon_url = move(state.favicon_url),
         .is_private = view.is_private() == IsPrivate::Yes,
+        .cookie_store_id = ExtensionCookieStores::id_of(view.session_key()),
     };
 }
 
@@ -311,7 +313,7 @@ static Optional<ExtensionTab> tab_of(ViewImplementation const& view)
     return tab_of(view, *placement);
 }
 
-static Vector<ExtensionTab> placed_tabs()
+Vector<ExtensionTab> placed_tabs()
 {
     auto views = placed_tab_views();
     Vector<ExtensionTab> tabs;
@@ -913,7 +915,7 @@ static void report_window_for_testing(ViewImplementation& view, StringView repor
             if (tab.is_string() && tab.as_string() == "this"sv) {
                 view_id = view.view_id();
             } else if (tab.is_string() && tab.as_string().is_one_of("new"sv, "private"sv)) {
-                auto new_view = view.open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes, tab.as_string() == "private"sv ? IsPrivate::Yes : IsPrivate::No);
+                auto new_view = view.open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes, tab.as_string() == "private"sv ? SessionKey { PrivateSession {} } : SessionKey { DefaultSession {} });
                 if (!new_view.has_value()) {
                     if (holds_new_window)
                         test_window_owners().remove(report.window_key);
@@ -1390,16 +1392,6 @@ Vector<u64> tab_ids_of(Extension const& extension)
     return ids;
 }
 
-Vector<u64> tab_ids(IsPrivate is_private)
-{
-    Vector<u64> ids;
-    for (auto const& placed : placed_tab_views()) {
-        if (placed.view->is_private() == is_private)
-            ids.append(placed.view->view_id());
-    }
-    return ids;
-}
-
 ErrorOr<void, String> open_options_page(Extension const& extension, Optional<ViewImplementation&> opener)
 {
     auto url = extension.options_url();
@@ -1415,12 +1407,12 @@ ErrorOr<void, String> open_options_page(Extension const& extension, Optional<Vie
     static NeverDestroyed<HashMap<String, WeakPtr<ViewImplementation>>> opened_tabs;
     // INTEROP: A tab that shows the options page already is shown, rather than another one opened.
     // NB: That is any tab, also one that the UI did not report in a window yet, as one opened by the call before.
-    // NB: Only a tab as private as the opener counts, so that the options page never brings another kind of window
-    //     forward.
-    auto is_private = opener.has_value() ? opener->is_private() : IsPrivate::No;
+    // NB: Only a tab in the session that the page would open in counts, so that the options page never brings another
+    //     kind of window forward, nor a tab in a container.
+    auto session_key = session_key_for(opener.has_value() ? opener->is_private() : IsPrivate::No);
     Optional<ViewImplementation&> showing;
     ViewImplementation::for_each_view([&](ViewImplementation& view) {
-        if (!is_tab(view) || view.is_private() != is_private || !view.url().equals(*url, URL::ExcludeFragment::Yes))
+        if (!is_tab(view) || view.session_key() != session_key || !view.url().equals(*url, URL::ExcludeFragment::Yes))
             return IterationDecision::Continue;
         showing = view;
         return IterationDecision::Break;
@@ -1431,12 +1423,12 @@ ErrorOr<void, String> open_options_page(Extension const& extension, Optional<Vie
     }
     // NB: The tab that was opened for the options page shows about:blank until it loads the page, and also once
     //     something navigates it there. It loads the options page again, so that it never stays blank.
-    if (auto opened = opened_tabs->get(extension.id()).value_or(nullptr); opened && opened->url() == URL::about_blank() && is_tab(*opened) && opened->is_private() == is_private) {
+    if (auto opened = opened_tabs->get(extension.id()).value_or(nullptr); opened && opened->url() == URL::about_blank() && is_tab(*opened) && opened->session_key() == session_key) {
         opened->load_for_extension(*url);
         show(*opened);
         return {};
     }
-    auto view = opener.has_value() ? opener->open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes, is_private) : Optional<ViewImplementation&> {};
+    auto view = opener.has_value() ? opener->open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes, session_key) : Optional<ViewImplementation&> {};
     if (!view.has_value())
         return "The tab could not be opened"_string;
     opened_tabs->set(extension.id(), view->make_weak_ptr());
@@ -2105,6 +2097,17 @@ static void handle_request(WebContentPage& page, Extension const& extension, Can
         if (when_placed(page, action.tab_ids, retry(action.string, RequestStage::AfterPlacement)))
             return;
     }
+    // NB: A cookie store that the extension names is an explicit choice, which the site assignments of the user do not
+    //     change (V24).
+    Optional<SessionKey> named_session;
+    if (action.cookie_store_id.has_value()) {
+        auto key = ExtensionCookieStores::key_named_by(extension, Application::session_key_of(page.client().session()), *action.cookie_store_id);
+        if (key.is_error()) {
+            reject(key.release_error());
+            return;
+        }
+        named_session = key.release_value();
+    }
     // NB: The tab of an action is one of the tabs that the request was given.
     auto view_of_tab = [&](u64 tab_id) {
         auto view = ViewImplementation::find_view_by_id(tab_id);
@@ -2138,7 +2141,13 @@ static void handle_request(WebContentPage& page, Extension const& extension, Can
             if (auto in_window = active_tab_of(window_id); in_window.has_value())
                 opener = in_window;
         }
-        auto view = opener.has_value() ? opener->open_blank_new_tab_for_extension(action.active == true ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, opener->is_private()) : Optional<ViewImplementation&> {};
+        // NB: A tab opens in a container only if the extension names it.
+        auto session_key = named_session.value_or(session_key_for(opener.has_value() ? opener->is_private() : IsPrivate::No));
+        if (opener.has_value() && is_private(session_key) != opener->is_private()) {
+            reject(is_private(session_key) == IsPrivate::Yes ? "Illegal to set private cookieStoreId in a non-private window"_string : "Illegal to set non-private cookieStoreId in a private window"_string);
+            return;
+        }
+        auto view = opener.has_value() ? opener->open_blank_new_tab_for_extension(action.active == true ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, session_key) : Optional<ViewImplementation&> {};
         if (!view.has_value()) {
             reject("The tab could not be opened"_string);
             return;
@@ -2152,16 +2161,19 @@ static void handle_request(WebContentPage& page, Extension const& extension, Can
             auto muted_by = function_name == "duplicate"sv ? view_of_tab(action.tab_id)->last_mute_extension_id().value_or(String {}) : extension.id();
             view->set_page_mute_state(Web::HTML::MuteState::Muted, muted_by);
         }
+        Optional<ContainerNavigation> chain;
+        if (named_session.has_value())
+            chain = ContainerNavigation { .chain_id = {}, .explicit_session = true };
         bool restored_history = false;
         if (function_name == "duplicate"sv) {
             auto& source = *view_of_tab(action.tab_id);
             if (!source.deferred_first_load().has_value())
-                restored_history = view->copy_session_history_from(source);
+                restored_history = view->copy_session_history_from(source, chain);
         }
         if (action.discarded_title.has_value()) {
-            view->defer_first_load(*action.url, *action.discarded_title);
+            view->defer_first_load(*action.url, *action.discarded_title, move(chain));
         } else if (!restored_history) {
-            view->load_from_browser_ui(action.url.value_or(Application::settings().new_tab_page_url()));
+            view->load_from_browser_ui(action.url.value_or(Application::settings().new_tab_page_url()), Web::Bindings::NavigationHistoryBehavior::Auto, move(chain));
         }
         when_ready(*view, action.active == true, [call, opens_window = action.opens_window, window_key = action.window_key, pinned = action.pinned.value_or(false), moves = move(action.moves)](ViewImplementation const& view) {
             auto placement = placement_of(view);
@@ -2205,7 +2217,7 @@ static void handle_request(WebContentPage& page, Extension const& extension, Can
             return;
         }
         auto view = action.tab_id != 0 ? Optional<ViewImplementation&> { *view_of_tab(action.tab_id) }
-            : sender_view.has_value()  ? sender_view->open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes, sender_view->is_private())
+            : sender_view.has_value()  ? sender_view->open_blank_new_tab_for_extension(Web::HTML::ActivateTab::Yes, session_key_for(sender_view->is_private()))
                                        : Optional<ViewImplementation&> {};
         if (!view.has_value()) {
             reject("The tab could not be opened"_string);
@@ -2372,6 +2384,9 @@ static void handle_request(WebContentPage& page, Extension const& extension, Can
                 request.view_id = action.tab_id;
             request.urls = move(action.urls);
             request.allow_scripts_to_close = action.allow_scripts_to_close;
+            // NB: A private window has no other session than the private one.
+            if (named_session.has_value() && is_private(*named_session) == IsPrivate::No)
+                request.session_key = named_session;
             request.extension_name = extension.name();
             break;
         case ExtensionTabsAction::Kind::ChangeWindow:

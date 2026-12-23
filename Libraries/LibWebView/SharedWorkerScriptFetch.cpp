@@ -11,6 +11,7 @@
 #include <LibFetch/HTML/Scripting/RemoteEnvironmentSettings.h>
 #include <LibWebCommon/Fetch/Infrastructure/HTTP/Statuses.h>
 #include <LibWebCommon/HTML/PolicyContainers.h>
+#include <LibWebView/Application.h>
 #include <LibWebView/BlobURLStore.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CanonicalEnvironmentSettingsObject.h>
@@ -43,7 +44,7 @@ NonnullRefPtr<SharedWorkerScriptFetch> SharedWorkerScriptFetch::start(BrowsingSe
         .requester = { .origin = inside_settings.origin() },
         .tab_id = {},
         .frame = {},
-        .is_private = worker.is_private(),
+        .session_key = Application::session_key_of(session),
     });
 
     auto script_fetch = adopt_ref(*new SharedWorkerScriptFetch(session, worker, move(callbacks)));

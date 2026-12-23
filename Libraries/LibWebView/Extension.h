@@ -30,6 +30,7 @@
 #include <LibWebView/ExtensionPlaces.h>
 #include <LibWebView/ExtensionTabs.h>
 #include <LibWebView/Forward.h>
+#include <LibWebView/SessionKey.h>
 
 namespace WebView::FFI {
 
@@ -246,8 +247,8 @@ struct ExtensionWebRequest {
     Optional<u64> child_id_of_requester {};
     // The body of the request, for onBeforeRequest, if a listener asked for it.
     Optional<ExtensionWebRequestBody> request_body {};
-    // Whether the request is one of a private session, which only extensions that run there see.
-    bool is_private { false };
+    // The session that the request is of. Only extensions that run in private sessions see those of one.
+    SessionKey session_key { DefaultSession {} };
 };
 
 // What a blocking webRequest listener asked for.
@@ -309,6 +310,8 @@ struct ExtensionTab {
     // Empty if the tab has no favicon.
     ByteString favicon_url;
     bool is_private { false };
+    // The ID of the store of the session of the tab, see ExtensionCookieStores::id_of().
+    String cookie_store_id;
 };
 
 // Which parts of a tab changed, for tabs.onUpdated.
@@ -400,6 +403,8 @@ struct ExtensionTabsAction {
     // reported, or Search opens a new window from such a window.
     bool opens_window { false };
     bool allow_scripts_to_close { false };
+    // The ID of the cookie store that the tabs of Create and OpenWindow use, or nothing for the default one.
+    Optional<String> cookie_store_id;
     // Whether Update has the UI pin the tab or unpin it.
     Optional<bool> pinned;
     // The UI's name for the window that the request is of: of the tab that Update pins, of the tab that ActivateTab
@@ -525,9 +530,10 @@ public:
 
     // The cookies API, on the cookies of the jar that the call may find, as JSON, see ExtensionCookies.cpp. The answer
     // to a set() comes with the cookie that the jar kept, as JSON, or the empty string if it refused it.
-    // The cookies are those of the jars, and the tabs those of the default store and, if the private store is open,
-    // those of that one. See cookies::Stores.
-    ExtensionCookiesAnswer handle_cookies_request(StringView function_name, StringView arguments_json, StringView cookies_json, ReadonlySpan<u64> tab_ids, Optional<ReadonlySpan<u64>> private_tab_ids, IsPrivate caller) const;
+    // The cookies are those of the store that the call is for, and the tabs those of every store. `has_private_store`
+    // tells whether there is a private session, and `caller_store_id` is the store of the calling page. See
+    // cookies::Stores.
+    ExtensionCookiesAnswer handle_cookies_request(StringView function_name, StringView arguments_json, StringView cookies_json, ReadonlySpan<ExtensionTab> tabs, bool has_private_store, String const& caller_store_id) const;
     ExtensionAPIAnswer cookies_set_result(StringView cookie_json, StringView stored_cookie_json) const;
     // `exists` says whether the file at the path is still there.
     ExtensionDownloadsAnswer handle_downloads_request(StringView function_name, StringView arguments_json, Function<bool(StringView path)> const& exists) const;
@@ -629,7 +635,7 @@ public:
     // Whether the extension sees and acts in sessions as private as this one. The user decides whether it runs in private
     // sessions, which stays the same while it is loaded.
     bool may_run_in(IsPrivate) const;
-    // Whether the extension sees and acts in the session. No extension does in a container.
+    // Whether the extension sees and acts in the session, which it does in the default one and in those of containers.
     bool may_run_in(BrowsingSession const&) const;
     // The version that ran before, if the extension was updated since, so that runtime.onInstalled fires.
     Optional<String> const& previous_version() const { return m_previous_version; }
@@ -657,7 +663,7 @@ public:
     // The files of the extension's content scripts that go into the document with the URL, if any do. The principal URL
     // is the URL of the document that an about:blank or about:srcdoc document inherits its origin from, if that origin
     // is not opaque.
-    Optional<Web::WebExtensions::ContentScriptsOfExtension> content_scripts_of_document(URL::URL const&, Optional<URL::URL> const& principal_url, StringView fallback_url, bool is_top_level, IsPrivate) const;
+    Optional<Web::WebExtensions::ContentScriptsOfExtension> content_scripts_of_document(URL::URL const&, Optional<URL::URL> const& principal_url, StringView fallback_url, bool is_top_level, SessionKey const&) const;
     // Tells this load of the extension apart from its other loads, as each load has a greater serial than those before.
     // An extension that loads again keeps its UUID, but not what was given to it before.
     u64 load_serial() const { return m_load_serial; }

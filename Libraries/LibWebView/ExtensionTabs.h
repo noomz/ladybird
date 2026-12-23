@@ -16,6 +16,7 @@
 #include <LibWebCommon/HTML/CrossProcessId.h>
 #include <LibWebView/Export.h>
 #include <LibWebView/Forward.h>
+#include <LibWebView/SessionKey.h>
 
 namespace WebView {
 
@@ -81,6 +82,9 @@ struct WindowRequest {
     bool pinned { false };
     Vector<URL::URL> urls;
     bool allow_scripts_to_close { false };
+    // The session that the tabs of OpenWindow browse in, which site assignments then do not change, or nothing for the
+    // ordinary one.
+    Optional<SessionKey> session_key;
     // The extension that asks for OpenWindow.
     String extension_name;
     // Whether OpenWindow and ChangeWindow focus the window. ChangeWindow does nothing for false.
@@ -106,6 +110,12 @@ struct WindowRequest {
 // background page of an extension. Only the extensions that run in private sessions see the views of those. A tab's ID
 // is its view's ID. The Hub describes its tabs to each request, does what the request asks for itself, and sends the
 // events of tabs to the documents of extensions that listen to them.
+namespace WebView {
+
+struct ExtensionTab;
+
+}
+
 namespace WebView::ExtensionTabs {
 
 void close_tab(ViewImplementation&);
@@ -117,11 +127,12 @@ bool is_tab(ViewImplementation const&);
 // Whether the extension sees the view as a tab.
 bool is_tab_of(Extension const&, ViewImplementation const&);
 
-// The tabs of the sessions that are as private as given.
-Vector<u64> tab_ids(IsPrivate);
 // The tabs that the extension sees.
 WEBVIEW_API Vector<u64> tab_ids_of(Extension const&);
 bool when_placed(WebContentPage&, ReadonlySpan<u64> tab_ids, Function<void()>&& callback);
+
+// The tabs of every session, as the Hub describes them to a request, which shows an extension those that it sees.
+Vector<ExtensionTab> placed_tabs();
 
 // The window of the view that extensions see: the window of a tab or of the tab of an extension's popup, or for a
 // background page, the window that had the focus last, which it acts from.

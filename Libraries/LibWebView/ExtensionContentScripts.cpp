@@ -95,11 +95,12 @@ void add_to_population(WebContentPage& page, NavigationLoader const& loader, Can
     if (!navigable->parent() && Web::HTML::url_matches_about_blank(initialization.creation_url)
         && !initialization.origin.is_opaque() && loader.creator_origin() == initialization.origin)
         principal_url = URL::Parser::basic_parse(initialization.origin.serialize());
+    auto session_key = Application::session_key_of(page.client().session());
     HashTable<u64> extensions_with_content_scripts;
     for (auto const& extension : extensions) {
         if (!may_put_content_into(*extension, page, *populated_document))
             continue;
-        if (auto scripts = extension->content_scripts_of_document(initialization.creation_url, principal_url, fallback_url, !navigable->parent(), page.client().is_private()); scripts.has_value()) {
+        if (auto scripts = extension->content_scripts_of_document(initialization.creation_url, principal_url, fallback_url, !navigable->parent(), session_key); scripts.has_value()) {
             initialization.content_scripts.append(scripts.release_value());
             extensions_with_content_scripts.set(extension->load_serial());
         }

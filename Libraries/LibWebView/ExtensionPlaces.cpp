@@ -12,6 +12,7 @@
 #include <LibURL/Parser.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/Extension.h>
+#include <LibWebView/ExtensionCookieStores.h>
 #include <LibWebView/ExtensionPlaces.h>
 #include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/ExtensionTabs.h>
@@ -113,6 +114,7 @@ static String read_closed_tabs_for_testing(String const& extension_id)
         object.set("id"sv, closed_tab.id);
         object.set("url"sv, closed_tab.url);
         object.set("closedAt"sv, closed_tab.closed_at);
+        object.set("cookieStoreId"sv, ExtensionCookieStores::id_of(DefaultSession {}));
         array.must_append(move(object));
     }
     return array.serialized();

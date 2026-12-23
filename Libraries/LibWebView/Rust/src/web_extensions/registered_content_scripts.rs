@@ -23,6 +23,7 @@ use libwebcommon_rust::web_extensions::match_pattern::MatchPatternSet;
 use serde_json::{Map, Value, json};
 
 use super::content_scripts::{ContentScriptInjection, ContentScripts, matcher_of};
+use super::cookies::{CONTAINER_STORE_ID_PREFIX, DEFAULT_STORE_ID};
 use super::manifest::{ContentScriptEntry, ContentScriptWorld, RunAt};
 use super::profile_files::{self, MissingDirectory};
 use super::registry::{ContentScript, ContentScriptFile, ProfileOwnership};
@@ -356,6 +357,8 @@ struct Entry {
     content_script: ContentScript,
     /// What a user script of userScripts.register() has of its own.
     user_script: Option<UserScript>,
+    /// The cookie stores whose documents it goes into, or none for those of every store.
+    cookie_store_ids: Option<Vec<String>>,
 }
 
 /// A user script, which runs in a world of its own rather than in the world of the content scripts of its extension.
@@ -435,6 +438,7 @@ impl RegisteredContentScripts {
                 registration: Some(registration),
                 content_script,
                 user_script: None,
+                cookie_store_ids: None,
             });
         }
         scripts.matchers = ContentScripts::new(scripts.entries.iter().map(|entry| &entry.content_script.entry));
@@ -481,6 +485,7 @@ impl RegisteredContentScripts {
                         registration: Some(registration),
                         content_script,
                         user_script: None,
+                        cookie_store_ids: None,
                     });
                 }
                 self.replace(entries)?;
@@ -559,7 +564,7 @@ impl RegisteredContentScripts {
             // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/contentScripts/register
             ("register", [Value::Object(options)]) => {
                 let mut budget = self.files_budget();
-                let (content_script, is_user_style_sheet) =
+                let (content_script, is_user_style_sheet, cookie_store_ids) =
                     Self::content_script_of_options(options, files, &mut budget, Registrar::ContentScripts)?;
                 for pattern in &content_script.entry.matches {
                     if !grants_hosts_of(pattern) {
@@ -575,6 +580,7 @@ impl RegisteredContentScripts {
                     is_user_style_sheet,
                     content_script,
                     user_script: None,
+                    cookie_store_ids,
                 });
                 self.replace(entries)?;
                 self.next_owned_id += 1;
@@ -652,7 +658,7 @@ impl RegisteredContentScripts {
                     .files_budget()
                     .checked_sub(metadata_json.len() as u64)
                     .ok_or_else(|| FILES_TOO_LONG.to_owned())?;
-                let (content_script, _) =
+                let (content_script, _, cookie_store_ids) =
                     Self::content_script_of_options(&known_options, files, &mut budget, Registrar::UserScripts)?;
                 for pattern in &content_script.entry.matches {
                     if !grants_hosts_of(pattern) {
@@ -669,6 +675,7 @@ impl RegisteredContentScripts {
                     is_user_style_sheet: false,
                     content_script,
                     user_script: Some(UserScript { number, metadata_json }),
+                    cookie_store_ids,
                 });
                 self.replace(entries)?;
                 self.next_owned_id += 1;
@@ -699,17 +706,22 @@ impl RegisteredContentScripts {
         files: &dyn ExtensionFileSource,
         budget: &mut u64,
         registrar: Registrar,
-    ) -> Result<(ContentScript, bool), String> {
+    ) -> Result<(ContentScript, bool, Option<Vec<String>>), String> {
         let matches = optional_owned_strings(options, "matches")?.ok_or("matches is not a list of strings")?;
         let run_at = optional_run_at(options)?.unwrap_or(RunAt::DocumentIdle);
         let world = optional_world(options)?.unwrap_or(ContentScriptWorld::Isolated);
         let is_user_style_sheet = optional_is_user_style_sheet(options)?.unwrap_or(false);
-        // NB: The browser has no containers, so the only cookie store is the default one.
-        match options.get("cookieStoreId") {
-            None | Some(Value::Null) => {}
-            Some(Value::String(id)) if id == "firefox-default" => {}
-            Some(Value::Array(ids)) if ids.iter().all(|id| id == "firefox-default") => {}
-            Some(_) => return Err("Invalid cookieStoreId".to_owned()),
+        let cookie_store_ids = match options.get("cookieStoreId") {
+            Some(Value::String(id)) => Some(vec![id.clone()]),
+            _ => optional_owned_strings(options, "cookieStoreId")?,
+        };
+        // NB: The Hub knows the containers, and refuses the store of one that does not exist.
+        if cookie_store_ids
+            .iter()
+            .flatten()
+            .any(|id| id != DEFAULT_STORE_ID && !id.starts_with(CONTAINER_STORE_ID_PREFIX))
+        {
+            return Err("Invalid cookieStoreId".to_owned());
         }
         // NB: Each script and style sheet is a file of the extension or code, whose URL is that of the extension.
         let mut sources = |key: &str| -> Result<(Vec<String>, Vec<ContentScriptFile>), String> {
@@ -762,7 +774,7 @@ impl RegisteredContentScripts {
             match_origin_as_fallback: optional_bool(options, "matchOriginAsFallback")?.unwrap_or(false),
         };
         matcher_of(&entry)?;
-        Ok((ContentScript { entry, js, css }, is_user_style_sheet))
+        Ok((ContentScript { entry, js, css }, is_user_style_sheet, cookie_store_ids))
     }
 
     /// Forgets the scripts of contentScripts whose pages are not among the documents.
@@ -891,6 +903,7 @@ impl RegisteredContentScripts {
         principal_url: Option<&str>,
         fallback_url: Option<&str>,
         is_top_level: bool,
+        cookie_store_id: &str,
         may_go_into: impl Fn(&str, bool) -> bool,
         mut on_file: impl FnMut(ContentScriptInjection, ContentScriptWorld, Option<&'a UserScript>, &'a ContentScriptFile),
     ) {
@@ -903,6 +916,13 @@ impl RegisteredContentScripts {
         });
         for (index, (entry, matches)) in self.entries.iter().zip(matching).enumerate() {
             let script = &entry.content_script;
+            let is_for_store = entry
+                .cookie_store_ids
+                .as_ref()
+                .is_none_or(|ids| ids.iter().any(|id| id == cookie_store_id));
+            if !is_for_store {
+                continue;
+            }
             let match_about_blank = script.entry.match_about_blank || script.entry.match_origin_as_fallback;
             let goes_in = matches && may_go_into(url, match_about_blank);
             let goes_in_by_fallback = || {
@@ -1140,12 +1160,17 @@ mod tests {
     }
 
     fn files_of(scripts: &RegisteredContentScripts, url: &str) -> Vec<String> {
+        files_of_store(scripts, url, DEFAULT_STORE_ID)
+    }
+
+    fn files_of_store(scripts: &RegisteredContentScripts, url: &str, cookie_store_id: &str) -> Vec<String> {
         let mut files = Vec::new();
         scripts.for_each_file_of_document(
             url,
             None,
             None,
             true,
+            cookie_store_id,
             |_, _| true,
             |injection, world, user_script, file| {
                 let user_script = user_script.map_or(String::new(), |user_script| {
@@ -1241,6 +1266,7 @@ mod tests {
                 principal_url,
                 fallback_url,
                 false,
+                DEFAULT_STORE_ID,
                 |effective, _| effective == url || Some(effective) == fallback_url,
                 |_, _, _, file| paths.push(file.path.as_str()),
             );
@@ -1459,6 +1485,26 @@ mod tests {
         );
         scripts.retain_owners(&[]);
         assert!(files_of(&scripts, "https://a.example/").is_empty());
+    }
+
+    // V22: a script that is registered for the default store stays out of containers.
+    #[test]
+    fn v22_scripts_go_only_into_the_stores_that_they_name() {
+        const PAGE: DocumentKey = (1, 1);
+        const CONTAINER: &str = "firefox-container-7";
+        let stores_of = |cookie_store_id: Value| {
+            let mut scripts = scripts();
+            let options =
+                json!({"matches": ["https://a.example/*"], "js": [{"code": "1"}], "cookieStoreId": cookie_store_id});
+            scripts.handle_content_scripts(PAGE, "register", &[options], &Files, |_| true)?;
+            let goes_into = |store: &str| !files_of_store(&scripts, "https://a.example/", store).is_empty();
+            Ok::<_, String>((goes_into(DEFAULT_STORE_ID), goes_into(CONTAINER)))
+        };
+        assert_eq!(stores_of(Value::Null), Ok((true, true)));
+        assert_eq!(stores_of(json!(DEFAULT_STORE_ID)), Ok((true, false)));
+        assert_eq!(stores_of(json!(CONTAINER)), Ok((false, true)));
+        assert_eq!(stores_of(json!([DEFAULT_STORE_ID, CONTAINER])), Ok((true, true)));
+        assert!(stores_of(json!("firefox-private")).is_err());
     }
 
     #[test]

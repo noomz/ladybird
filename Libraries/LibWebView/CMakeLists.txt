@@ -45,6 +45,8 @@ set(SOURCES
     ExtensionActions.cpp
     ExtensionBackgroundPage.cpp
     ExtensionContentScripts.cpp
+    ExtensionContainers.cpp
+    ExtensionCookieStores.cpp
     ExtensionCookies.cpp
     ExtensionDownloads.cpp
     ExtensionIdentity.cpp

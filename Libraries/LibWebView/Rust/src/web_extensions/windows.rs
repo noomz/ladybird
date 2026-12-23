@@ -262,6 +262,7 @@ impl TabAccess {
                 if incognito == Some(true) && !self.private_browsing_allowed {
                     return Err("Extension does not have permission for incognito mode".to_owned());
                 }
+                let cookie_store_id = self.cookie_store_id(object)?;
                 let title_preface = title_preface(object)?;
                 let requested_url = object.get("url").filter(|url| !url.is_null());
                 let urls = match requested_url {
@@ -287,15 +288,17 @@ impl TabAccess {
                             return Err("`incognito` property must match the incognito state of tab".to_owned());
                         }
                         is_private = tab.incognito;
+                        // NB: A tab keeps its cookie store for as long as it is open.
+                        if cookie_store_id
+                            .as_ref()
+                            .is_some_and(|store| store != tab.cookie_store_id)
+                        {
+                            return Err("`cookieStoreId` must match the tab's cookieStoreId".to_owned());
+                        }
                         Some(id)
                     }
                 };
-                if let Some(store) = optional_string(object, "cookieStoreId")?.filter(|id| !id.is_empty()) {
-                    if tab_id.is_some() && store != super::cookies::store_id(is_private) {
-                        return Err("`cookieStoreId` must match the tab's cookieStoreId".to_owned());
-                    }
-                    self.check_cookie_store(store, is_private)?;
-                }
+                Self::check_store_fits_window(cookie_store_id.as_deref(), is_private)?;
                 if tab_id.is_some() && requested_url.is_some() {
                     return Err("`tabId` may not be used in conjunction with `url`".to_owned());
                 }
@@ -319,6 +322,7 @@ impl TabAccess {
                         title_preface,
                         urls,
                         allow_scripts_to_close,
+                        cookie_store_id,
                         tab_id,
                         state,
                         is_popup,
@@ -338,6 +342,7 @@ impl TabAccess {
                 }
                 Ok(Action::Create {
                     url: urls.into_iter().next(),
+                    cookie_store_id,
                     active: true,
                     muted: false,
                     discarded_title: None,

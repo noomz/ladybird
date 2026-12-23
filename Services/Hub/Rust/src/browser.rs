@@ -15,7 +15,7 @@ use std::ffi::c_void;
 use std::rc::Rc;
 
 unsafe extern "C" {
-    pub fn hub_create_blank_view(source: *const CppView, may_be_private: bool) -> u64;
+    pub fn hub_create_blank_view(source: *const CppView, session_key: *const c_void) -> u64;
     pub fn hub_encode_new_tab(view: *const CppView, activate: bool, output: *mut c_void);
 }
 
@@ -169,7 +169,7 @@ pub extern "C" fn hub_open_blank_new_tab(
     service: &Service,
     related_view_id: u64,
     activate: bool,
-    may_be_private: bool,
+    session_key: *const c_void,
 ) -> *mut CppView {
     abort_on_panic(|| {
         // Zero is reserved for a missing view. The UI needs the opener only when the page provided one.
@@ -181,8 +181,9 @@ pub extern "C" fn hub_open_blank_new_tab(
             .source
             .as_ref()
             .map_or(std::ptr::null(), |view| view.as_ptr().cast_const());
-        // SAFETY: The browser thread retains the source until the new view has been registered.
-        let view_id = unsafe { hub_create_blank_view(source, may_be_private) };
+        // SAFETY: The browser thread retains the source until the new view has been registered. The caller lends the
+        // session key, which only C++ reads. Without one, the new view keeps the session of its source.
+        let view_id = unsafe { hub_create_blank_view(source, session_key) };
         let Some(view) = service.browser.find(view_id) else {
             return std::ptr::null_mut();
         };

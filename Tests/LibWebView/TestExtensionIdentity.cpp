@@ -39,7 +39,7 @@ class PrivateTabApplication final : public Test::HeadlessApplication {
 public:
     using Test::HeadlessApplication::HeadlessApplication;
 
-    virtual Optional<WebView::ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab, WebView::ViewImplementation const*, MayBePrivate) const override
+    virtual Optional<WebView::ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab, WebView::ViewImplementation const*, Optional<WebView::SessionKey> const&) const override
     {
         return *private_tab;
     }

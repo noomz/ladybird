@@ -2522,8 +2522,9 @@ void Application::do_window_request(WebView::WindowRequest const& request, Funct
         };
 
         // A page of an extension has controls of its own, while the user needs the address of a website. The new tab page
-        // does not count, as the user may have set it to a page of another extension.
-        if (request.is_popup && !request.is_private && !tab && request.urls.size() == 1 && URL::is_extension_scheme(request.urls.first().scheme())) {
+        // does not count, as the user may have set it to a page of another extension. Such a window is of the ordinary
+        // session, so a page that is private or that the extension puts in a cookie store by name gets a window with tabs.
+        if (request.is_popup && !request.is_private && !tab && !request.session_key.has_value() && request.urls.size() == 1 && URL::is_extension_scheme(request.urls.first().scheme())) {
             auto& new_window = open_extension_window(request.urls.first(), request.extension_name, configuration);
             arrange(new_window);
             new_window.start_reporting_to_hub();
@@ -2538,11 +2539,19 @@ void Application::do_window_request(WebView::WindowRequest const& request, Funct
                 return;
             }
         }
-        auto& new_window = this->new_window(tab ? Vector<URL::URL> {} : request.urls, configuration, is_popup, is_private, {}, ShowWindow::Yes, {}, [&](BrowserWindow& new_window) {
-            if (tab)
+        auto& new_window = this->new_window(tab || request.session_key.has_value() ? Vector<URL::URL> {} : request.urls, configuration, is_popup, is_private, {}, ShowWindow::Yes, {}, [&](BrowserWindow& new_window) {
+            if (tab) {
                 window->move_tab_to_window(window->tab_index(tab), new_window, 0);
-            else if (request.urls.is_empty())
-                new_window.open_new_tab(BrowserWindow::TabLocation::end(), {}, request.allow_scripts_to_close);
+            } else if (request.urls.is_empty()) {
+                new_window.open_new_tab(BrowserWindow::TabLocation::end(), request.session_key, request.allow_scripts_to_close);
+            } else if (request.session_key.has_value()) {
+                for (size_t index = 0; index < request.urls.size(); ++index) {
+                    auto& new_tab = new_window.create_new_tab(index == 0 ? Web::HTML::ActivateTab::Yes : Web::HTML::ActivateTab::No, BrowserWindow::TabLocation::end(), {}, request.session_key);
+                    if (request.allow_scripts_to_close)
+                        new_tab.view().allow_scripts_to_close();
+                    new_tab.navigate(request.urls[index], WebView::SessionChoice::Explicit);
+                }
+            }
             arrange(new_window);
         });
 

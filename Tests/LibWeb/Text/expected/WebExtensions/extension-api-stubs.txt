@@ -10,15 +10,16 @@ browserAction: object
 theme.getCurrent(): resolves {"colors":null,"images":null,"properties":null}
 theme.onUpdated: true
 theme.update without permission: undefined
-contextualIdentities.query(): resolves []
-getSupportedColors(): [], callback: []
+contextualIdentities.query(): Personal,Work,Banking,Shopping
+getSupportedColors(): 9, callback: true
 getSupportedColors(true): rejects Incorrect argument types for contextualIdentities.getSupportedColors.
-getSupportedIcons(): [], callback: []
+getSupportedIcons(): 13, callback: true
 getSupportedIcons(true): rejects Incorrect argument types for contextualIdentities.getSupportedIcons.
 query by name: resolves []
 get default store: rejects Invalid contextual identity: firefox-default
 remove unknown container: rejects Invalid contextual identity: firefox-container-1
-create container: rejects Contextual identities are currently disabled
+create container: work briefcase blue
+remove container: work
 contextualIdentities events: true
 tabGroups.query(): resolves []
 tabGroups.query(color): resolves []
