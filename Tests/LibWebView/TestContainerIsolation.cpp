@@ -936,6 +936,24 @@ TEST_CASE(v6_new_tab_from_container_tab_stays_in_its_session)
     EXPECT_EQ(&extension_tab->session(), &WebView::Application::default_session());
 }
 
+TEST_CASE(v6_new_window_opens_in_the_session_it_is_given)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme = load_test_theme();
+    auto container_id = WebView::Application::containers()[0].id;
+    auto tab = TabOpeningTabs::create(theme, container_id);
+
+    // The user opens a URL in a new window from the container tab, then one in a private window.
+    tab->open_url_in_new_window(URL::about_blank(), container_id);
+    tab->open_url_in_new_window(URL::about_blank(), WebView::PrivateSession {});
+    VERIFY(tab->opened().size() == 2);
+    VERIFY(tab->opened()[0] && tab->opened()[1]);
+    expect_in_session_of(*tab->opened()[0], *tab);
+    EXPECT(tab->opened()[1]->session_key().has<WebView::PrivateSession>());
+    EXPECT_NE(&tab->opened()[1]->session(), &tab->session());
+}
+
 TEST_CASE(v6_notification_click_opens_site_in_session_of_notification)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };

@@ -127,7 +127,7 @@ T22|x|Hub msgs: container list/CRUD/assignments + change notifications to UI|I.h
 T23|x|popups + new tabs inherit opener SessionKey: `open_url_in_new_tab`/`open_navigation_in_new_tab`, notification click (`Services/Hub/Application.cpp:697-705`), `open_blank_new_tab` (`Services/Hub/Application.cpp:343`). tests window.open, target=_blank, named target|V6,V24
 T24|x|session identity VERIFY at `ViewImplementation.cpp:4214`. tests: popup + child frame in container tab survive VERIFY|V5,V6
 T25|x|remove container UI side: Hub tells UI to close container tabs + waits ack before V9 session side. test|V9,I.hub-ipc
-T52|.|new window from container tab keeps container: `ViewImplementation::open_url_in_new_window`/`open_navigation_in_new_window`, Hub `view_open_*_in_new_window` (`HubServer.ipc`), `Application::open_*_in_new_window` + `app_open_*_in_new_window` carry SessionKey (not private → opener key). test|V6,I.hub-ipc
+T52|x|new window from container tab keeps container: `ViewImplementation::open_url_in_new_window`/`open_navigation_in_new_window`, Hub `view_open_*_in_new_window` (`HubServer.ipc`), `Application::open_*_in_new_window` + `app_open_*_in_new_window` carry SessionKey (not private → opener key). test|V6,I.hub-ipc
 T53|x|remove container waits (bounded) for session WebContent procs to exit before finish_removal; timeout → Deferred. test real-page tab|V9,I.app-api
 
 ### P4 Qt UI

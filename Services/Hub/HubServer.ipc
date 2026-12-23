@@ -314,7 +314,7 @@ endpoint HubServer
     view_take_frame_snapshot(u64 view_id) => async (Optional<Gfx::ShareableBitmap> snapshot)
     view_set_has_system_focus(u64 view_id, bool has_system_focus) =|
     view_open_url_in_new_tab(u64 view_id, URL::URL url, Web::HTML::ActivateTab activate_tab) =|
-    view_open_url_in_new_window(u64 view_id, URL::URL url, WebView::IsPrivate is_private) =|
+    view_open_url_in_new_window(u64 view_id, URL::URL url, WebView::SessionKey session_key) =|
     view_set_next_history_visit_transition(u64 view_id, WebView::HistoryVisitTransition transition) =|
     view_reload(u64 view_id, WebView::BypassCache bypass_cache) =|
     view_stop_loading(u64 view_id) =|

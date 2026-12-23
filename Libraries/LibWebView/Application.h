@@ -527,9 +527,9 @@ public:
     virtual Optional<ViewImplementation&> open_blank_new_tab(Web::HTML::ActivateTab, ViewImplementation const* = nullptr, MayBePrivate = MayBePrivate::Yes) const { return {}; }
     virtual void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab, ViewImplementation const* source_view = nullptr) const;
     virtual void open_urls_in_new_tabs(ReadonlySpan<URL::URL>) const;
-    virtual void open_url_in_new_window(URL::URL const&, IsPrivate) { }
+    virtual void open_url_in_new_window(URL::URL const&, SessionKey const&) { }
     virtual void open_navigation_in_new_tab(WebContentPage::NavigationFromPage, Web::HTML::ActivateTab, ViewImplementation const* source_view = nullptr) const;
-    virtual void open_navigation_in_new_window(WebContentPage::NavigationFromPage, IsPrivate) { }
+    virtual void open_navigation_in_new_window(WebContentPage::NavigationFromPage, SessionKey const&) { }
 
     virtual void resolve_external_url_handler(URL::URL const&, ExternalURLHandlerCallback callback) const { callback(nullptr); }
 

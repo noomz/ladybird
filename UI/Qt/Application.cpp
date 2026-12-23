@@ -2656,10 +2656,7 @@ void Application::open_url_in_new_tab_from_notification(URL::URL const& url, Opt
         }
     }
     if (!window) {
-        if (session_key.has<WebView::ContainerId>())
-            new_window_for_container_tab([&](BrowserWindow& new_window) { new_window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), session_key); });
-        else
-            new_window({ url }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private);
+        open_url_in_new_window(url, session_key);
         return;
     }
     window->new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), session_key);
@@ -2820,9 +2817,13 @@ void Application::open_urls_in_new_tabs(ReadonlySpan<URL::URL> urls) const
     }
 }
 
-void Application::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate is_private)
+void Application::open_url_in_new_window(URL::URL const& url, WebView::SessionKey const& session_key)
 {
-    new_window({ url }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private);
+    if (session_key.has<WebView::ContainerId>()) {
+        new_window_for_container_tab([&](BrowserWindow& window) { window.new_tab_from_url(url, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), session_key); });
+        return;
+    }
+    new_window({ url }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, WebView::is_private(session_key));
 }
 
 void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey const& session_key, WebView::SessionChoice choice) const
@@ -2853,10 +2854,16 @@ void Application::open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescri
     tab.view().load(move(navigation), choice);
 }
 
-void Application::open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::IsPrivate is_private)
+void Application::open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::SessionKey const& session_key)
 {
+    if (session_key.has<WebView::ContainerId>()) {
+        new_window_for_container_tab([&](BrowserWindow& window) {
+            window.create_new_tab(Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), {}, session_key).view().load(move(navigation));
+        });
+        return;
+    }
     auto url = navigation.url;
-    new_window({ move(url) }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, is_private, {}, ShowWindow::Yes, move(navigation));
+    new_window({ move(url) }, configuration_for_new_window(), BrowserWindow::IsPopupWindow::No, WebView::is_private(session_key), {}, ShowWindow::Yes, move(navigation));
 }
 
 void Application::ask_user_for_download_path(ByteString const& file, IPC::Reply<Optional<ByteString>> reply) const

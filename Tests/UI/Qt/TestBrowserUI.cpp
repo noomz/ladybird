@@ -610,6 +610,46 @@ static QMenu* link_container_menu(QMenu& menu)
     return nullptr;
 }
 
+static QAction& action_with_text(QMenu& menu, QString const& text)
+{
+    for (auto* action : menu.actions()) {
+        if (action->text() == text)
+            return *action;
+    }
+    VERIFY_NOT_REACHED();
+}
+
+static QList<BrowserWindow*> browser_windows()
+{
+    QList<BrowserWindow*> windows;
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        if (auto* window = qobject_cast<BrowserWindow*>(widget))
+            windows.append(window);
+    }
+    return windows;
+}
+
+// Does what opens a window by way of the Hub, and returns that window.
+static BrowserWindow& window_opened_by(Function<void()> open_window)
+{
+    auto windows_before = browser_windows();
+    BrowserWindow* opened = nullptr;
+    open_window();
+    VERIFY(QTest::qWaitFor([&] {
+        for (auto* window : browser_windows()) {
+            if (!windows_before.contains(window))
+                opened = window;
+        }
+        return opened != nullptr;
+    }));
+    return *opened;
+}
+
+static BrowserWindow& window_opened_by(QAction& action)
+{
+    return window_opened_by([&] { action.trigger(); });
+}
+
 static QMenu* reopen_in_container_menu(BrowserWindow& window, Tab& tab)
 {
     auto* menu = tab.context_menu();
@@ -902,6 +942,56 @@ TEST_CASE(v6_ordinary_link_menu_inherits_the_opener_container)
     VERIFY(QTest::qWaitFor([&] { return window.tab_count() == 3; }));
     EXPECT_EQ(window.current_tab(), window.tab_at(1));
     EXPECT(session_in_hub(*window.tab_at(2)) == container);
+}
+
+TEST_CASE(v6_link_opened_in_a_new_window_inherits_the_opener_container)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    auto url = URL::Parser::basic_parse("http://127.0.0.1:1/window"sv).release_value();
+
+    // A tab of the default session opens windows of the default session.
+    auto open_from_link_menu = [&](QString const& text) -> BrowserWindow& {
+        return window_opened_by([&] {
+            choose_from_menu_of_link_in_page(window, url, [&](QMenu& menu) { action_with_text(menu, text).trigger(); });
+        });
+    };
+    auto& default_window = open_from_link_menu("Open Link in New Window");
+    EXPECT(session_in_hub(*default_window.current_tab()) == WebView::SessionKey { WebView::DefaultSession {} });
+
+    window.open_new_tab(BrowserWindow::TabLocation::end(), container);
+    auto& container_window = open_from_link_menu("Open Link in New Window");
+    EXPECT_EQ(window.tab_count(), 2);
+    EXPECT_EQ(container_window.is_private(), WebView::IsPrivate::No);
+    VERIFY(container_window.tab_count() == 1);
+    EXPECT(container_window.current_tab()->session_key() == container);
+    EXPECT(session_in_hub(*container_window.current_tab()) == container);
+    EXPECT(QTest::qWaitFor([&] { return container_window.view().url() == url; }));
+
+    // A private window never takes the container along (V10).
+    auto& private_window = open_from_link_menu("Open Link in Private Window");
+    EXPECT_EQ(private_window.is_private(), WebView::IsPrivate::Yes);
+    EXPECT(session_in_hub(*private_window.current_tab()) == WebView::SessionKey { WebView::PrivateSession {} });
+}
+
+TEST_CASE(v6_bookmark_opened_in_a_new_window_keeps_the_source_container_after_focus_changes)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    window.open_new_tab(BrowserWindow::TabLocation::end(), container);
+    auto& store = Application::bookmark_store();
+    auto url = URL::Parser::basic_parse("data:text/html,Window"sv).release_value();
+    store.add_bookmark(url, "Window"_string, {});
+    auto id = store.find_bookmark_by_url(url)->id;
+    auto& menu = Application::bookmarks().create_context_menu(window, window.view(), Bookmarks::ContextMenuType::Bookmark, id);
+    Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+
+    auto& container_window = window_opened_by([&] { action_with_text(menu, "Open in New Window").trigger(); });
+    EXPECT_EQ(container_window.is_private(), WebView::IsPrivate::No);
+    VERIFY(container_window.tab_count() == 1);
+    EXPECT(session_in_hub(*container_window.current_tab()) == container);
+    EXPECT(QTest::qWaitFor([&] { return container_window.view().url() == url; }));
+    store.remove_item(id);
 }
 
 TEST_CASE(v24_bookmark_menu_opens_in_the_chosen_container_in_the_source_window)

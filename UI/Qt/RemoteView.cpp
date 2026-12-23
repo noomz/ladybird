@@ -892,13 +892,13 @@ void RemoteView::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab
     HubConnection::the().async_view_open_url_in_new_tab(view_id(), url, activate_tab);
 }
 
-void RemoteView::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate is_private)
+void RemoteView::open_url_in_new_window(URL::URL const& url, WebView::SessionKey const& session_key)
 {
     if (!WebView::is_url_handled_internally(url)) {
         open_external_url_from_user_input(url);
         return;
     }
-    HubConnection::the().async_view_open_url_in_new_window(view_id(), url, is_private);
+    HubConnection::the().async_view_open_url_in_new_window(view_id(), url, session_key);
 }
 
 void RemoteView::open_external_url_from_user_input(URL::URL const& url)

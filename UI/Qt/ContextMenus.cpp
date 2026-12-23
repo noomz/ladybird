@@ -241,12 +241,12 @@ static QMenu& create_selected_text_link_context_menu(WebContentView& view, Conte
     });
     if (view.is_private() == WebView::IsPrivate::No) {
         add_menu_action(*menu, "Open Link in New Window"sv, on_view(view_id, [url](RemoteView& view) {
-            view.open_url_in_new_window(url, WebView::IsPrivate::No);
+            view.open_url_in_new_window(url, view.session_key());
         }));
     }
     if (Application::the().supports_private_browsing_windows()) {
         add_menu_action(*menu, "Open Link in Private Window"sv, on_view(view_id, [url](RemoteView& view) {
-            view.open_url_in_new_window(url, WebView::IsPrivate::Yes);
+            view.open_url_in_new_window(url, WebView::PrivateSession {});
         }));
     }
     menu->addSeparator();

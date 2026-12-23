@@ -373,14 +373,14 @@ public:
     bool has_declined(URL::URL const&, ContainerId const&) const;
 
     void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab);
-    void open_url_in_new_window(URL::URL const&, IsPrivate);
+    void open_url_in_new_window(URL::URL const&, SessionKey const&);
     // Opens a blank tab that an extension asked for from this view: one of the application's, or a view of this view's
     // own if the application has none, as in a headless browser.
     Optional<ViewImplementation&> open_blank_new_tab_for_extension(Web::HTML::ActivateTab, IsPrivate);
     void load(Web::HTML::PreparedNavigationDescriptor, WebContentPage::NavigationInitiator, Optional<ContainerNavigation> = {});
     void load(WebContentPage::NavigationFromPage, Optional<ContainerNavigation> = {});
     void open_navigation_in_new_tab(WebContentPage::NavigationFromPage, Web::HTML::ActivateTab);
-    void open_navigation_in_new_window(WebContentPage::NavigationFromPage, IsPrivate);
+    void open_navigation_in_new_window(WebContentPage::NavigationFromPage, SessionKey const&);
     void set_next_history_visit_transition(HistoryVisitTransition transition) { m_history_visit_transition_for_next_load = transition; }
     void load_html(StringView);
 

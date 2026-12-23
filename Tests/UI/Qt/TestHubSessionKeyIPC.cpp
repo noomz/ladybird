@@ -85,6 +85,17 @@ TEST_CASE(v6_app_open_messages_carry_session_key)
     }
 }
 
+TEST_CASE(v6_view_open_url_in_new_window_carries_session_key)
+{
+    for (auto const& key : every_kind_of_session_key()) {
+        using Messages::HubServer::ViewOpenUrlInNewWindow;
+
+        auto message = receive_as<ViewOpenUrlInNewWindow, HubServerEndpoint>(MUST(ViewOpenUrlInNewWindow::static_encode(7u, test_url(), key)));
+        EXPECT_EQ(message->view_id(), 7u);
+        EXPECT(message->session_key() == key);
+    }
+}
+
 TEST_CASE(v26_hub_message_with_malformed_container_id_fails_to_decode)
 {
     auto id = WebView::ContainerId::generate();

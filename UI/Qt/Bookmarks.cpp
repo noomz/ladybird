@@ -265,9 +265,9 @@ QMenu& Bookmarks::create_context_menu(QWidget& parent, WebContentView& view, Con
             });
         }
         if (view.is_private() == WebView::IsPrivate::No) {
-            add_menu_action(*menu, "Open in New Window"sv, [this, id]() { open_url_in_new_window(id, WebView::IsPrivate::No); });
+            add_menu_action(*menu, "Open in New Window"sv, [this, id, session_key = view.session_key()]() { open_url_in_new_window(id, session_key); });
         }
-        add_menu_action(*menu, "Open in Private Window"sv, [this, id]() { open_url_in_new_window(id, WebView::IsPrivate::Yes); });
+        add_menu_action(*menu, "Open in Private Window"sv, [this, id]() { open_url_in_new_window(id, WebView::PrivateSession {}); });
         menu->addSeparator();
         add_menu_action(*menu, "Edit…"sv, [this, id, parent_folder_id]() {
             auto current_bookmark = m_store.find_item_by_id(id);
@@ -516,16 +516,16 @@ void Bookmarks::open_in_new_tab(String const& bookmark_id, Web::HTML::ActivateTa
     }
 }
 
-void Bookmarks::open_url_in_new_window(String const& bookmark_id, WebView::IsPrivate is_private) const
+void Bookmarks::open_url_in_new_window(String const& bookmark_id, WebView::SessionKey const& session_key) const
 {
     auto bookmark = m_store.find_item_by_id(bookmark_id);
     if (!bookmark.has_value() || !bookmark->is_bookmark())
         return;
 
     if (auto* tab = Application::the().active_tab())
-        tab->view().open_url_in_new_window(bookmark->bookmark().url, is_private);
+        tab->view().open_url_in_new_window(bookmark->bookmark().url, session_key);
     else
-        Application::the().open_url_in_new_window(bookmark->bookmark().url, is_private);
+        Application::the().open_url_in_new_window(bookmark->bookmark().url, session_key);
 }
 
 // A folder stands for the bookmarks right inside of it, but not for those in its own folders.

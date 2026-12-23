@@ -332,10 +332,10 @@ private:
     BrowserWindow* window_of_view(u64 view_id) const;
     BrowserWindow* window_for_new_tab(Optional<u64> source_view_id, WebView::IsPrivate) const;
     void open_urls_in_new_tabs(ReadonlySpan<URL::URL>) const;
-    void open_url_in_new_window(URL::URL const&, WebView::IsPrivate);
+    void open_url_in_new_window(URL::URL const&, WebView::SessionKey const&);
     // A window for a container tab, which starts without tabs of its own, as those would be in the default session.
     BrowserWindow& new_window_for_container_tab(Function<void(BrowserWindow&)> const& add_tab);
-    void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor, WebView::IsPrivate);
+    void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor, WebView::SessionKey const&);
 
     virtual void resolve_external_url_handler(URL::URL const&, WebView::ExternalURLHandlerCallback) const override;
     void resolve_external_url_handler_for_hub(URL::URL const&, IPC::Reply<Optional<u64>, String, bool>);

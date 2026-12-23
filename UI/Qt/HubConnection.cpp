@@ -322,13 +322,12 @@ void HubConnection::view_request_dictionary_lookup(u64 view_id, WebView::Diction
 
 void HubConnection::app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key)
 {
-    // NB: The UI picks a window by privacy, and opens no container tabs yet (T23, T26).
     Application::the().open_url_in_new_tab(url, activate_tab, source_view_id, session_key);
 }
 
 void HubConnection::app_open_url_in_new_window(URL::URL url, WebView::SessionKey session_key)
 {
-    Application::the().open_url_in_new_window(move(url), WebView::is_private(session_key));
+    Application::the().open_url_in_new_window(url, session_key);
 }
 
 void HubConnection::app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key, bool explicit_session)
@@ -339,7 +338,7 @@ void HubConnection::app_open_navigation_in_new_tab(Web::HTML::PreparedNavigation
 
 void HubConnection::app_open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor navigation, WebView::SessionKey session_key)
 {
-    Application::the().open_navigation_in_new_window(move(navigation), WebView::is_private(session_key));
+    Application::the().open_navigation_in_new_window(move(navigation), session_key);
 }
 
 void HubConnection::app_set_clipboard_text(String text, WebView::Application::ClipboardType type)

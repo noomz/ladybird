@@ -115,7 +115,7 @@ public:
     void open_external_url_from_address_bar(URL::URL const&, Function<void()> on_handler_unavailable);
     void cancel_external_url_from_address_bar() { ++m_address_bar_request_id; }
     void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab);
-    void open_url_in_new_window(URL::URL const&, WebView::IsPrivate);
+    void open_url_in_new_window(URL::URL const&, WebView::SessionKey const&);
     void load(Web::HTML::PreparedNavigationDescriptor navigation, WebView::SessionChoice = WebView::SessionChoice::Automatic);
     void set_next_history_visit_transition(WebView::HistoryVisitTransition transition) { HubConnection::the().async_view_set_next_history_visit_transition(view_id(), move(transition)); }
     void reload(WebView::BypassCache bypass_cache = WebView::BypassCache::No);

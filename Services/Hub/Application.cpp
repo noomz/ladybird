@@ -432,10 +432,10 @@ void Application::open_urls_in_new_tabs(ReadonlySpan<URL::URL> urls) const
     ui->send<Messages::HubClient::AppOpenUrlsInNewTabs>(move(urls_to_open));
 }
 
-void Application::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate is_private)
+void Application::open_url_in_new_window(URL::URL const& url, WebView::SessionKey const& session_key)
 {
     if (auto* ui = ConnectionFromUI::the())
-        ui->send<Messages::HubClient::AppOpenUrlInNewWindow>(url, WebView::session_key_for(is_private));
+        ui->send<Messages::HubClient::AppOpenUrlInNewWindow>(url, session_key);
 }
 
 void Application::open_navigation_in_new_tab(WebView::WebContentPage::NavigationFromPage navigation, Web::HTML::ActivateTab activate_tab, WebView::ViewImplementation const* source_view) const
@@ -449,10 +449,10 @@ void Application::open_navigation_in_new_tab(WebView::WebContentPage::Navigation
     }
 }
 
-void Application::open_navigation_in_new_window(WebView::WebContentPage::NavigationFromPage navigation, WebView::IsPrivate is_private)
+void Application::open_navigation_in_new_window(WebView::WebContentPage::NavigationFromPage navigation, WebView::SessionKey const& session_key)
 {
     if (auto* ui = ConnectionFromUI::the()) {
-        ui->send<Messages::HubClient::AppOpenNavigationInNewWindow>(navigation.descriptor, WebView::session_key_for(is_private));
+        ui->send<Messages::HubClient::AppOpenNavigationInNewWindow>(navigation.descriptor, session_key);
         WebView::WebContentPage::hold_navigation(move(navigation));
     }
 }

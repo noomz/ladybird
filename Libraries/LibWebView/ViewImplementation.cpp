@@ -1472,7 +1472,7 @@ void ViewImplementation::open_navigation_in_new_tab(WebContentPage::NavigationFr
     Application::the().open_navigation_in_new_tab(move(navigation), activate_tab, this);
 }
 
-void ViewImplementation::open_navigation_in_new_window(WebContentPage::NavigationFromPage navigation, IsPrivate is_private)
+void ViewImplementation::open_navigation_in_new_window(WebContentPage::NavigationFromPage navigation, SessionKey const& session_key)
 {
     if (!WebContentPage::may_navigate_to(navigation.source, navigation.descriptor.url))
         return;
@@ -1481,22 +1481,22 @@ void ViewImplementation::open_navigation_in_new_window(WebContentPage::Navigatio
         return;
     }
 
-    if (auto* view = create_view_for_new_tab_or_window(session_key_for(is_private))) {
+    if (auto* view = create_view_for_new_tab_or_window(session_key)) {
         view->load(move(navigation));
         return;
     }
 
-    Application::the().open_navigation_in_new_window(move(navigation), is_private);
+    Application::the().open_navigation_in_new_window(move(navigation), session_key);
 }
 
-void ViewImplementation::open_url_in_new_window(URL::URL const& url, IsPrivate is_private)
+void ViewImplementation::open_url_in_new_window(URL::URL const& url, SessionKey const& session_key)
 {
-    if (auto* view = create_view_for_new_tab_or_window(session_key_for(is_private))) {
+    if (auto* view = create_view_for_new_tab_or_window(session_key)) {
         view->load_from_browser_ui(url);
         return;
     }
 
-    Application::the().open_url_in_new_window(url, is_private);
+    Application::the().open_url_in_new_window(url, session_key);
 }
 
 void ViewImplementation::load_html(StringView html)
@@ -7113,12 +7113,12 @@ void ViewImplementation::do_context_menu_navigation_action(u64 context_menu_id, 
         break;
     case ContextMenuNavigationAction::OpenInNewWindow:
         if (is_private() == IsPrivate::No)
-            open_navigation_in_new_window(move(navigation), IsPrivate::No);
+            open_navigation_in_new_window(move(navigation), session_key());
         break;
     case ContextMenuNavigationAction::OpenInPrivateWindow:
         // NB: A private window's navigation keeps the page as its initiator, but sends no referrer.
         navigation.descriptor.referrer_policy = Web::ReferrerPolicy::ReferrerPolicy::NoReferrer;
-        open_navigation_in_new_window(move(navigation), IsPrivate::Yes);
+        open_navigation_in_new_window(move(navigation), PrivateSession {});
         break;
     case ContextMenuNavigationAction::Download:
     case ContextMenuNavigationAction::SaveAs: {

@@ -71,7 +71,7 @@ private:
 
     void open_url(URL::URL const&) const;
     void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab) const;
-    void open_url_in_new_window(String const& bookmark_id, WebView::IsPrivate) const;
+    void open_url_in_new_window(String const& bookmark_id, WebView::SessionKey const&) const;
     Vector<URL::URL> urls_to_open(ReadonlySpan<String> ids) const;
     void open_folder_in_new_tabs(String const& folder_id) const;
     void open_urls_in_new_tabs(ReadonlySpan<URL::URL>) const;
