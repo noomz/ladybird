@@ -4,12 +4,15 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AnyOf.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/HistoryStore.h>
+#include <LibWebView/SiteAssignment.h>
 #include <LibWebView/URL.h>
 #include <UI/Qt/Application.h>
 #include <UI/Qt/ChromeStyle.h>
 #include <UI/Qt/ContainerAppearance.h>
+#include <UI/Qt/HubConnection.h>
 #include <UI/Qt/Icon.h>
 #include <UI/Qt/Menu.h>
 #include <UI/Qt/RemoteContainers.h>
@@ -101,6 +104,35 @@ void add_open_link_in_container_menu(QMenu& menu, RemoteView& view, URL::URL con
     add_container_actions(*submenu, containers, [view_id = view.view_id(), on_selected = move(on_selected)](auto const& id) {
         if (RemoteView::find(view_id))
             on_selected(id);
+    });
+}
+
+void populate_container_site_menu(QMenu& menu, WebView::Container const& container, URL::URL const& page_url)
+{
+    menu.clear();
+    auto* action = menu.addAction(escape_ampersands(QString("Always Open This Site in %1").arg(qstring_from_ak_string(container.name))));
+    action->setCheckable(true);
+
+    auto host_key = WebView::host_key_for_url(page_url);
+    action->setEnabled(host_key.has_value() && !RemoteContainers::the().state_for(WebView::IsPrivate::No).is_read_only);
+    if (!host_key.has_value())
+        return;
+
+    auto is_assigned = [host_key = *host_key, id = container.id] {
+        return any_of(RemoteContainers::the().state_for(WebView::IsPrivate::No).site_assignments, [&](auto const& assignment) {
+            return assignment.host_key == host_key && assignment.container == id;
+        });
+    };
+    action->setChecked(is_assigned());
+
+    // NB: The containers and their sites may have changed while the menu was open.
+    QObject::connect(action, &QAction::triggered, action, [host_key = *host_key, id = container.id, is_assigned](bool assign) {
+        if (assign == is_assigned() || !RemoteContainers::the().container_for(id).has_value())
+            return;
+        if (assign)
+            HubConnection::the().async_set_site_assignment(host_key, id, false);
+        else
+            HubConnection::the().async_remove_site_assignment(host_key);
     });
 }
 

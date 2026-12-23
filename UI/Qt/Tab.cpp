@@ -222,6 +222,9 @@ void Tab::initialize(Optional<u64> hub_view_id)
         };
         update_container();
         QObject::connect(&RemoteContainers::the(), &RemoteContainers::containers_changed, m_location_edit, update_container);
+        m_location_edit->on_container_menu_requested = [this] {
+            show_container_menu();
+        };
     }
 
     m_view->installEventFilter(this);
@@ -1279,6 +1282,20 @@ void Tab::show_display_sharing_menu()
     }
     auto& chip = m_location_edit->in_use_chip(WebView::TabIndicator::SharingDisplay);
     m_display_sharing_menu->popup(chip.mapToGlobal(QPoint { 0, chip.height() }));
+}
+
+void Tab::show_container_menu()
+{
+    auto container = RemoteContainers::the().container_for(session_key());
+    if (!container.has_value())
+        return;
+    if (!m_container_menu) {
+        m_container_menu = new QMenu("Container", this);
+        m_container_menu->setObjectName("LadybirdContainerMenu");
+    }
+    // The page and the sites of the container may differ each time the menu is shown.
+    populate_container_site_menu(*m_container_menu, *container, view().url());
+    m_container_menu->popup(m_location_edit->mapToGlobal(m_location_edit->container_label_geometry().bottomLeft()));
 }
 
 void Tab::show_zoom_popover(QAction& zoom_level)

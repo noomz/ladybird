@@ -9,6 +9,7 @@
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Theme.h>
 
+#include <QMouseEvent>
 #include <QPainter>
 
 namespace Ladybird {
@@ -67,7 +68,7 @@ ContainerLabel::ContainerLabel(QWidget* parent)
 {
     setObjectName("LadybirdLocationContainer");
     setTextFormat(Qt::PlainText);
-    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setCursor(Qt::ArrowCursor);
     auto label_font = font();
     label_font.setPixelSize(12);
     label_font.setWeight(QFont::Medium);
@@ -100,12 +101,35 @@ int ContainerLabel::width_beyond_icon() const
     return width() - ICON_ONLY_WIDTH;
 }
 
+void ContainerLabel::enterEvent(QEnterEvent*)
+{
+    update();
+}
+
+void ContainerLabel::leaveEvent(QEvent*)
+{
+    update();
+}
+
+// NB: A press that the label ignored would go on to the address field and start editing the address.
+void ContainerLabel::mousePressEvent(QMouseEvent* event)
+{
+    event->setAccepted(event->button() == Qt::LeftButton);
+}
+
+void ContainerLabel::mouseReleaseEvent(QMouseEvent* event)
+{
+    event->setAccepted(event->button() == Qt::LeftButton);
+    if (event->isAccepted() && rect().contains(event->position().toPoint()) && on_click)
+        on_click();
+}
+
 void ContainerLabel::paintEvent(QPaintEvent*)
 {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
     auto tint = container_color(m_color, *this);
-    tint.setAlpha(32);
+    tint.setAlpha(underMouse() ? 64 : 32);
     painter.setPen(Qt::NoPen);
     painter.setBrush(tint);
     painter.drawRoundedRect(rect(), 5, 5);

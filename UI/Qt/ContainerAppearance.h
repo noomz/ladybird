@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <AK/Function.h>
 #include <AK/kmalloc.h>
 #include <LibWebView/Container.h>
 
@@ -32,7 +33,13 @@ public:
     void fit_to_width(int);
     int width_beyond_icon() const;
 
+    Function<void()> on_click;
+
 private:
+    virtual void enterEvent(QEnterEvent*) override;
+    virtual void leaveEvent(QEvent*) override;
+    virtual void mousePressEvent(QMouseEvent*) override;
+    virtual void mouseReleaseEvent(QMouseEvent*) override;
     virtual void paintEvent(QPaintEvent*) override;
 
     WebView::ContainerColor m_color { WebView::ContainerColor::Blue };

@@ -21,6 +21,7 @@
 #include <QFocusEvent>
 #include <QGuiApplication>
 #include <QKeyEvent>
+#include <QLabel>
 #include <QListView>
 #include <QMenu>
 #include <QMouseEvent>
@@ -204,6 +205,55 @@ TEST_CASE(v17_container_label_fits_beside_the_url_and_keeps_its_icon_while_editi
     field.set_container({});
     EXPECT(!field.findChild<QLabel*>("LadybirdLocationContainer"));
     EXPECT(field.textMargins() == margins);
+}
+
+TEST_CASE(v17_clicking_the_container_label_asks_for_its_menu_and_leaves_the_address_alone)
+{
+    auto settings = WebView::Settings::create_from_json("{}"sv);
+    QWidget window;
+    Ladybird::LocationEdit field(&window, settings, make<TestSuggestionProvider>());
+    // NB: The mouse stays at the origin, so that it is over none of the field's other buttons.
+    field.setGeometry(100, 100, 720, 32);
+    window.show();
+    window.activateWindow();
+    QCoreApplication::processEvents();
+    field.clearFocus();
+    field.set_container(WebView::Container { .id = WebView::ContainerId::generate(), .name = "Work"_string });
+    auto* label = field.findChild<QLabel*>("LadybirdLocationContainer");
+    VERIFY(label);
+    EXPECT_EQ(field.container_label_geometry(), label->geometry());
+
+    int requests = 0;
+    field.on_container_menu_requested = [&] { ++requests; };
+    auto send = [&](QEvent::Type type, Qt::MouseButton button, QPoint position) {
+        auto buttons = type == QEvent::MouseButtonPress ? Qt::MouseButtons { button } : Qt::NoButton;
+        QMouseEvent event(type, position, label->mapToGlobal(position), button, buttons, Qt::NoModifier);
+        QCoreApplication::sendEvent(label, &event);
+    };
+    auto center = label->rect().center();
+    QEnterEvent enter(center, label->mapTo(&window, center), label->mapToGlobal(center));
+    QCoreApplication::sendEvent(label, &enter);
+
+    field.setText("example.com");
+    field.setCursorPosition(3);
+    send(QEvent::MouseButtonPress, Qt::LeftButton, center);
+    EXPECT_EQ(field.cursorPosition(), 3);
+    EXPECT_EQ(requests, 0);
+    send(QEvent::MouseButtonRelease, Qt::LeftButton, center);
+    EXPECT_EQ(requests, 1);
+    EXPECT(!field.hasFocus());
+    EXPECT(!field.is_editing_location());
+
+    // A press that is let go elsewhere is not a click.
+    send(QEvent::MouseButtonPress, Qt::LeftButton, center);
+    send(QEvent::MouseButtonRelease, Qt::LeftButton, QPoint { -20, 0 });
+    EXPECT_EQ(requests, 1);
+
+    // The label can go away under the mouse, and the address can then be clicked again.
+    EXPECT(field.focusPolicy() == Qt::TabFocus);
+    field.set_container({});
+    EXPECT(field.focusPolicy() == Qt::StrongFocus);
+    EXPECT(field.container_label_geometry().isNull());
 }
 
 TEST_CASE(v17_container_palette_follows_the_theme_and_icons_are_distinct)

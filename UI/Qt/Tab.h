@@ -253,6 +253,7 @@ private:
     void show_translation_menu();
     void describe_display_sharing();
     void show_display_sharing_menu();
+    void show_container_menu();
 
     void update_chrome_style();
     void update_tab_title();
@@ -277,6 +278,7 @@ private:
     QPointer<Popover> m_zoom_popover;
     QPointer<QMenu> m_translation_menu;
     QPointer<QMenu> m_display_sharing_menu;
+    QPointer<QMenu> m_container_menu;
     QPointer<BookmarkPopover> m_bookmark_popover;
     QPointer<Tab> m_tab_to_activate_on_close;
     QPointer<LocationEdit> m_location_edit;

@@ -1100,6 +1100,91 @@ TEST_CASE(v17_container_line_and_label_follow_the_tab_and_hub_changes)
     EXPECT(!label->isVisible());
 }
 
+static QAction& container_site_action(Tab& tab)
+{
+    auto* label = tab.location_edit().findChild<QLabel*>("LadybirdLocationContainer");
+    VERIFY(label);
+    auto center = label->rect().center();
+    QMouseEvent press(QEvent::MouseButtonPress, center, label->mapToGlobal(center), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(label, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, center, label->mapToGlobal(center), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(label, &release);
+    auto* menu = tab.findChild<QMenu*>("LadybirdContainerMenu");
+    VERIFY(menu);
+    EXPECT(menu->isVisible());
+    menu->hide();
+    VERIFY(menu->actions().size() == 1);
+    return *menu->actions().first();
+}
+
+TEST_CASE(v12_container_label_menu_assigns_the_site_of_the_page_and_takes_it_back)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto containers = window.container_state().containers;
+    VERIFY(containers.size() >= 2);
+    auto& hub = HubConnection::the();
+    auto assignments = [&]() -> auto const& { return window.container_state().site_assignments; };
+    EXPECT(assignments().is_empty());
+
+    auto edited = containers.first();
+    edited.name = "R&D"_string;
+    hub.async_update_container(edited);
+    VERIFY(QTest::qWaitFor([&] { return window.container_state().containers.first().name == "R&D"sv; }));
+
+    window.open_new_tab(BrowserWindow::TabLocation::end(), edited.id);
+    auto& tab = *window.current_tab();
+    auto open = [&](StringView url_string) {
+        auto url = URL::Parser::basic_parse(url_string).release_value();
+        tab.navigate(url);
+        VERIFY(QTest::qWaitFor([&] { return tab.view().url() == url && !tab.view().is_loading(); }));
+    };
+
+    // A page that is not from a website has no site to assign.
+    EXPECT(!container_site_action(tab).isEnabled());
+
+    open("http://127.0.0.1:1/page?query"sv);
+    auto& assign = container_site_action(tab);
+    EXPECT(assign.text() == "Always Open This Site in R&&D");
+    EXPECT(assign.isEnabled());
+    EXPECT(assign.isCheckable());
+    EXPECT(!assign.isChecked());
+    assign.trigger();
+    WebView::SiteAssignment assignment { .host_key = "127.0.0.1:1"_string, .container = edited.id, .never_ask = false };
+    VERIFY(QTest::qWaitFor([&] { return assignments().size() == 1; }));
+    EXPECT(assignments().first() == assignment);
+    EXPECT(container_site_action(tab).isChecked());
+
+    // Another port is another site.
+    open("http://127.0.0.1:7/page"sv);
+    EXPECT(!container_site_action(tab).isChecked());
+    open("http://127.0.0.1:1/other"sv);
+    auto& unassign = container_site_action(tab);
+    EXPECT(unassign.isChecked());
+    unassign.trigger();
+    EXPECT(QTest::qWaitFor([&] { return assignments().is_empty(); }));
+    EXPECT(!container_site_action(tab).isChecked());
+
+    // A site that opens in another container moves to this one. The page is open already, so nothing asks.
+    hub.async_set_site_assignment(assignment.host_key, containers.last().id, true);
+    VERIFY(QTest::qWaitFor([&] { return assignments().size() == 1; }));
+    auto& reassign = container_site_action(tab);
+    EXPECT(!reassign.isChecked());
+    reassign.trigger();
+    EXPECT(QTest::qWaitFor([&] { return assignments().size() == 1 && assignments().first() == assignment; }));
+
+    // Containers that cannot be changed leave nothing to toggle.
+    auto state = window.container_state();
+    RemoteContainers::the().set_state(state.containers, state.site_assignments, true);
+    auto& read_only = container_site_action(tab);
+    EXPECT(!read_only.isEnabled());
+    EXPECT(read_only.isChecked());
+    RemoteContainers::the().set_state(state.containers, state.site_assignments, false);
+
+    hub.async_remove_site_assignment(assignment.host_key);
+    hub.async_update_container(containers.first());
+    EXPECT(QTest::qWaitFor([&] { return assignments().is_empty() && window.container_state().containers == containers; }));
+}
+
 TEST_CASE(v13_default_tab_has_no_container_indicators)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });

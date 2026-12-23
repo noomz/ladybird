@@ -62,6 +62,8 @@ public:
     void follow_translation_menu(QWidget&);
     void set_zoom_action(QAction*);
     void set_container(Optional<WebView::Container const&>);
+    // The place of the container label, in the field's coordinates, or an empty rectangle without a container.
+    QRect container_label_geometry() const;
     // The translate button stands in the field, before the bookmark star, while the page can be translated.
     void set_translate_action(QAction*);
     QWidget& translate_button() const;
@@ -99,6 +101,8 @@ public:
     Function<void()> on_translate_requested;
     // Asks for the menu that stops what the page shares, shown when the chip that says so is clicked.
     Function<void()> on_display_sharing_menu_requested;
+    // Asks for the menu of the tab's container, shown when the container label is clicked.
+    Function<void()> on_container_menu_requested;
     QWidget& trailing_action_button() const;
     QWidget& site_settings_button() const;
     Function<void(String input, WebView::OmniboxDestination)> on_navigation;

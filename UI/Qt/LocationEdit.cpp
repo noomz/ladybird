@@ -712,15 +712,27 @@ void LocationEdit::set_container(Optional<WebView::Container const&> container)
         if (!m_container_label) {
             m_container_label = new ContainerLabel(this);
             m_container_label->setFixedHeight(LOCATION_PILL_HEIGHT);
+            m_container_label->installEventFilter(this);
+            m_container_label->on_click = [this] {
+                if (on_container_menu_requested)
+                    on_container_menu_requested();
+            };
         }
         m_container_label->set_container(*container);
         m_container_label->show();
-    } else {
+    } else if (m_container_label) {
+        // NB: Hiding the label first lets the field take focus from clicks again if the mouse was over the label.
+        m_container_label->hide();
         delete m_container_label;
         m_container_label = nullptr;
     }
     update_text_margins();
     update_trailing_item_positions();
+}
+
+QRect LocationEdit::container_label_geometry() const
+{
+    return m_container_label ? m_container_label->geometry() : QRect {};
 }
 
 void LocationEdit::set_translate_action(QAction* action)
