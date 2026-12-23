@@ -165,7 +165,7 @@ T41|x|isolate mode: isolated container + unassigned host → reopen in default. 
 ### P8 should
 
 id|status|task|cites
-T42|.|hide/show container tabs: store URLs + pinned, reopen on show. test|V28,V11,V10,V24,I.hidden-tabs,I.ui-qt
+T42|x|hide/show container tabs: store URLs + pinned, reopen on show. test|V28,V11,V10,V24,I.hidden-tabs,I.ui-qt
 T43|.|sort tabs by container (pinned stay first)|-
 T44|.|move container tabs to new window|V5
 

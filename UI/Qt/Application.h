@@ -15,6 +15,7 @@
 #include <LibCore/Forward.h>
 #include <LibCore/Platform/ProcessStatistics.h>
 #include <LibCore/Process.h>
+#include <LibDatabase/Forward.h>
 #include <LibIPC/Reply.h>
 #include <LibURL/URL.h>
 #include <LibWebCommon/Loader/NavigatorCompatibilityMode.h>
@@ -50,6 +51,7 @@ class BackgroundTabLoader;
 class Bookmarks;
 class CompositorLayersWindow;
 class ExtensionWindow;
+class HiddenContainerTabs;
 class ProcessManagerWindow;
 class SoftwareUpdater;
 class WebContentView;
@@ -114,6 +116,7 @@ public:
 
     // The windows and tabs of each kind of window, which this run keeps for the next one unless they are private.
     static SessionStore& session_store(WebView::IsPrivate);
+    static HiddenContainerTabs& hidden_container_tabs() { return *s_the->m_hidden_container_tabs; }
 
     // Browsing history and the favicons it, the bookmarks and the open tabs show. Private windows keep no history.
     static WebView::HistoryStore& history_store() { return *s_the->m_history_store; }
@@ -395,6 +398,7 @@ private:
     void on_recently_closed_entries_changed() const;
     void did_clear_history_since(UnixDateTime);
     void create_session_store(ByteString const& data_directory, bool persists_sessions);
+    void create_hidden_container_tabs(RefPtr<Database::Database> session_database);
     void create_history_store(ByteString const& data_directory, bool uses_sql_database);
     void quit_for_signal();
 
@@ -440,6 +444,7 @@ private:
 #endif
     OwnPtr<SessionStore> m_session_store;
     OwnPtr<SessionStore> m_private_session_store;
+    OwnPtr<HiddenContainerTabs> m_hidden_container_tabs;
     OwnPtr<WebView::FaviconStore> m_favicon_store;
     OwnPtr<WebView::FaviconStore> m_private_favicon_store;
     OwnPtr<BookmarkStore> m_bookmark_store;

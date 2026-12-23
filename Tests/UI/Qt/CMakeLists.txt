@@ -33,6 +33,7 @@ set(TEST_SOURCES
     TestClipboardItem.cpp
     TestDisplaySourcePicker.cpp
     TestDownloadPresentation.cpp
+    TestHiddenContainerTabs.cpp
     TestHiddenPageSizing.cpp
     TestHubContainerIPC.cpp
     TestHubSessionKeyIPC.cpp

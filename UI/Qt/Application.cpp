@@ -74,6 +74,7 @@
 #include <UI/Qt/EventLoopImplementationQt.h>
 #include <UI/Qt/ExtensionWindow.h>
 #include <UI/Qt/ExternalURLHandler.h>
+#include <UI/Qt/HiddenContainerTabs.h>
 #include <UI/Qt/HistoryPage.h>
 #include <UI/Qt/Menu.h>
 #include <UI/Qt/PageCard.h>
@@ -1504,6 +1505,7 @@ void Application::create_session_store(ByteString const& data_directory, bool pe
             return RemoteContainers::the().container_for(container_id).has_value();
         };
     };
+    RefPtr<Database::Database> database_in_use;
     auto session_store = [&]() -> ErrorOr<NonnullOwnPtr<SessionStore>> {
         if (!persists_sessions)
             return SessionStore::create(make_container_availability());
@@ -1512,7 +1514,9 @@ void Application::create_session_store(ByteString const& data_directory, bool pe
         auto session_database = TRY(Database::Database::create(data_directory, "Sessions"sv, { .foreign_keys = Database::Database::ForeignKeys::Yes }));
         if (TRY(SessionStore::migrate_schema(session_database)) != Database::MigrationOutcome::Success)
             return Error::from_string_literal("Sessions database was created by a newer Ladybird version");
-        return SessionStore::create(session_database, launch_restore_policy(), make_container_availability());
+        auto store = TRY(SessionStore::create(session_database, launch_restore_policy(), make_container_availability()));
+        database_in_use = move(session_database);
+        return store;
     }();
     if (session_store.is_error()) {
         dbgln("Sessions will not be persisted this session: {}", session_store.error());
@@ -1520,6 +1524,7 @@ void Application::create_session_store(ByteString const& data_directory, bool pe
     } else {
         m_session_store = session_store.release_value();
     }
+    create_hidden_container_tabs(move(database_in_use));
 
     m_session_store->on_closed_units_changed = [this] {
         on_recently_closed_entries_changed();
@@ -1621,6 +1626,27 @@ void Application::remove_unreferenced_favicons(HashTable<String> referenced_hash
     for (auto& hash : m_history_store->referenced_favicon_hashes())
         referenced_hashes.set(move(hash));
     m_favicon_store->remove_unreferenced_favicons(referenced_hashes);
+}
+
+// Hidden tabs last as long as the open ones do, so they are only in memory if the session store is.
+void Application::create_hidden_container_tabs(RefPtr<Database::Database> session_database)
+{
+    if (session_database) {
+        if (auto store = HiddenContainerTabs::create(*session_database); store.is_error())
+            warnln("Hidden container tabs will not be persisted this session: {}", store.error());
+        else
+            m_hidden_container_tabs = store.release_value();
+    }
+    if (!m_hidden_container_tabs)
+        m_hidden_container_tabs = MUST(HiddenContainerTabs::create(MUST(Database::Database::create_memory_backed())));
+
+    auto forget_tabs_of_missing_containers = [this] {
+        auto const& state = RemoteContainers::the().state_for(WebView::IsPrivate::No);
+        if (auto result = m_hidden_container_tabs->remove_tabs_of_missing_containers(state); result.is_error())
+            warnln("Unable to forget the hidden tabs of removed containers: {}", result.error());
+    };
+    forget_tabs_of_missing_containers();
+    QObject::connect(&RemoteContainers::the(), &RemoteContainers::containers_changed, qApp, forget_tabs_of_missing_containers);
 }
 
 SessionStore& Application::session_store(WebView::IsPrivate is_private)

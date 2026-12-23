@@ -119,6 +119,8 @@ public:
 
     // The Hub keeps a discarded tab's state under the ID of its last view.
     Optional<u64> last_view_id() const { return is_loaded() ? Optional<u64> { view().view_id() } : m_deferred_tab->discarded_tab_state_id; }
+    // The page that a tab opened in place of this one loads.
+    URL::URL url_to_reopen() const;
 
     Optional<SessionTabId> session_tab_id() const;
     void set_session_tab_id(SessionTabId);

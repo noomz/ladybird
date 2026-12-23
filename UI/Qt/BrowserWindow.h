@@ -245,6 +245,9 @@ public:
     Tab& create_deferred_tab(Variant<URL::URL, Web::HTML::PreparedNavigationDescriptor> first_load, TabLocation, Optional<WebView::SessionKey> = {}, WebView::SessionChoice = WebView::SessionChoice::Automatic);
     void duplicate_tab(Tab&, Web::HTML::ActivateTab = Web::HTML::ActivateTab::Yes, Optional<i32> history_step = {});
     void reopen_tab_in_session(Tab&, WebView::SessionKey);
+    // Closes the tabs that this window has in the container, and keeps them to be shown again in any window.
+    void hide_container_tabs(WebView::ContainerId);
+    void show_hidden_container_tabs(WebView::ContainerId);
     void open_history_entry_in_new_tab(Tab&, int delta, Web::HTML::ActivateTab);
     void update_tab_audio_button(Tab&);
     // Opens a window's restored tabs, keeping the session rows the store re-adopted for them.
@@ -363,6 +366,7 @@ private:
     void update_pointer_lock_toast();
     class TabCloseOperation;
     WebView::SessionKey session_key_for_new_tab(Optional<WebView::SessionKey>) const;
+    void add_show_hidden_tabs_actions(QMenu&);
     virtual bool event(QEvent*) override;
     virtual bool eventFilter(QObject*, QEvent*) override;
     virtual void resizeEvent(QResizeEvent*) override;

@@ -45,6 +45,7 @@ add_library(ladybird_impl STATIC
     ExtensionWindow.cpp
     FeedbackPopover.cpp
     FindInPageWidget.cpp
+    HiddenContainerTabs.cpp
     HiddenPageSizing.cpp
     HistoryPage.cpp
     HubConnection.cpp

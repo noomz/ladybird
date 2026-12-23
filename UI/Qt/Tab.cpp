@@ -15,6 +15,7 @@
 #include <LibURL/URL.h>
 #include <LibWakeLock/DisplaySleepInhibitor.h>
 #include <LibWebView/Application.h>
+#include <LibWebView/ContainerConfirmation.h>
 #include <LibWebView/PageTranslation.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/Utilities.h>
@@ -614,6 +615,11 @@ void Tab::create_tab_context_menu()
     m_context_menu->addAction(move_to_new_window_action);
     if (reopen_in_container_menu)
         m_context_menu->addMenu(reopen_in_container_menu);
+    auto* hide_container_tabs_action = m_context_menu->addAction(QString {});
+    QObject::connect(hide_container_tabs_action, &QAction::triggered, this, [this] {
+        if (auto const* id = session_key().get_pointer<WebView::ContainerId>())
+            m_window->hide_container_tabs(*id);
+    });
     m_context_menu->addAction(copy_link_action);
     m_context_menu->addSeparator();
     m_context_menu->addAction(close_tab_action);
@@ -622,7 +628,7 @@ void Tab::create_tab_context_menu()
     m_context_menu->addSeparator();
     m_context_menu->addAction(Application::the().reopen_recently_closed_tab_action());
 
-    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [this, new_tab_action, reload_tab_action, close_following_tabs_action, mute_tab_action, unload_tab_action, move_to_new_window_action, reopen_in_container_menu]() {
+    QObject::connect(m_context_menu, &QMenu::aboutToShow, this, [this, new_tab_action, reload_tab_action, close_following_tabs_action, mute_tab_action, unload_tab_action, move_to_new_window_action, reopen_in_container_menu, hide_container_tabs_action]() {
         auto is_horizontal = m_window->tab_widget().tab_bar()->tab_layout() == TabLayout::Horizontal;
         new_tab_action->setText(is_horizontal ? "New Tab to the &Right" : "New Tab &Below");
         close_following_tabs_action->setText(is_horizontal ? "Close Tabs to the R&ight" : "Close Tabs B&elow");
@@ -645,6 +651,11 @@ void Tab::create_tab_context_menu()
             }
             reopen_in_container_menu->menuAction()->setVisible(can_reopen);
         }
+
+        auto container = RemoteContainers::the().container_for(session_key());
+        hide_container_tabs_action->setVisible(container.has_value());
+        if (container.has_value())
+            hide_container_tabs_action->setText(escape_ampersands(QString("Hide %1 Tabs").arg(qstring_from_ak_string(container->name))));
 
         // The process hosting the tab exits only once every tab it hosts is unloaded, so those tabs go together. A
         // tab that the user sees, or one that can't be unloaded, keeps the process, so then unloading frees nothing.
@@ -754,6 +765,20 @@ bool Tab::is_new_tab_page() const
     if (is_loaded() && view().extension_document_url().has_value())
         return view().extension_document_url()->equals(page, URL::ExcludeFragment::Yes);
     return url().equals(page, URL::ExcludeFragment::Yes);
+}
+
+URL::URL Tab::url_to_reopen() const
+{
+    // NB: The token of a confirm page ends with its view. The history holds the site that it asked about instead.
+    if (is_loaded() && WebView::ContainerConfirmations::token_in(url()).has_value()) {
+        if (auto history = view().session_history_snapshot(); history.has_value()) {
+            auto step = history->used_steps[history->current_used_step_index];
+            auto entry = history->entries.last_matching([&](auto const& entry) { return entry.step <= step; });
+            if (entry.has_value())
+                return entry->url;
+        }
+    }
+    return url();
 }
 
 Optional<SessionTabId> Tab::session_tab_id() const

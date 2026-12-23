@@ -33,6 +33,7 @@
 #include <UI/Qt/ExtensionPopover.h>
 #include <UI/Qt/ExtensionSidePanel.h>
 #include <UI/Qt/ExtensionWindow.h>
+#include <UI/Qt/HiddenContainerTabs.h>
 #include <UI/Qt/HubConnection.h>
 #include <UI/Qt/JavaScriptDialog.h>
 #include <UI/Qt/LadybirdButton.h>
@@ -5215,4 +5216,211 @@ TEST_CASE(v18_restore_tabs_opens_container_tabs_in_their_container_session)
     window->activate_tab(2);
     EXPECT(QTest::qWaitFor([&] { return window->tab_at(2)->is_loaded(); }));
     EXPECT(session_in_hub(*window->tab_at(2)) == Optional<WebView::SessionKey> { second_id });
+}
+
+static QAction* hide_tabs_action(BrowserWindow& window, Tab& tab)
+{
+    auto* menu = tab.context_menu();
+    VERIFY(menu);
+    menu->popup(window.mapToGlobal(QPoint {}));
+    menu->hide();
+    for (auto* action : menu->actions()) {
+        if (action->isVisible() && action->text().startsWith("Hide "))
+            return action;
+    }
+    return nullptr;
+}
+
+static QAction* show_tabs_action(BrowserWindow& window)
+{
+    auto* menu = file_container_menu(window);
+    VERIFY(menu);
+    menu->popup(window.mapToGlobal(QPoint {}));
+    menu->hide();
+    for (auto* action : menu->actions()) {
+        if (action->text().startsWith("Show Hidden "))
+            return action;
+    }
+    return nullptr;
+}
+
+static URL::URL unreachable_url(StringView path)
+{
+    return URL::Parser::basic_parse(MUST(String::formatted("http://127.0.0.1:1/{}", path))).release_value();
+}
+
+TEST_CASE(v28_hidden_container_tabs_come_back_in_order_in_their_container)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto const containers = window.container_state().containers;
+    VERIFY(containers.size() >= 2);
+    WebView::SessionKey const container { containers[0].id };
+    WebView::SessionKey const other_container { containers[1].id };
+    WebView::SessionKey const no_container { WebView::DefaultSession {} };
+    auto add_tab = [&](StringView path, WebView::SessionKey const& key) -> Tab& {
+        return window.create_deferred_tab(unreachable_url(path), BrowserWindow::TabLocation::end(), key);
+    };
+    add_tab("a"sv, container);
+    add_tab("default"sv, no_container);
+    add_tab("other"sv, other_container);
+    add_tab("b"sv, container);
+    window.pin_tab(add_tab("pinned"sv, container));
+    window.create_deferred_tab(URL::about_blank(), BrowserWindow::TabLocation::end(), container);
+    // The container also has a tab in another window, which stays.
+    auto& other_window = Application::the().new_window({ URL::about_blank() });
+    other_window.create_deferred_tab(unreachable_url("elsewhere"sv), BrowserWindow::TabLocation::end(), container);
+    auto closed_count = window.session().recently_closed_units(100).size();
+
+    EXPECT(!hide_tabs_action(window, *window.tab_at(1)));
+    EXPECT(!show_tabs_action(window));
+    window.activate_tab(0);
+    EXPECT(window.current_tab()->is_pinned());
+    auto* hide = hide_tabs_action(window, *window.current_tab());
+    VERIFY(hide);
+    EXPECT(unescape_ampersands(hide->text()) == QString("Hide %1 Tabs").arg(qstring_from_ak_string(containers[0].name)));
+    hide->trigger();
+
+    VERIFY(window.tab_count() == 3);
+    EXPECT_EQ(window.current_tab(), window.tab_at(0));
+    EXPECT(window.tab_at(0)->session_key() == no_container);
+    EXPECT(window.tab_at(1)->url() == unreachable_url("default"sv));
+    EXPECT(window.tab_at(2)->url() == unreachable_url("other"sv));
+    EXPECT_EQ(other_window.tab_count(), 2);
+    EXPECT_EQ(window.session().recently_closed_units(100).size(), closed_count);
+
+    // Any window can show them again.
+    auto* show = show_tabs_action(other_window);
+    VERIFY(show);
+    EXPECT(unescape_ampersands(show->text()) == QString("Show Hidden %1 Tabs (3)").arg(qstring_from_ak_string(containers[0].name)));
+    show->trigger();
+    VERIFY(other_window.tab_count() == 5);
+    EXPECT_EQ(window.tab_count(), 3);
+    EXPECT(other_window.tab_at(0)->is_pinned());
+    EXPECT_EQ(other_window.pinned_tab_count(), 1);
+    EXPECT(session_in_hub(*other_window.tab_at(0)) == container);
+    EXPECT_EQ(other_window.current_tab(), other_window.tab_at(1));
+    EXPECT(other_window.tab_at(3)->url() == unreachable_url("a"sv));
+    EXPECT(other_window.tab_at(4)->url() == unreachable_url("b"sv));
+    for (auto index : { 3, 4 }) {
+        EXPECT(!other_window.tab_at(index)->is_loaded());
+        EXPECT(other_window.tab_at(index)->session_key() == container);
+    }
+    EXPECT(QTest::qWaitFor([&] { return other_window.tab_at(0)->view().url() == unreachable_url("pinned"sv); }));
+    EXPECT(!show_tabs_action(other_window));
+}
+
+TEST_CASE(v28_window_with_only_container_tabs_stays_open)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    // The page has not arrived yet when its tab is hidden.
+    window.new_tab_from_url(unreachable_url("only"sv), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), container);
+    window.close_tab_without_keeping_it(0);
+    VERIFY(window.tab_count() == 1);
+
+    window.hide_container_tabs(container.get<WebView::ContainerId>());
+    EXPECT(window.isVisible());
+    VERIFY(window.tab_count() == 1);
+    EXPECT(window.current_tab()->session_key() == WebView::SessionKey { WebView::DefaultSession {} });
+
+    window.show_hidden_container_tabs(container.get<WebView::ContainerId>());
+    VERIFY(window.tab_count() == 2);
+    EXPECT(window.tab_at(1)->url() == unreachable_url("only"sv));
+}
+
+TEST_CASE(v24_v28_shown_tabs_stay_in_a_container_that_the_site_is_not_assigned_to)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto containers = window.container_state().containers;
+    VERIFY(containers.size() >= 2);
+    auto& hub = HubConnection::the();
+    WebView::SiteAssignment assignment { .host_key = "127.0.0.1:1"_string, .container = containers.first().id, .never_ask = false };
+    hub.async_set_site_assignment(assignment.host_key, {}, assignment.container, false);
+    VERIFY(QTest::qWaitFor([&] { return window.container_state().site_assignments.contains_slow(assignment); }));
+
+    // A tab hidden while it asks stands for the site that it asks about.
+    auto id = containers.last().id;
+    auto target = unreachable_url("asked"sv);
+    window.new_tab_from_url(target, Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), WebView::SessionKey { id });
+    VERIFY(QTest::qWaitFor([&] { return window.current_tab()->title() == "Open in Container" && !window.view().is_loading(); }));
+    window.hide_container_tabs(id);
+    auto hidden_tabs = MUST(Application::hidden_container_tabs().tabs_of(id));
+    VERIFY(hidden_tabs.size() == 1);
+    EXPECT(hidden_tabs.first().url == target);
+
+    window.show_hidden_container_tabs(id);
+    VERIFY(window.tab_count() == 2);
+    window.activate_tab(1);
+    EXPECT(QTest::qWaitFor([&] { return window.view().url() == target && !window.view().is_loading(); }));
+    EXPECT(session_in_hub(*window.current_tab()) == WebView::SessionKey { id });
+
+    hub.async_remove_site_assignment(assignment.host_key, {});
+    EXPECT(QTest::qWaitFor([&] { return !window.container_state().site_assignments.contains_slow(assignment); }));
+}
+
+TEST_CASE(v28_removed_container_takes_its_hidden_tabs_with_it)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto& hub = HubConnection::the();
+    auto count = window.container_state().containers.size();
+    hub.async_create_container("Short & Lived"_string, WebView::ContainerColor::Red, WebView::ContainerIcon::Tree, false);
+    VERIFY(QTest::qWaitFor([&] { return window.container_state().containers.size() == count + 1; }));
+    auto id = window.container_state().containers.last().id;
+
+    window.create_deferred_tab(unreachable_url("gone"sv), BrowserWindow::TabLocation::end(), WebView::SessionKey { id });
+    window.hide_container_tabs(id);
+    auto* show = show_tabs_action(window);
+    VERIFY(show);
+    EXPECT(unescape_ampersands(show->text()) == "Show Hidden Short & Lived Tabs (1)");
+
+    hub.async_remove_container(id);
+    VERIFY(QTest::qWaitFor([&] { return window.container_state().containers.size() == count; }));
+    EXPECT(MUST(Application::hidden_container_tabs().tabs_of(id)).is_empty());
+    // The action of a menu that was open all along does nothing.
+    show->trigger();
+    EXPECT_EQ(window.tab_count(), 1);
+}
+
+TEST_CASE(v10_private_window_neither_hides_nor_shows_container_tabs)
+{
+    auto& regular = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(regular);
+    auto id = container.get<WebView::ContainerId>();
+    regular.create_deferred_tab(unreachable_url("regular"sv), BrowserWindow::TabLocation::end(), container);
+    regular.hide_container_tabs(id);
+
+    auto& window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+    EXPECT(!hide_tabs_action(window, *window.current_tab()));
+    window.hide_container_tabs(id);
+    window.show_hidden_container_tabs(id);
+    EXPECT_EQ(window.tab_count(), 1);
+    EXPECT_EQ(MUST(Application::hidden_container_tabs().tabs_of(id)).size(), 1u);
+
+    regular.show_hidden_container_tabs(id);
+    EXPECT_EQ(regular.tab_count(), 2);
+}
+
+TEST_CASE(v28_hiding_loads_no_tab_that_is_about_to_close)
+{
+    // The tab that takes the place of the current one depends on which side has a neighbor, so both orders count.
+    for (auto current_index : { 1, 2 }) {
+        auto& window = Application::the().new_window({ URL::about_blank() });
+        auto container = first_container(window);
+        window.create_deferred_tab(unreachable_url("first"sv), BrowserWindow::TabLocation::end(), container);
+        window.create_deferred_tab(unreachable_url("second"sv), BrowserWindow::TabLocation::end(), container);
+        window.activate_tab(current_index);
+        auto* waiting_tab = window.tab_at(3 - current_index);
+        VERIFY(!waiting_tab->is_loaded());
+
+        auto was_loaded = false;
+        QObject observer;
+        QObject::connect(waiting_tab, &Tab::loaded, &observer, [&] { was_loaded = true; });
+        auto id = container.get<WebView::ContainerId>();
+        window.hide_container_tabs(id);
+        EXPECT(!was_loaded);
+        EXPECT_EQ(window.tab_count(), 1);
+
+        window.show_hidden_container_tabs(id);
+        EXPECT_EQ(window.tab_count(), 3);
+    }
 }
