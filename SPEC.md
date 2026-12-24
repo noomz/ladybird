@@ -124,7 +124,7 @@ V4: The spare WebContent process is for the default session only. A container or
 V5: For every view, `&view.session() == &client.session()`. This compares identity, not just privacy. A VERIFY checks it beside the privacy check at `ViewImplementation.cpp:4214`. [test: v5_container_popup_passes_session_verify]
 
 V6: A new view that comes from a page or the app has the same SessionKey as its opener, parent or source, unless a higher rule of V24 picks another. [test: v6_*]
-- This covers window.open, target=_blank, a link opened in a new tab or window, a child frame process, Hub `initial_state_for_related_view`, a notification click, and `open_blank_new_tab` from a container tab.
+- This covers window.open, target=_blank, a link opened in a new tab or window, a child frame process, Hub `initial_state_for_related_view`, a notification click, and `open_blank_new_tab` from a container tab. It also covers several tabs opened at once from a container tab: every link of a drop, a bookmark folder, and several selected bookmarks.
 - Child frames and popups with an opener always have the same SessionKey. V24 does not override this.
 
 V7: Process and peer lookups are keyed by session, not by IsPrivate alone. This covers `WebContentClient::process_hosting_extension` and the BroadcastChannel and worker filters (`WorkerAgentManager.cpp:604,612`). [test: v7_*]
@@ -133,9 +133,9 @@ V8: A ContainerId is generated once and is stable across restarts. The ID of a d
 
 V9: Removing a container follows a fixed order and is idempotent. [test: v9_*, v9_malformed_registry_never_sweeps]
 - The steps have this order:
-  1. The UI closes the tabs of the container. If one stays open, removal gives an error and does not mark the container.
+  1. The UI closes the tabs of the container, loaded or not. The confirmation counts the unloaded ones too. If one stays open, removal gives an error and does not mark the container.
   2. Add the ID to `pending_delete` and persist it, under the V14 lock.
-  3. End the session workers that have no owners.
+  3. End the session workers that have no owners, service workers included.
   4. Wait, for a bounded time, until every WebContent process of the session has exited.
   5. Clear and retire the RequestServers of the session.
   6. Call `IndexedDBRegistry::remove_session`.
@@ -171,8 +171,8 @@ V14: Every change to Containers.json takes `Containers.json.lock`, reads the fil
 - The seed IDs of a read-only registry are fresh on each run, so their sessions must be memory-only. They use stores like those of the private session, create no `<data>/Containers/<id>/` and write nothing to disk. Otherwise the next good start would sweep that data. [test: v14_read_only_registry_sessions_touch_no_disk]
 
 V15: `clear_container_data(id)` wipes the data of a container and keeps its entry and assignments. [test: v15_*]
-- An ID that is unknown or in `pending_delete` gives an error. An open view (tab) of the container gives an error and nothing is cleared. The UI closes the tabs first (T25, T35).
-- Writers are terminated first. Session workers without owners are removed. The RequestServers of the session clear their own disk cache and are then retired.
+- An ID that is unknown or in `pending_delete` gives an error. An open view (tab) of the container gives an error and nothing is cleared. The UI closes the tabs first, loaded or not (T25, T35). An unloaded tab keeps its sessionStorage in the browser, so it must not survive the clear.
+- Writers are terminated first. Nothing that a closing page still writes reaches the cleared stores. Session workers without owners are removed. The RequestServers of the session clear their own disk cache and are then retired.
 - The wipe is in place, and the session object is kept (V5 identity, never a second session for one ID). It covers cookies, localStorage, IndexedDB, OPFS, service worker registrations, Cache API, HSTS, permission decisions with Permissions.json, certificate exceptions and rejections, HTTP credentials, and the dormant disk cache directories of the session.
 - For a dormant container whose directory exists, load the session and wipe it, as in V19. If there is no directory and no live session, do nothing and create no directory.
 - In shared-profile mode, add the ID to `pending_clear` under the V14 lock and do not wipe now. The result is Deferred, and the UI says so. The next exclusive start finishes the work before any container session loads. Under the lock, it reads the file again, deletes `<data>/Containers/<id>/` for each ID that is in `pending_clear` and in `containers` but not in `pending_delete`, empties `pending_clear` and persists. If the registry is malformed, it does none of this, as for the V9 sweep.
@@ -187,6 +187,7 @@ V18: A restored container tab reopens in the same container. Its load then follo
 
 V19: Code that loops over "default and private" sessions must iterate over all live sessions, containers included. [test: v19_container_session_follows_global_permission_defaults, v19_clear_browsing_data_reaches_container_sessions, v19_permission_expiry_runs_in_container_sessions]
 - This covers the site-data part of `clear_browsing_data`, the site clear for forgotten extensions (`clear_site_data_of_forgotten_extensions` and `clear_cache_of_site` per session), and permission expiry (the schedule and `run_expiry`).
+- The site clear for a removed extension, also the one at startup, covers dormant containers in the same way as the next rule.
 - The site data of `clear_browsing_data` and the size estimate (`estimate_browsing_data_size_accessed_since`) also cover dormant containers. If an ID is in `containers` and not in `pending_delete`, and `<data>/Containers/<id>/` exists, load its session. Never create the directory. RequestServerManager `clear_cache` already reaches the caches of dormant containers in the same way.
 - The size estimate does not include the private session (unchanged).
 - Global permission defaults (`update_permission_defaults`, which calls `set_global_default`) and the OS denial of geolocation (`set_os_denies_geolocation`) apply to every live container session, at creation and on each change. The private session follows the default through its ordinary link (unchanged).
@@ -271,7 +272,7 @@ V33: The setting `chooseContainerForNewTab` makes the new-tab button ask for a c
 
 V34: A temporary container is removed, with its data, once it is unused. [test: v34_*]
 - It is an ordinary container with `is_temporary` set. It is listed after the others, and every other rule applies to it. Its name is "Temporary n" with the lowest free n, and its color follows from n. An edit keeps the flag.
-- It is in use while any of these exists: a tab of it in any window, loaded or not; a hidden tab of it (V28); a tab of it that a start after a crash did not restore, but that the user may still restore, until the next start; an active download of it, which a removal would end.
+- It is in use while any of these exists: a tab of it in any window, loaded or not; a hidden tab of it (V28); a tab of it that a start after a crash did not restore, but that the user may still restore, until the next start; an active download of it, which a removal would end, also one that still waits for its response.
 - The check runs after a tab of the container is destroyed, and not before, because removal fails while the view exists (V9). It runs again when a download ends, when a window opens, and when another view of the container is destroyed, such as a Picture-in-Picture window that outlives its tab. If the Hub refuses for another reason, the container stays until one of these happens or until the next start. Only a container that lost a tab in this run is checked, so a new one that has no tab yet stays.
 - A quit, a restart or a signal is not a close. Nor is closing the last ordinary window, because the session store counts it as left open until another window opens. The tabs come back in the container if the session is restored (V18).
 - After the windows of a start are restored, every temporary container that is not in use is removed. This does not run after an unclean exit, because the user may still restore the tabs, or if the session store is not persistent, because it then does not know them.
@@ -387,6 +388,7 @@ T50|x|Wildcard and subdomain assignments per V12 (asked for in #6048): parse and
 T51|-|Sync containers and assignments. Dropped: there is no account system|-
 T54|x|Path prefix assignments per V12, after T50: `path` in model and JSON, match, set and remove by (host_key, path) over IPC, add in about:containers, name the covering rule in the URL-bar item. Test|V12,V14,I.site-assignment,I.hub-ipc,I.webui,I.ui-qt
 T56|x|Extensions, the rest of I.ext: `cookieStoreId` for `downloads.download`, and the site association API (setSiteAssociation, removeSiteAssociation, getSiteAssociation, querySiteAssociations, onSiteAssociationChanged). Test|I.ext,V12,V14,V21,V22,V26,V35
+T57|.|Process manager: keep the rows of one site apart by session, and name the container. Test|V7,V25,I.ui-qt
 
 ## §B bugs
 
@@ -395,3 +397,7 @@ B1|2026-12-21|Removing a container right after its tab with a page closed was re
 B2|2026-12-22|The queued close event of the Sites dialog clears the container selection that was just opened, so adding a site fails|V27
 B3|2026-12-22|A restored tab shows an initial about:blank that is not in the restored history. After the restore load is canceled, the Replace navigation finds no entry to replace and is dropped silently, so the confirm page never shows|V20
 B4|2026-12-23|When a tab moves to a new empty window, the window selects the tab on insert, before the session store hears of the move. The store takes the tab for the selected one of the old window, then clears it, so both windows restore with the first tab|V32
+B5|2026-12-24|Clearing or removing a container closed only the tabs with a live view. An unloaded tab is no view, so its saved state, with sessionStorage, came back after the clear|V15,V9
+B6|2026-12-24|The window that an extension opens as a popup has no handler for replacing its view, so a navigation there to an assigned site ended with no page at all|V11,V12
+B7|2026-12-24|A temporary container counted only downloads that had started. One that waited for its response was dropped with the container when the last tab closed|V34
+B8|2026-12-24|Ending the workers of a session missed service workers. One stays for 10 s after its last client, as long as the removal waits, so the removal was deferred to the next start|V9
