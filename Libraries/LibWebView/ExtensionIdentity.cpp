@@ -72,6 +72,11 @@ static Flow* flow_of(u64 view_id)
     return nullptr;
 }
 
+bool is_sign_in_tab(ViewImplementation const& view)
+{
+    return flow_of(view.view_id()) != nullptr;
+}
+
 static bool is_redirect_endpoint(URL::URL const& url)
 {
     if (url.port().has_value())

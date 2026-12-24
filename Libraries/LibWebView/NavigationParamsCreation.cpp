@@ -337,6 +337,9 @@ bool NavigationParamsCreation::continue_in_another_session()
     auto view = m_navigable.top_level_traversable().view();
     if (!view.has_value() || !view->on_reopen_in_container)
         return false;
+    // NB: The extension gets its answer from this tab alone, so another one would leave the sign-in without an end.
+    if (ExtensionIdentity::is_sign_in_tab(*view))
+        return false;
 
     if (m_navigable.ongoing_navigation() != m_expected_ongoing_navigation)
         return false;

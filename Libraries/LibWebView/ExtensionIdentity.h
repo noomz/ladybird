@@ -16,6 +16,10 @@ namespace WebView::ExtensionIdentity {
 
 void launch(Extension const&, WebContentPage&, Web::HTML::CrossProcessId, ExtensionAPIReply reply, Optional<ViewImplementation&> opener, String const& details);
 bool intercept_navigation(CanonicalNavigable const&, URL::URL const&);
+
+// Whether the view is the tab of a sign-in, which stays in its session whatever containers sites are assigned to (SPEC V24).
+bool is_sign_in_tab(ViewImplementation const&);
+
 void view_did_become_visible(ViewImplementation&);
 void view_will_close(ViewImplementation const&);
 void page_did_close(WebContentPage&);

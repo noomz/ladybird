@@ -765,8 +765,12 @@ public:
         auto key = session_key.value_or(WebView::DefaultSession {});
         m_store_ids_of_opened_tabs.append(WebView::ExtensionCookieStores::id_of(key));
         m_opened_tabs.append(WebView::HeadlessWebView::create(load_test_theme(), { 800, 600 }, key));
+        if (on_tab_opened)
+            on_tab_opened(*m_opened_tabs.last());
         return *m_opened_tabs.last();
     }
+
+    Function<void(WebView::HeadlessWebView&)> on_tab_opened;
 
     virtual CloseViews close_views_in_ui(bool) override
     {
@@ -1717,6 +1721,77 @@ TEST_CASE(v22_extension_page_in_a_container_signs_in_with_the_default_session)
     // Like any other call that names no store, it reaches no container.
     EXPECT_EQ(requests, (Vector<ByteString> { "/sign-in-silent owner=default"sv, "/sign-in-interactive owner=default"sv }));
     EXPECT_EQ(app->store_ids_of_opened_tabs(), Vector<String> { "firefox-default"_string });
+}
+
+TEST_CASE(v24_sign_in_tab_of_an_extension_stays)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExtensionTabsApplication>());
+    auto extension = TRY_OR_FAIL(app->load_extension(TRY_OR_FAIL(FileSystem::real_path("../LibWeb/Extensions/identity"sv))));
+
+    // The sign-in passes through a second site, which then hands the code to the extension.
+    ByteString first_page;
+    Test::PageServer server { [&](StringView path) -> Test::PageResponse {
+        if (path.starts_with("/sign-in"sv))
+            return { .body = first_page };
+        if (path.starts_with("/next"sv))
+            return { .body = "<script>location = new URLSearchParams(location.search).get('redirect_uri') + '?code=secret'</script>"sv };
+        return {};
+    } };
+    auto first = server.url("127.0.0.1"sv, "/sign-in"sv);
+    auto second = server.url("localhost"sv, "/next"sv);
+    first_page = ByteString::formatted("<script>location = '{}' + location.search</script>", second);
+
+    size_t reopened = 0;
+    app->on_tab_opened = [&](auto& tab) {
+        tab.on_reopen_in_container = [&](auto const&, auto const&, auto) { ++reopened; };
+    };
+    auto asks_about_a_container = [] {
+        bool asks = false;
+        WebView::ViewImplementation::for_each_view([&](auto& view) {
+            asks |= view.url().serialize().starts_with_bytes("about:container-confirm"sv);
+            return IterationDecision::Continue;
+        });
+        return asks;
+    };
+
+    auto options_url = extension->options_url().value();
+    auto tab = WebView::HeadlessWebView::create(load_test_theme(), { 800, 600 });
+    auto loaded = false;
+    tab->on_load_finish = [&](auto const& loaded_url) { loaded |= loaded_url == options_url; };
+    tab->load_from_browser_ui(options_url);
+    Core::EventLoop::current().spin_until([&] { return loaded; });
+
+    auto containers = WebView::Application::containers();
+    for (auto first_opens_without_asking : { true, false }) {
+        TRY_OR_FAIL(WebView::Application::set_assignment(*WebView::host_key_for_url(first), containers[0].id, first_opens_without_asking));
+        TRY_OR_FAIL(WebView::Application::set_assignment(*WebView::host_key_for_url(second), containers[1].id, !first_opens_without_asking));
+
+        String result;
+        tab->on_title_change = [&](auto const& title) {
+            if (title.starts_with(u"answer"sv))
+                result = title.to_utf8();
+        };
+        tab->run_javascript(MUST(String::formatted(R"js(
+            document.title = "";
+            browser.identity.launchWebAuthFlow({{ url: "{}?redirect_uri=" + encodeURIComponent(browser.identity.getRedirectURL()), interactive: true }})
+                .then(url => (document.title = "answer " + new URL(url).search), error => (document.title = "answer " + error.message));
+        )js",
+            first)));
+        Core::EventLoop::current().spin_until([&] { return !result.is_empty() || reopened > 0 || asks_about_a_container(); });
+        EXPECT_EQ(result, "answer ?code=secret"sv);
+        EXPECT_EQ(reopened, 0u);
+        EXPECT(!asks_about_a_container());
+        if (result != "answer ?code=secret"sv)
+            return;
+    }
+
+    // Any other tab follows the assignment of the same site.
+    TRY_OR_FAIL(WebView::Application::set_assignment(*WebView::host_key_for_url(first), containers[0].id, true));
+    auto other = WebView::HeadlessWebView::create(load_test_theme(), { 800, 600 });
+    app->on_tab_opened(*other);
+    other->load_from_browser_ui(first);
+    Core::EventLoop::current().spin_until([&] { return reopened > 0; });
 }
 
 TEST_CASE(v5_container_popup_passes_session_verify)

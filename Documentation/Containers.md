@@ -98,6 +98,7 @@ A page never moves between sessions. To change the session, the browser opens th
 - requests with a body, or with a method other than `GET` and `HEAD`, because a form must not be sent again in another session
 - tabs in private windows, and URLs other than `http` and `https`
 - views without a UI that could open the new tab, such as headless ones
+- the tab that an extension opened for a sign-in with `identity.launchWebAuthFlow`, because the extension gets its answer from that tab alone
 
 Sites can redirect to each other in a loop. `ContainerNavigation` therefore follows a chain of redirects across views, and lets it reopen in each session once, and five times in all. After that, the page stays where it is.
 
