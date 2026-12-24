@@ -213,6 +213,7 @@ V24: A new top-level load takes its session from the first of these rules that a
   3. Isolate mode.
   4. Inheritance from the opener (V6).
   5. The default session.
+- The tab that `identity.launchWebAuthFlow` opens for a sign-in stays in the default session until it closes, whatever sites it passes through (user decision 2026-12-24). Rules 2 and 3 do not apply to it, because in another tab the extension would never get its answer. Other tabs, also those that the sign-in page opens without an opener, follow the rules. [test: v24_sign_in_tab_of_an_extension_stays]
 - An answer on the confirm page holds for its tab until the tab closes or the assignment changes (I.confirm-page).
 
 V25: Every filter or lookup across clients (`client.is_private() ==/!=`, `view.is_private() !=`) compares session identity. `is_private()` stays only for privacy policy (UI, extension gating). The allow-list in `Meta/check-session-filters.py` enforces this and runs with the tests. [test: check_session_filters]
