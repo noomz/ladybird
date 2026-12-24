@@ -336,3 +336,32 @@ TEST_CASE(extension_popup_starts_in_the_process_of_its_extension)
     app->close_extension_popup(tab->view_id());
     app->close_extension_sidebar_view(app->panel_id);
 }
+
+TEST_CASE(v5_popup_over_a_container_tab_starts_in_the_ordinary_session_with_its_extension)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerExtensionPopup"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<CommandApplication>());
+    auto path = TRY_OR_FAIL(FileSystem::real_path("../LibWeb/Extensions/commands-popup"sv));
+    auto extension = MUST(app->load_extension(path));
+    auto theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(theme_path.string()));
+    auto tab = WebView::HeadlessWebView::create(theme, { 800, 600 }, WebView::Application::containers()[0].id);
+    VERIFY(WebView::ExtensionTabs::window_did_report({ .window_key = 42, .bounds = {}, .view_ids = { tab->view_id() }, .current_index = 0, .moved_view_id = {} }));
+    Core::EventLoop::current().spin_until([&] { return WebView::ExtensionTabs::window_id_of(*tab).has_value(); });
+
+    MUST(app->open_extension_sidebar(WebView::ExtensionTabs::window_id_of(*tab).value(), *extension));
+    VERIFY(app->panel_id);
+    auto process_of_extension = [&] { return WebView::WebContentClient::process_hosting_extension(extension->uuid(), WebView::Application::default_session()); };
+    Core::EventLoop::current().spin_until([&] { return process_of_extension() != nullptr; });
+
+    MUST(app->open_extension_popup(*tab, extension->id()));
+    auto* popup = app->extension_popup_of_tab(tab->view_id());
+    VERIFY(popup);
+    EXPECT_EQ(&popup->view().page().client(), process_of_extension().ptr());
+    EXPECT_EQ(&popup->view().session(), &WebView::Application::default_session());
+    EXPECT_EQ(&popup->view().page().client().session(), &popup->view().session());
+    EXPECT_NE(&tab->session(), &popup->view().session());
+
+    app->close_extension_popup(tab->view_id());
+    app->close_extension_sidebar_view(app->panel_id);
+}

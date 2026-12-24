@@ -6223,6 +6223,13 @@ TEST_CASE(v21_quit_warning_counts_a_resumable_download_of_a_container)
     RemoteDownloads::the().did_remove(download.id, WebView::IsPrivate::No);
 }
 
+TEST_CASE(container_shortcuts_are_not_free_for_extensions)
+{
+    auto shortcuts = BrowserWindow::window_shortcuts();
+    for (auto key : CONTAINER_SHORTCUT_KEYS)
+        EXPECT(shortcuts.contains(QKeySequence(Qt::ControlModifier | Qt::ShiftModifier | key)));
+}
+
 TEST_CASE(v34_start_removes_temporary_containers_that_nothing_uses)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });
