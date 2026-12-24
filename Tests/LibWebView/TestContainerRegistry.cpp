@@ -701,6 +701,197 @@ TEST_CASE(v14_read_only_registry_refuses_assignments)
     EXPECT_EQ(read_text(containers_path(directory)), "not json"sv);
 }
 
+// The rules of a registry, each as "<site> <container> <asks or opens>".
+static Vector<String> rules_of(ContainerRegistry const& registry)
+{
+    Vector<String> rules;
+    for (auto const& assignment : registry.assignments())
+        rules.append(MUST(String::formatted("{} {} {}", assignment.site(), assignment.container == id(work_id) ? "work"sv : "bank"sv, assignment.never_ask ? "opens"sv : "asks"sv)));
+    return rules;
+}
+
+TEST_CASE(v35_set_site_association_covers_every_change_of_the_flag)
+{
+    struct Rule {
+        StringView host_key;
+        StringView container;
+        bool never_ask;
+    };
+    struct Change {
+        Vector<Rule> before;
+        Optional<bool> includes_subdomains;
+        Vector<String> after;
+    };
+    // NB: Each sets "x.example" to the container "work".
+    Vector<Change> changes_to_test {
+        // A site without rules.
+        { {}, {}, { "x.example work opens"_string } },
+        { {}, false, { "x.example work opens"_string } },
+        { {}, true, { "*.x.example work opens"_string } },
+        // The rule leads there already, so whether it asks stays.
+        { { { "x.example"sv, work_id, false } }, {}, { "x.example work asks"_string } },
+        { { { "x.example"sv, work_id, true } }, false, { "x.example work opens"_string } },
+        { { { "*.x.example"sv, work_id, false } }, {}, { "*.x.example work asks"_string } },
+        { { { "*.x.example"sv, work_id, false } }, true, { "*.x.example work asks"_string } },
+        // The rule moves from another container.
+        { { { "x.example"sv, bank_id, false } }, {}, { "x.example work opens"_string } },
+        { { { "*.x.example"sv, bank_id, false } }, {}, { "*.x.example work opens"_string } },
+        // The flag changes, which makes a rule that is new.
+        { { { "x.example"sv, work_id, false } }, true, { "*.x.example work opens"_string } },
+        { { { "*.x.example"sv, work_id, false } }, false, { "x.example work opens"_string } },
+        // Both rules, which lead to the same container.
+        { { { "x.example"sv, bank_id, false }, { "*.x.example"sv, bank_id, false } }, {}, { "*.x.example work opens"_string } },
+        { { { "x.example"sv, work_id, true }, { "*.x.example"sv, work_id, false } }, true, { "x.example work opens"_string, "*.x.example work asks"_string } },
+        { { { "x.example"sv, work_id, true }, { "*.x.example"sv, work_id, false } }, {}, { "x.example work opens"_string, "*.x.example work asks"_string } },
+        { { { "x.example"sv, work_id, false }, { "*.x.example"sv, work_id, true } }, false, { "x.example work asks"_string } },
+        // Both rules, which lead to different containers.
+        { { { "x.example"sv, bank_id, false }, { "*.x.example"sv, work_id, false } }, {}, { "x.example work opens"_string, "*.x.example work asks"_string } },
+        { { { "x.example"sv, work_id, false }, { "*.x.example"sv, bank_id, false } }, {}, { "x.example work asks"_string, "*.x.example bank asks"_string } },
+        { { { "x.example"sv, bank_id, false }, { "*.x.example"sv, work_id, false } }, true, { "*.x.example work asks"_string } },
+        { { { "x.example"sv, bank_id, false }, { "*.x.example"sv, work_id, false } }, false, { "x.example work opens"_string } },
+    };
+    for (auto const& change : changes_to_test) {
+        Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+        write_file(containers_path(directory), valid_file_with_extra_state);
+        auto registry = ContainerRegistry::load(config_directory(directory));
+        TRY_OR_FAIL(registry.remove_assignment("example.com"sv));
+        TRY_OR_FAIL(registry.remove_assignment("bank.example"sv));
+        for (auto const& rule : change.before)
+            TRY_OR_FAIL(registry.set_assignment(rule.host_key, id(rule.container), rule.never_ask));
+        auto before = registry.assignments();
+
+        size_t changes = 0;
+        registry.on_change = [&] { ++changes; };
+        TRY_OR_FAIL(registry.set_site_association("X.example"sv, id(work_id), change.includes_subdomains));
+        EXPECT_EQ(rules_of(registry), change.after);
+        // NB: Whoever hears of the change must never see a step of it.
+        EXPECT_EQ(changes, registry.assignments() == before ? 0u : 1u);
+        EXPECT_EQ(ContainerRegistry::load(config_directory(directory)).assignments(), registry.assignments());
+    }
+}
+
+TEST_CASE(v35_set_and_remove_leave_path_port_and_other_rules_alone)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), valid_file_with_extra_state);
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    TRY_OR_FAIL(registry.set_assignment("example.com"sv, id(bank_id), false, "/team"_string));
+    TRY_OR_FAIL(registry.set_assignment("*.example.com"sv, id(bank_id), false, "/team"_string));
+    TRY_OR_FAIL(registry.set_assignment("example.com:8080"sv, id(bank_id), false));
+    TRY_OR_FAIL(registry.set_assignment("*.example.com:8080"sv, id(bank_id), false));
+    TRY_OR_FAIL(registry.set_assignment("www.example.com"sv, id(bank_id), false));
+    TRY_OR_FAIL(registry.set_assignment("*.example.com"sv, id(work_id), false));
+    Vector<String> others { "bank.example bank asks"_string, "example.com/team bank asks"_string, "*.example.com/team bank asks"_string,
+        "example.com:8080 bank asks"_string, "*.example.com:8080 bank asks"_string, "www.example.com bank asks"_string };
+
+    size_t changes = 0;
+    registry.on_change = [&] { ++changes; };
+    TRY_OR_FAIL(registry.set_site_association("example.com"sv, id(bank_id), true));
+    auto expected = others;
+    expected.append("*.example.com bank opens"_string);
+    EXPECT_EQ(rules_of(registry), expected);
+    TRY_OR_FAIL(registry.set_site_association("example.com"sv, id(bank_id), false));
+    TRY_OR_FAIL(registry.remove_site_association("Example.com"sv));
+    EXPECT_EQ(rules_of(registry), others);
+    EXPECT_EQ(changes, 3u);
+
+    // NB: There is none left, which is no error, and nothing to write. A write would replace the file, and so drop the
+    //     space at its end.
+    auto text = ByteString::formatted("{} ", read_text(containers_path(directory)));
+    write_file(containers_path(directory), text);
+    TRY_OR_FAIL(registry.remove_site_association("example.com"sv));
+    TRY_OR_FAIL(registry.set_site_association("bank.example"sv, id(bank_id), {}));
+    EXPECT_EQ(changes, 3u);
+    EXPECT_EQ(read_text(containers_path(directory)), text);
+}
+
+TEST_CASE(v35_site_association_that_changes_nothing_still_hears_of_another_browser)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), valid_file_with_extra_state);
+    auto first = ContainerRegistry::load(config_directory(directory));
+    auto second = ContainerRegistry::load(config_directory(directory));
+    TRY_OR_FAIL(second.set_assignment("new.example"sv, id(work_id), false));
+
+    size_t changes = 0;
+    first.on_change = [&] { ++changes; };
+    TRY_OR_FAIL(first.set_site_association("new.example"sv, id(work_id), {}));
+    EXPECT_EQ(changes, 1u);
+    EXPECT_EQ(first.assignments(), second.assignments());
+}
+
+TEST_CASE(v35_wildcard_of_a_public_suffix_is_left_alone)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    // NB: Such a rule can only be there if its domain became a public suffix after it was stored.
+    write_file(containers_path(directory), R"({ "version": 1, "containers": [
+        { "id": "0f8fad5b-d9cb-469f-a165-70867728950e", "name": "Work", "color": "red", "icon": "gift", "is_isolated": false }
+    ], "assignments": [
+        { "host_key": "github.io", "container": "0f8fad5b-d9cb-469f-a165-70867728950e", "never_ask": true },
+        { "host_key": "*.github.io", "container": "0f8fad5b-d9cb-469f-a165-70867728950e", "never_ask": true }
+    ], "pending_delete": [] })"sv);
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    EXPECT(!registry.is_read_only());
+    auto before = registry.assignments();
+    size_t changes = 0;
+    registry.on_change = [&] { ++changes; };
+
+    auto work = before[0].container;
+    TRY_OR_FAIL(registry.set_site_association("github.io"sv, work, {}));
+    EXPECT_EQ(registry.assignments(), before);
+    EXPECT_EQ(changes, 0u);
+    TRY_OR_FAIL(registry.remove_site_association("github.io"sv));
+    EXPECT_EQ(registry.assignments(), (Vector { before[1] }));
+}
+
+TEST_CASE(v35_site_association_that_changes_nothing_restores_a_missing_file)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), valid_file_with_extra_state);
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    MUST(Core::System::unlink(containers_path(directory)));
+    TRY_OR_FAIL(registry.set_site_association("bank.example"sv, id(bank_id), {}));
+    EXPECT_EQ(ContainerRegistry::load(config_directory(directory)).assignments(), registry.assignments());
+}
+
+TEST_CASE(v35_rules_of_a_container_being_deleted_are_no_associations)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), valid_file_with_extra_state);
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    TRY_OR_FAIL(registry.set_assignment("*.bank.example"sv, id(bank_id), false));
+    TRY_OR_FAIL(registry.mark_pending_delete(id(bank_id)));
+
+    // NB: The wildcard that is left of the container does not make the new association cover subdomains.
+    TRY_OR_FAIL(registry.set_site_association("bank.example"sv, id(work_id), {}));
+    EXPECT_EQ(rules_of(registry), (Vector<String> { "example.com work opens"_string, "bank.example work opens"_string }));
+    // NB: A host that had two rules of the same kind would make the file malformed.
+    EXPECT(!ContainerRegistry::load(config_directory(directory)).is_read_only());
+
+    EXPECT(registry.set_site_association("example.com"sv, id(bank_id), {}).is_error());
+}
+
+TEST_CASE(v35_site_association_rejects_bad_sites_and_a_read_only_registry)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), valid_file_with_extra_state);
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    auto text = read_text(containers_path(directory));
+    for (auto site : { ""sv, "x:8080"sv, "*.x"sv, "x/path"sv, "u@x"sv, "[::1]"sv }) {
+        EXPECT(registry.set_site_association(site, id(work_id), {}).is_error());
+        EXPECT(registry.remove_site_association(site).is_error());
+    }
+    for (auto site : { "co.uk"sv, "127.0.0.1"sv })
+        EXPECT(registry.set_site_association(site, id(work_id), true).is_error());
+    EXPECT_EQ(read_text(containers_path(directory)), text);
+
+    write_file(containers_path(directory), "not json"sv);
+    EXPECT(registry.set_site_association("example.com"sv, id(work_id), {}).is_error());
+    EXPECT(registry.is_read_only());
+    EXPECT(registry.remove_site_association("example.com"sv).is_error());
+    EXPECT_EQ(read_text(containers_path(directory)), "not json"sv);
+}
+
 TEST_CASE(v14_non_canonical_assignment_is_read_only)
 {
     expect_malformed_file_is_left_alone(R"({ "version": 1, "containers": [

@@ -22,24 +22,6 @@ pub const DEFAULT_STORE_ID: &str = "firefox-default";
 /// The ID of the store of the cookies of private sessions, which only extensions that run in private windows may use.
 pub const PRIVATE_STORE_ID: &str = "firefox-private";
 
-/// A window or download always uses the cookie store of its session.
-pub(super) fn check_store(store: &str, is_private: bool, has_cookies_permission: bool) -> Result<(), String> {
-    if !has_cookies_permission {
-        return Err(format!("No permission for cookieStoreId: {store}"));
-    }
-    match store {
-        DEFAULT_STORE_ID if is_private => {
-            Err("Illegal to set non-private cookieStoreId in a private window".to_owned())
-        }
-        PRIVATE_STORE_ID if !is_private => {
-            Err("Illegal to set private cookieStoreId in a non-private window".to_owned())
-        }
-        DEFAULT_STORE_ID | PRIVATE_STORE_ID => Ok(()),
-        _ if store.starts_with("firefox-container-") => Err("Contextual identities are currently disabled".to_owned()),
-        _ => Err(format!("Illegal cookieStoreId: {store}")),
-    }
-}
-
 /// What the ID of the store of the cookies of a container starts with, before its number.
 pub(super) const CONTAINER_STORE_ID_PREFIX: &str = "firefox-container-";
 
@@ -339,10 +321,6 @@ impl Stores<'_> {
             id => id.starts_with(CONTAINER_STORE_ID_PREFIX),
         }
     }
-}
-
-pub(super) fn store_id(is_private: bool) -> &'static str {
-    if is_private { PRIVATE_STORE_ID } else { DEFAULT_STORE_ID }
 }
 
 /// Fails unless a page in the session with the store `caller` may name the store with the ID, which may not exist. Only

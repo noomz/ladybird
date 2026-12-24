@@ -128,6 +128,7 @@ set(SOURCES
     Settings.cpp
     SharedWorkerScriptFetch.cpp
     SiteAssignment.cpp
+    SiteAssociation.cpp
     SiteCompatibility.cpp
     IndexedDBRegistry.cpp
     IndexedDBStore.cpp

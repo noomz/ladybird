@@ -736,7 +736,7 @@ static i64 ffi_total_size(Optional<u64> total_size)
     return total_size.has_value() && *total_size <= static_cast<u64>(NumericLimits<i64>::max()) ? static_cast<i64>(*total_size) : -1;
 }
 
-Optional<String> Extension::download_created(u64 id, StringView url, StringView path, StringView mime_type, Optional<u64> total_size, Optional<u64> private_session_id, Vector<u64>& evicted_ids) const
+Optional<String> Extension::download_created(u64 id, StringView url, StringView path, StringView mime_type, StringView cookie_store_id, Optional<u64> total_size, Optional<u64> private_session_id, Vector<u64>& evicted_ids) const
 {
     if (!m_extension)
         return {};
@@ -745,7 +745,7 @@ Optional<String> Extension::download_created(u64 id, StringView url, StringView 
         Vector<u64>& evicted_ids;
     } context { {}, evicted_ids };
     FFI::web_extensions_extension_downloads_created(
-        m_extension, id, bytes_of(url), bytes_of(path), bytes_of(mime_type), ffi_total_size(total_size), private_session_id.value_or(0), &context,
+        m_extension, id, bytes_of(url), bytes_of(path), bytes_of(mime_type), bytes_of(cookie_store_id), ffi_total_size(total_size), private_session_id.value_or(0), &context,
         [](void* context, FFI::FfiBytes string) {
             static_cast<Context*>(context)->json = string_of(string);
         },

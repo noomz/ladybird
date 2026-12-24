@@ -48,6 +48,8 @@ public:
         // Containers whose data a browser that may share the profile was asked to clear. The next browser that has the
         // profile to itself clears it before it loads any container.
         Vector<ContainerId> pending_clear;
+
+        bool operator==(State const&) const = default;
     };
 
     // A profile whose Containers.json is gone, but whose containers left their directories in <data>/Containers/, gets
@@ -95,6 +97,11 @@ public:
     ErrorOr<void> set_assignment(StringView host_key, ContainerId const&, bool never_ask, Optional<String> const& path = {});
     ErrorOr<void> remove_assignment(StringView host_key, Optional<String> const& path = {}, Optional<ContainerId> expected_container = {});
 
+    // Changes the sites that extensions know, each a host for which there is an association (see SiteAssociation.h). All
+    // assignments of the host change at once, and nothing is written if none does.
+    ErrorOr<void> set_site_association(StringView site, ContainerId const&, Optional<bool> includes_subdomains);
+    ErrorOr<void> remove_site_association(StringView site);
+
     // A container that is being deleted cannot have its data cleared.
     ErrorOr<void> mark_pending_clear(ContainerId const&);
     // Calls the function with each container whose data is still to be cleared, under the lock, and forgets them once
@@ -114,7 +121,11 @@ public:
 private:
     ContainerRegistry(ByteString path, Optional<ByteString> data_directory, AK::Duration lock_timeout);
 
-    ErrorOr<void> mutate(Function<ErrorOr<void>(State&)>);
+    enum class IfUnchanged : u8 {
+        Write,
+        DoNothing,
+    };
+    ErrorOr<void> mutate(Function<ErrorOr<void>(State&)>, IfUnchanged = IfUnchanged::Write);
 
     ByteString m_path;
     Optional<ByteString> m_data_directory;

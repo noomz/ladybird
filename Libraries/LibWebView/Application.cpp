@@ -2317,6 +2317,16 @@ ErrorOr<void> Application::remove_assignment(StringView host_key, Optional<Strin
     return the().m_container_sessions->registry().remove_assignment(host_key, path, move(expected_container));
 }
 
+ErrorOr<void> Application::set_site_association(StringView site, ContainerId const& container, Optional<bool> includes_subdomains)
+{
+    return the().m_container_sessions->registry().set_site_association(site, container, includes_subdomains);
+}
+
+ErrorOr<void> Application::remove_site_association(StringView site)
+{
+    return the().m_container_sessions->registry().remove_site_association(site);
+}
+
 bool Application::containers_are_read_only()
 {
     return the().m_container_sessions->registry().is_read_only();
@@ -3205,11 +3215,13 @@ ErrorOr<void> Application::launch_services()
             apply_changed_proxy(*session);
         ContainersUI::containers_changed();
         auto containers_before = exchange(m_containers_known_to_extensions, containers());
-        ExtensionContainers::containers_changed(containers_before, m_containers_known_to_extensions);
+        auto site_associations_before = exchange(m_site_associations_known_to_extensions, site_associations_of(site_assignments()));
+        ExtensionContainers::containers_changed(containers_before, m_containers_known_to_extensions, site_associations_before, m_site_associations_known_to_extensions);
         if (on_containers_changed)
             on_containers_changed();
     };
     m_containers_known_to_extensions = containers();
+    m_site_associations_known_to_extensions = site_associations_of(site_assignments());
 
     m_settings_observer = make<ApplicationSettingsObserver>();
 

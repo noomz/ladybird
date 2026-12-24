@@ -13,8 +13,11 @@
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
 #include <AK/LexicalPath.h>
+#include <LibCore/Directory.h>
+#include <LibCore/Environment.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/File.h>
+#include <LibFileSystem/FileSystem.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibHTTP/Cookie/Cookie.h>
 #include <LibHTTP/Cookie/ParsedCookie.h>
@@ -532,6 +535,147 @@ const run = async () => {
 run().catch(error => (log.error = error.message)).then(() => fetch(server + "report?" + encodeURIComponent(JSON.stringify(log))));
 )js"sv;
 
+constexpr auto associating_extension_manifest = R"json({
+    "manifest_version": 2,
+    "name": "Associates sites with containers",
+    "version": "1.0",
+    "permissions": ["contextualIdentities", "downloads"],
+    "background": { "scripts": ["background.js"] }
+})json"sv;
+
+// NB: The test puts the URL of its server before this. Each association is told as "<site> <container> <subdomains>", and
+//     one that is gone as "<site>" alone.
+constexpr auto associating_extension_background = R"js(const log = { events: [], ready: false };
+const messageOf = promise => promise.then(() => "no error", error => error.message);
+const containers = browser.contextualIdentities;
+const names = {};
+const text = association => {
+    if (association === null)
+        return "null";
+    if (Object.keys(association).join() === "site")
+        return association.site;
+    return `${association.site} ${names[association.cookieStoreId]} ${association.includeSubdomains}`;
+};
+containers.onCreated.addListener(({ contextualIdentity }) => (names[contextualIdentity.cookieStoreId] = contextualIdentity.name));
+containers.onSiteAssociationChanged.addListener(change => log.events.push(text(change)));
+containers.onRemoved.addListener(({ contextualIdentity }) => log.events.push(`removed ${contextualIdentity.name}`));
+const get = async site => text(await containers.getSiteAssociation({ site }));
+const query = async details => (await containers.querySiteAssociations(details)).map(text).join();
+const run = async () => {
+    const stores = {};
+    for (const { name, cookieStoreId } of await containers.query({})) {
+        stores[name] = cookieStoreId;
+        names[cookieStoreId] = name;
+    }
+    const { Work, Banking } = stores;
+
+    log.rulesThatAreNoAssociations = await query({});
+    log.getNone = await get("example.com");
+    log.set = await messageOf(containers.setSiteAssociation({ site: "Example.COM", cookieStoreId: Work }));
+    log.getExact = await get("example.com");
+    log.getSubdomainOfExact = await get("www.example.com");
+    // NB: These two change nothing, so no event tells of them.
+    await containers.setSiteAssociation({ site: "example.com", cookieStoreId: Work });
+    await containers.setSiteAssociation({ site: "example.com", cookieStoreId: Work, includeSubdomains: false });
+    await containers.setSiteAssociation({ site: "example.com", cookieStoreId: Work, includeSubdomains: true });
+    log.getSubdomain = await get("a.www.example.com");
+    await containers.setSiteAssociation({ site: "shop.example.com", cookieStoreId: Banking });
+    log.getMoreExact = await get("shop.example.com");
+    log.getParent = await get("example.com");
+    log.queryAll = await query({});
+    log.queryStore = await query({ cookieStoreId: Banking });
+    log.querySite = await query({ site: "EXAMPLE.com" });
+    log.querySiteIsExact = await query({ site: "www.example.com" });
+    log.queryBoth = await query({ site: "example.com", cookieStoreId: Banking });
+    log.remove = await messageOf(containers.removeSiteAssociation({ site: "shop.example.com" }));
+    log.removeMissing = await messageOf(containers.removeSiteAssociation({ site: "missing.example" }));
+    log.removePathRule = await messageOf(containers.removeSiteAssociation({ site: "path.example" }));
+
+    log.invalidSites = [];
+    for (const site of ["", "x:8080", "*.x", "x/path", "u@x", "[::1]"]) {
+        const messages = new Set([
+            await messageOf(containers.setSiteAssociation({ site, cookieStoreId: Work })),
+            await messageOf(containers.removeSiteAssociation({ site })),
+            await messageOf(containers.getSiteAssociation({ site })),
+            await messageOf(containers.querySiteAssociations({ site })),
+        ]);
+        log.invalidSites.push([...messages].join());
+    }
+    const set = details => messageOf(containers.setSiteAssociation({ site: "x.example", cookieStoreId: Work, ...details }));
+    log.address = await set({ site: "127.0.0.1", includeSubdomains: true });
+    log.publicSuffix = await set({ site: "Co.uk", includeSubdomains: true });
+    log.unknownStore = await set({ cookieStoreId: "firefox-container-1" });
+    log.defaultStore = await set({ cookieStoreId: "firefox-default" });
+    log.queryUnknownStore = await messageOf(containers.querySiteAssociations({ cookieStoreId: "firefox-container-1" }));
+    log.unknownProperty = await set({ neverAsk: true });
+    log.notBoolean = await set({ includeSubdomains: "yes" });
+    log.noStore = await set({ cookieStoreId: null });
+    log.noSite = await messageOf(containers.getSiteAssociation({}));
+    const refused = await messageOf(browser.downloads.download({ url: "data:,x", cookieStoreId: Work }));
+    log.downloadWithoutCookiesPermission = refused.replace(Work, "Work");
+    log.final = await query({});
+};
+const report = () => fetch(server + "report?" + encodeURIComponent(JSON.stringify(log)));
+run().catch(error => (log.error = error.message)).then(() => {
+    log.ready = true;
+    setInterval(report, 50);
+});
+)js"sv;
+
+constexpr auto downloading_extension_manifest = R"json({
+    "manifest_version": 2,
+    "name": "Downloads with the cookies of a container",
+    "version": "1.0",
+    "permissions": ["contextualIdentities", "cookies", "downloads", "<all_urls>"],
+    "background": { "scripts": ["background.js"] }
+})json"sv;
+
+// NB: The test puts the URL of its server before this.
+constexpr auto downloading_extension_background = R"js(const log = { created: [] };
+const messageOf = promise => promise.then(() => "no error", error => error.message);
+let store = null;
+const storeName = id => (id === store ? "container" : id);
+browser.downloads.onCreated.addListener(item => log.created.push(storeName(item.cookieStoreId)));
+const download = async options => {
+    const id = await browser.downloads.download(options);
+    for (;;) {
+        const [item] = await browser.downloads.search({ id });
+        if (item.state !== "in_progress") {
+            log.filenames = [...(log.filenames ?? []), item.filename];
+            return `${item.state} ${storeName(item.cookieStoreId)}`;
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+    }
+};
+const files = async query => (await browser.downloads.search(query)).map(({ url }) => new URL(url).pathname).join();
+const run = async () => {
+    store = (await browser.contextualIdentities.query({ name: "Work" }))[0].cookieStoreId;
+    log.contained = await download({ url: server + "contained", filename: "contained.txt", cookieStoreId: store });
+    log.default = await download({ url: server + "default", filename: "default.txt" });
+    log.namedDefault = await download({ url: server + "named", filename: "named.txt", cookieStoreId: "firefox-default" });
+    // NB: The bytes of the blob are kept in the session of this page.
+    const blob = URL.createObjectURL(new Blob(["blob"]));
+    log.blob = await download({ url: blob, filename: "blob.txt", cookieStoreId: store });
+    log.inStore = (await browser.downloads.search({ cookieStoreId: store })).length;
+    log.inDefault = await files({ cookieStoreId: "firefox-default" });
+
+    const unknown = { url: server + "unknown", filename: "unknown.txt", cookieStoreId: "firefox-container-1" };
+    log.unknown = await messageOf(browser.downloads.download(unknown));
+    // NB: The first of these must not leave the extension waiting for a dialog that never opened.
+    log.unknownSaveAs = await messageOf(browser.downloads.download({ ...unknown, saveAs: true }));
+    log.unknownSaveAsAgain = await messageOf(browser.downloads.download({ ...unknown, saveAs: true }));
+    log.private = await messageOf(browser.downloads.download({ ...unknown, cookieStoreId: "firefox-private" }));
+    log.saveAs = await download({ url: server + "saved", filename: "saved.txt", saveAs: true, cookieStoreId: store });
+
+    // NB: The test removes the container while the user would choose where this file goes.
+    log.gone = await messageOf(browser.downloads.download({ url: "data:,x", filename: "gone.txt", saveAs: true, cookieStoreId: store }));
+    log.removed = (await browser.contextualIdentities.query({ name: "Work" })).length === 0;
+    log.saveAsAfterGone = await download({ url: "data:,x", filename: "after.txt", saveAs: true });
+    log.inRemovedStore = (await browser.downloads.search({ cookieStoreId: store })).length;
+};
+run().catch(error => (log.error = error.message)).then(() => fetch(server + "report?" + encodeURIComponent(JSON.stringify(log))));
+)js"sv;
+
 void write_file(LexicalPath const& path, StringView contents)
 {
     auto file = MUST(Core::File::open(path.string(), Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
@@ -638,6 +782,27 @@ private:
     mutable Vector<String> m_store_ids_of_opened_tabs;
 };
 
+// Calls a function when a download is about to get its path, which with saveAs is while the user would choose it.
+class DownloadsApplication : public Test::HeadlessApplication {
+    WEB_VIEW_APPLICATION(DownloadsApplication)
+
+public:
+    explicit DownloadsApplication(Optional<ByteString> ladybird_binary_path)
+        : Test::HeadlessApplication(move(ladybird_binary_path))
+    {
+    }
+
+    Function<void()> on_path_chosen;
+
+private:
+    virtual ErrorOr<ByteString> default_download_directory() const override
+    {
+        if (on_path_chosen)
+            on_path_chosen();
+        return Test::HeadlessApplication::default_download_directory();
+    }
+};
+
 // A tab that keeps the views that the browser UI would open as new tabs or windows for it.
 class TabOpeningTabs final : public WebView::HeadlessWebView {
 public:
@@ -696,6 +861,29 @@ void middle_click_at(WebView::ViewImplementation& view, Web::DevicePixelPoint po
             .browser_data = nullptr,
         });
     }
+}
+
+// Loads an extension whose background script starts with the URL of the server, which it sends its log to.
+void load_reporting_extension(WebView::Application& app, Test::TemporaryDirectory const& directory, Test::PageServer const& server, StringView manifest, StringView background)
+{
+    write_file(directory.path().append("manifest.json"sv), manifest);
+    write_file(directory.path().append("background.js"sv), ByteString::formatted("const server = \"{}\";\n{}", server.url("127.0.0.1"sv, "/"sv), background));
+    if (auto extension = app.load_extension_with_new_id_for_testing(directory.path().string()); extension.is_error())
+        FAIL(ByteString::formatted("Unable to load the extension: {}", extension.error()));
+}
+
+Optional<JsonObject> reported_log(StringView path)
+{
+    if (!path.starts_with("/report?"sv))
+        return {};
+    return MUST(JsonValue::from_string(URL::percent_decode(path.substring_view("/report?"sv.length())))).as_object();
+}
+
+void expect_logged(JsonObject const& log, StringView key, StringView expected)
+{
+    auto actual = log.get_string(key).value_or("(none)"_string);
+    if (actual != expected)
+        FAIL(ByteString::formatted("{} is \"{}\", not \"{}\"", key, actual, expected));
 }
 
 // The pages the opener tests load, each titled by its path.
@@ -970,6 +1158,203 @@ TEST_CASE(v22_extension_makes_uses_and_removes_a_container)
     // The tab was in the container, and closed before the container went away.
     EXPECT_EQ(app->store_ids_of_opened_tabs(), Vector<String> { store_id });
     EXPECT_EQ(WebView::Application::containers().size(), 4u);
+}
+
+TEST_CASE(v35_extension_reads_and_changes_site_associations)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto personal = WebView::Application::containers()[0].id;
+    auto work = WebView::Application::containers()[1].id;
+    // NB: An association cannot say either of these, so the extension must neither see nor remove them.
+    TRY_OR_FAIL(WebView::Application::set_assignment("path.example"sv, work, true, "/team"_string));
+    TRY_OR_FAIL(WebView::Application::set_assignment("port.example:8080"sv, work, true));
+
+    Optional<JsonObject> log;
+    Test::PageServer server { [&](StringView path) -> Test::PageResponse {
+        if (auto report = reported_log(path); report.has_value())
+            log = report.release_value();
+        return {};
+    } };
+    Test::TemporaryDirectory directory { "TestContainerIsolation"sv };
+    load_reporting_extension(*app, directory, server, associating_extension_manifest, associating_extension_background);
+    Core::EventLoop::current().spin_until([&] { return log.has_value(); });
+
+    auto expect = [&](StringView key, StringView expected) { expect_logged(*log, key, expected); };
+    expect("error"sv, "(none)"sv);
+    expect("rulesThatAreNoAssociations"sv, ""sv);
+    expect("getNone"sv, "null"sv);
+    expect("set"sv, "no error"sv);
+    expect("getExact"sv, "example.com Work false"sv);
+    expect("getSubdomainOfExact"sv, "null"sv);
+    expect("getSubdomain"sv, "example.com Work true"sv);
+    expect("getMoreExact"sv, "shop.example.com Banking false"sv);
+    expect("getParent"sv, "example.com Work true"sv);
+    expect("queryAll"sv, "example.com Work true,shop.example.com Banking false"sv);
+    expect("queryStore"sv, "shop.example.com Banking false"sv);
+    expect("querySite"sv, "example.com Work true"sv);
+    expect("querySiteIsExact"sv, ""sv);
+    expect("queryBoth"sv, ""sv);
+    for (auto key : { "remove"sv, "removeMissing"sv, "removePathRule"sv })
+        expect(key, "no error"sv);
+    EXPECT_EQ(log->get_array("invalidSites"sv)->serialized(), R"(["Invalid site: ","Invalid site: x:8080","Invalid site: *.x","Invalid site: x/path","Invalid site: u@x","Invalid site: [::1]"])"sv);
+    expect("address"sv, "Site cannot include subdomains: 127.0.0.1"sv);
+    expect("publicSuffix"sv, "Site cannot include subdomains: Co.uk"sv);
+    expect("unknownStore"sv, "Invalid contextual identity: firefox-container-1"sv);
+    expect("defaultStore"sv, "Invalid contextual identity: firefox-default"sv);
+    expect("queryUnknownStore"sv, "Invalid contextual identity: firefox-container-1"sv);
+    expect("unknownProperty"sv, "Unexpected property \"neverAsk\""sv);
+    expect("notBoolean"sv, "includeSubdomains is not a boolean"sv);
+    expect("noStore"sv, "The details have no cookieStoreId"sv);
+    expect("noSite"sv, "The details have no site"sv);
+    expect("downloadWithoutCookiesPermission"sv, "No permission for cookieStoreId: Work"sv);
+    expect("final"sv, "example.com Work true"sv);
+
+    // A load of the site opens in the container, without asking, as do the rules that the extension did not see.
+    for (auto url : { "https://example.com/"sv, "http://a.example.com/"sv, "https://shop.example.com/"sv, "https://path.example/team"sv, "http://port.example:8080/"sv }) {
+        auto assignment = WebView::Application::assignment_for(*URL::Parser::basic_parse(url));
+        EXPECT(assignment.has_value() && assignment->container == work && assignment->never_ask);
+    }
+    EXPECT(!WebView::Application::assignment_for(*URL::Parser::basic_parse("https://x.example/"sv)).has_value());
+
+    // The extension hears of what the user changes as well, once for each host, but not of what an association leaves out.
+    TRY_OR_FAIL(WebView::Application::set_assignment("example.com"sv, personal, false));
+    TRY_OR_FAIL(WebView::Application::set_assignment("example.com"sv, personal, true));
+    TRY_OR_FAIL(WebView::Application::set_assignment("example.com"sv, personal, true, "/team"_string));
+    TRY_OR_FAIL(WebView::Application::set_assignment("example.com:8080"sv, personal, true));
+    TRY_OR_FAIL(WebView::Application::set_assignment("user.example"sv, personal, false));
+    for (auto const& id : { personal, work }) {
+        auto removal = app->remove_container(id);
+        Core::EventLoop::current().spin_until([&] { return removal->is_resolved() || removal->is_rejected(); });
+        EXPECT(removal->is_resolved());
+    }
+    auto events = [&] { return log->get_array("events"sv)->serialized(); };
+    Core::EventLoop::current().spin_until([&] { return events().contains("removed Work"sv); });
+    EXPECT_EQ(events(), R"(["example.com Work false","example.com Work true","shop.example.com Banking false","shop.example.com",)"
+                        R"("example.com Personal false","user.example Personal false",)"
+                        R"("example.com Work true","user.example","removed Personal","example.com","removed Work"])"sv);
+
+    // Another browser makes a container with a site, which the next change here finds. The extension must know the
+    // container before it hears of the site.
+    auto other_browser = WebView::ContainerRegistry::load(app->profile().paths().config);
+    auto container = TRY_OR_FAIL(other_browser.create_container("Elsewhere"_string, WebView::ContainerColor::Red, WebView::ContainerIcon::Pet, false));
+    TRY_OR_FAIL(other_browser.set_assignment("elsewhere.example"sv, container.id, true));
+    TRY_OR_FAIL(WebView::Application::remove_site_association("missing.example"sv));
+    Core::EventLoop::current().spin_until([&] { return events().contains("elsewhere.example"sv); });
+    EXPECT(events().contains("\"elsewhere.example Elsewhere false\""sv));
+}
+
+TEST_CASE(v35_read_only_containers_refuse_site_associations)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto containers_file = LexicalPath { app->profile().paths().config }.append("Containers.json"sv);
+    VERIFY(FileSystem::exists(containers_file.string()));
+    write_file(containers_file, "not json"sv);
+
+    Optional<JsonObject> log;
+    Test::PageServer server { [&](StringView path) -> Test::PageResponse {
+        if (auto report = reported_log(path); report.has_value())
+            log = report.release_value();
+        return {};
+    } };
+    // NB: The first change finds that the file is broken, and the second that the containers are read-only since.
+    Test::TemporaryDirectory directory { "TestContainerIsolation"sv };
+    load_reporting_extension(*app, directory, server, associating_extension_manifest, R"js(const log = {};
+const messageOf = promise => promise.then(() => "no error", error => error.message);
+const run = async () => {
+    const { query, setSiteAssociation, removeSiteAssociation } = browser.contextualIdentities;
+    const set = async () => setSiteAssociation({ site: "example.com", cookieStoreId: (await query({}))[0].cookieStoreId });
+    log.broken = (await messageOf(set())) !== "no error";
+    log.set = await messageOf(set());
+    log.remove = await messageOf(removeSiteAssociation({ site: "example.com" }));
+};
+run().catch(error => (log.error = error.message)).then(() => fetch(server + "report?" + encodeURIComponent(JSON.stringify(log))));
+)js"sv);
+    Core::EventLoop::current().spin_until([&] { return log.has_value(); });
+    expect_logged(*log, "error"sv, "(none)"sv);
+    EXPECT(log->get_bool("broken"sv).value_or(false));
+    for (auto key : { "set"sv, "remove"sv })
+        expect_logged(*log, key, "Containers are read-only until the containers file is fixed"sv);
+}
+
+TEST_CASE(v21_extension_downloads_with_the_cookies_of_the_store_it_names)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto downloads = LexicalPath { environment.directory() }.append("downloads"sv);
+    MUST(Core::Directory::create(downloads, Core::Directory::CreateDirectories::Yes));
+    MUST(Core::Environment::set("XDG_DOWNLOAD_DIR"sv, downloads.string(), Core::Environment::Overwrite::Yes));
+    auto app = TRY_OR_FAIL(environment.create_application<DownloadsApplication>());
+    auto work = WebView::Application::containers()[1].id;
+    size_t downloads_of_container = 0;
+    // The cookies of each download that the server saw, as "<path> <cookies>".
+    Vector<ByteString> requests;
+    // NB: The download after that of /saved is the one of gone.txt.
+    app->on_path_chosen = [&, is_removed = false]() mutable {
+        if (is_removed || requests.is_empty() || !requests.last().starts_with("/saved"sv))
+            return;
+        is_removed = true;
+        for (auto const& download : app->file_downloader().downloads_of_session(WebView::IsPrivate::No))
+            downloads_of_container += download.session_key == WebView::SessionKey { work };
+        (void)app->remove_container(work);
+    };
+
+    Optional<JsonObject> log;
+    Test::PageServer server { [&](StringView path) -> Test::PageResponse {
+        if (auto report = reported_log(path); report.has_value())
+            log = report.release_value();
+        return { .content_type = "text/plain"sv, .body = "body"sv };
+    } };
+    server.on_request = [&](StringView request) {
+        auto lines = request.split_view("\r\n"sv);
+        auto path = lines[0].split_view(' ')[1];
+        if (path.starts_with("/report"sv))
+            return;
+        ByteString cookies;
+        for (auto line : lines) {
+            if (line.starts_with("Cookie: "sv, CaseSensitivity::CaseInsensitive))
+                cookies = line.substring_view("Cookie: "sv.length());
+        }
+        requests.append(ByteString::formatted("{} {}", path, cookies));
+    };
+    auto url = server.url("127.0.0.1"sv, "/"sv);
+    auto set_cookie = [&](WebView::SessionKey const& key, StringView cookie_string) {
+        auto cookie = HTTP::Cookie::parse_cookie(url, cookie_string).release_value();
+        MUST(WebView::Application::session_for(key))->cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+    };
+    set_cookie(work, "owner=work"sv);
+    set_cookie(WebView::DefaultSession {}, "owner=default"sv);
+
+    Test::TemporaryDirectory directory { "TestContainerIsolation"sv };
+    load_reporting_extension(*app, directory, server, downloading_extension_manifest, downloading_extension_background);
+    Core::EventLoop::current().spin_until([&] { return log.has_value(); });
+
+    auto expect = [&](StringView key, StringView expected) { expect_logged(*log, key, expected); };
+    expect("error"sv, "(none)"sv);
+    for (auto key : { "contained"sv, "blob"sv, "saveAs"sv })
+        expect(key, "complete container"sv);
+    for (auto key : { "default"sv, "namedDefault"sv, "saveAsAfterGone"sv })
+        expect(key, "complete firefox-default"sv);
+    EXPECT_EQ(requests, (Vector<ByteString> { "/contained owner=work"sv, "/default owner=default"sv, "/named owner=default"sv, "/saved owner=work"sv }));
+    EXPECT_EQ(log->get_array("created"sv)->serialized(), R"(["container","firefox-default","firefox-default","container","container","firefox-default"])"sv);
+    EXPECT_EQ(log->get_integer<int>("inStore"sv), 2);
+    // NB: The blob counts too, although no request of the container fetches it.
+    EXPECT_EQ(downloads_of_container, 3u);
+    expect("inDefault"sv, "/default,/named"sv);
+    for (auto key : { "unknown"sv, "unknownSaveAs"sv, "unknownSaveAsAgain"sv })
+        expect(key, "No cookie store exists with ID firefox-container-1"sv);
+    expect("private"sv, "Illegal to set private cookieStoreId in a non-private window"sv);
+
+    // The container was gone once the path was chosen, and the downloads that it had keep its store.
+    EXPECT(log->get_bool("removed"sv).value_or(false));
+    expect("gone"sv, ByteString::formatted("No cookie store exists with ID {}", WebView::ExtensionCookieStores::id_of(work)));
+    EXPECT_EQ(log->get_integer<int>("inRemovedStore"sv), 3);
+
+    EXPECT(!FileSystem::exists(downloads.append("gone.txt"sv).string()));
+    log->get_array("filenames"sv)->for_each([&](JsonValue const& filename) {
+        EXPECT(filename.as_string().starts_with_bytes(downloads.string()));
+        EXPECT(FileSystem::exists(filename.as_string()));
+    });
 }
 
 TEST_CASE(v5_container_popup_passes_session_verify)

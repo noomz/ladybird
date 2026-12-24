@@ -137,6 +137,7 @@ set(TEST_SOURCES
     TestSessionHistoryTraversalQueue.cpp
     TestSettings.cpp
     TestSiteAssignment.cpp
+    TestSiteAssociation.cpp
     TestSiteCompatibilityDataLoading.cpp
     TestSleepInhibitionReason.cpp
     TestStorageAreaRegistry.cpp

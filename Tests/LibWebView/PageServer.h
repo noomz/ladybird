@@ -55,6 +55,9 @@ public:
         return URL::Parser::basic_parse(ByteString::formatted("http://{}:{}{}", host, *m_server->local_port(), path_and_query)).release_value();
     }
 
+    // Called with the text of each request, before the response to it is made.
+    Function<void(StringView request)> on_request;
+
     // Sends the responses held so far.
     void send_held_responses()
     {
@@ -120,6 +123,8 @@ private:
         if (!data.contains("\r\n\r\n"sv))
             return;
 
+        if (on_request)
+            on_request(data);
         auto path = data.split_view("\r\n"sv)[0].split_view(' ')[1];
         auto response = m_respond(path, data);
         auto response_text = ByteString::formatted("HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n{}\r\n{}",

@@ -16,8 +16,9 @@ use liburl_rust::url::percent_decode_bytes;
 use serde_json::{Map, Value, json};
 
 use super::api::time_of;
-use super::tabs::{details, optional_bool, optional_string, optional_strings};
-use super::{cookies, parse_url};
+use super::cookies::PRIVATE_STORE_ID;
+use super::parse_url;
+use super::tabs::{TabAccess, cookie_store_id_to_use, details, optional_bool, optional_string, optional_strings};
 
 /// The most downloads of one extension that run at once. A call that would start one more rejects.
 pub const MAX_ACTIVE_DOWNLOADS: usize = 16;
@@ -50,6 +51,8 @@ pub struct DownloadRequest {
     pub url: String,
     /// The relative path in the downloads directory, derived from the URL if omitted.
     pub filename: String,
+    /// The ID of the cookie store of the session that downloads the file, or none for the default one.
+    pub cookie_store_id: Option<String>,
     /// Whether the user picks where the file goes.
     pub save_as: bool,
     /// Whether to save the body even for an HTTP error.
@@ -88,6 +91,8 @@ pub struct Item {
     pub url: String,
     redirected_url: Option<String>,
     pub filename: String,
+    /// NB: This stays what it was when the download started, as its container may be removed since.
+    pub cookie_store_id: String,
     pub state: State,
     pub mime_type: String,
     pub paused: bool,
@@ -250,8 +255,14 @@ fn download_request(options: &Map<String, Value>, downloads: &ExtensionDownloads
     if incognito && !downloads.private_browsing_allowed {
         return Err("private browsing access not allowed".to_owned());
     }
-    if let Some(store) = optional_string(options, "cookieStoreId")? {
-        cookies::check_store(store, incognito, downloads.has_cookies_permission)?;
+    let mut cookie_store_id = cookie_store_id_to_use(
+        options,
+        downloads.has_cookies_permission,
+        downloads.private_browsing_allowed,
+    )?;
+    TabAccess::check_store_fits_window(cookie_store_id.as_deref(), incognito)?;
+    if incognito {
+        cookie_store_id = Some(PRIVATE_STORE_ID.to_owned());
     }
     match optional_string(options, "method")? {
         None | Some("GET") => {}
@@ -277,6 +288,7 @@ fn download_request(options: &Map<String, Value>, downloads: &ExtensionDownloads
     Ok(DownloadRequest {
         url: url.to_owned(),
         filename,
+        cookie_store_id,
         save_as,
         allow_http_errors,
         incognito,
@@ -331,7 +343,7 @@ fn sort_keys(details: &Map<String, Value>) -> Result<Vec<SortKey>, String> {
             "finalUrl" => |a, b| a.0.final_url().cmp(b.0.final_url()),
             "filename" => |a, b| a.0.filename.encode_utf16().cmp(b.0.filename.encode_utf16()),
             "incognito" => |a, b| a.0.private_session.is_some().cmp(&b.0.private_session.is_some()),
-            "cookieStoreId" => |a, b| a.0.cookie_store_id().cmp(b.0.cookie_store_id()),
+            "cookieStoreId" => |a, b| a.0.cookie_store_id.cmp(&b.0.cookie_store_id),
             "startTime" => |a, b| a.0.start_time.cmp(&b.0.start_time),
             "endTime" => |a, b| a.0.end_time.cmp(&b.0.end_time),
             "state" => |a, b| a.0.state.name().cmp(b.0.state.name()),
@@ -585,7 +597,7 @@ impl ExtensionDownloads {
                 || query.id.is_some_and(|id| u64::try_from(id) != Ok(item.id))
                 || query.url.is_some_and(|url| url != item.url)
                 || query.final_url.is_some_and(|url| url != item.final_url())
-                || query.cookie_store_id.is_some_and(|id| id != item.cookie_store_id())
+                || query.cookie_store_id.is_some_and(|id| id != item.cookie_store_id)
                 || query.filename.is_some_and(|filename| filename != item.filename)
                 || query.mime_type.is_some_and(|mime| mime != item.mime_type)
                 || query.error.is_some_and(|error| item.error.as_deref() != Some(error))
@@ -653,6 +665,7 @@ impl ExtensionDownloads {
         url: &str,
         filename: &str,
         mime_type: &str,
+        cookie_store_id: &str,
         total_bytes: Option<u64>,
         private_session: Option<u64>,
         now_ms: f64,
@@ -696,6 +709,7 @@ impl ExtensionDownloads {
             url: url.to_owned(),
             redirected_url: None,
             filename: filename.to_owned(),
+            cookie_store_id: cookie_store_id.to_owned(),
             mime_type: mime_type.to_owned(),
             state: State::InProgress,
             paused: false,
@@ -825,10 +839,6 @@ impl Item {
         self.state.file_size(self.bytes_received)
     }
 
-    fn cookie_store_id(&self) -> &'static str {
-        cookies::store_id(self.private_session.is_some())
-    }
-
     fn final_url(&self) -> &str {
         self.redirected_url.as_deref().unwrap_or(&self.url)
     }
@@ -849,7 +859,7 @@ impl Item {
             "finalUrl": self.redirected_url,
             "filename": self.filename,
             "incognito": self.private_session.is_some(),
-            "cookieStoreId": self.cookie_store_id(),
+            "cookieStoreId": self.cookie_store_id,
             "danger": Self::DANGER,
             "mime": self.mime_type,
             "startTime": iso_time(self.start_time),
@@ -899,7 +909,10 @@ fn iso_time(ms: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::cookies::DEFAULT_STORE_ID;
     use super::*;
+
+    const CONTAINER: &str = "firefox-container-7";
 
     #[test]
     fn file_names() {
@@ -988,7 +1001,16 @@ mod tests {
     #[test]
     fn a_replacement_response_can_clear_the_mime_type() {
         let mut downloads = ExtensionDownloads::default();
-        downloads.created(1, "https://example.test/a", "/d/a", "", None, None, 0.0);
+        downloads.created(
+            1,
+            "https://example.test/a",
+            "/d/a",
+            "",
+            DEFAULT_STORE_ID,
+            None,
+            None,
+            0.0,
+        );
         let mut headers = progress(State::InProgress, "/d/a", 0, Some(10));
         headers.mime_type = "text/plain";
         downloads.changed(1, &headers, 0.0);
@@ -999,7 +1021,16 @@ mod tests {
         assert_eq!(downloads.item(1).unwrap().mime_type, "");
 
         // A local download has no HTTP response. It keeps the type supplied on creation.
-        downloads.created(2, "data:text/plain,x", "/d/b", "text/plain", Some(1), None, 0.0);
+        downloads.created(
+            2,
+            "data:text/plain,x",
+            "/d/b",
+            "text/plain",
+            DEFAULT_STORE_ID,
+            Some(1),
+            None,
+            0.0,
+        );
         let finished = progress(State::Complete, "/d/b", 1, Some(1));
         let delta = downloads.changed(2, &finished, 0.0).unwrap();
         assert!(!delta.as_object().unwrap().contains_key("mime"));
@@ -1018,10 +1049,10 @@ mod tests {
             }),
             Ok(Outcome::Start(DownloadRequest { incognito: true, .. }))
         ));
-        let (item, _) = downloads.created(1, "data:,x", "/d/f", "", None, Some(7), 0.0);
+        let (item, _) = downloads.created(1, "data:,x", "/d/f", "", PRIVATE_STORE_ID, None, Some(7), 0.0);
         assert_eq!(item["incognito"], true);
-        downloads.created(2, "data:,x", "/d/g", "", None, None, 0.0);
-        downloads.created(3, "data:,x", "/d/h", "", None, Some(8), 0.0);
+        downloads.created(2, "data:,x", "/d/g", "", DEFAULT_STORE_ID, None, None, 0.0);
+        downloads.created(3, "data:,x", "/d/h", "", PRIVATE_STORE_ID, None, Some(8), 0.0);
         // NB: Nothing of a private session stays once it ended, and the private session after it keeps its own.
         assert_eq!(downloads.forget_private(7), [1]);
         assert!(downloads.item(1).is_none() && downloads.item(2).is_some() && downloads.item(3).is_some());
@@ -1035,6 +1066,7 @@ mod tests {
             Ok(Outcome::Start(DownloadRequest {
                 url: "blob:moz-extension://x/y".to_owned(),
                 filename: "b.html".to_owned(),
+                cookie_store_id: None,
                 save_as: true,
                 allow_http_errors: false,
                 incognito: false,
@@ -1094,7 +1126,7 @@ mod tests {
     fn active_downloads_are_bounded() {
         let mut downloads = ExtensionDownloads::default();
         for id in 0..MAX_ACTIVE_DOWNLOADS as u64 {
-            downloads.created(id, "data:,", "/d/f", "", None, None, 0.0);
+            downloads.created(id, "data:,", "/d/f", "", DEFAULT_STORE_ID, None, None, 0.0);
         }
         let options = [json!({ "url": "data:,x" })];
         assert_eq!(
@@ -1139,13 +1171,13 @@ mod tests {
             Ok(Outcome::Start(_))
         ));
         for id in 0..MAX_ACTIVE_DOWNLOADS as u64 - 1 {
-            downloads.created(id, "data:,", "/d/f", "", None, None, 0.0);
+            downloads.created(id, "data:,", "/d/f", "", DEFAULT_STORE_ID, None, None, 0.0);
         }
         assert_eq!(
             downloads.handle("download", &[json!({ "url": "data:,x" })], &|_| false),
             Err("Too many downloads are in progress".to_owned())
         );
-        downloads.created(99, "data:,", "/d/f", "", None, None, 0.0);
+        downloads.created(99, "data:,", "/d/f", "", DEFAULT_STORE_ID, None, None, 0.0);
         assert!(!downloads.save_as_ended());
     }
 
@@ -1153,14 +1185,14 @@ mod tests {
     fn kept_downloads_are_bounded() {
         let mut downloads = ExtensionDownloads::default();
         for id in 0..(MAX_KEPT_DOWNLOADS as u64 + 5) {
-            downloads.created(id, "data:,", "/d/f", "", None, None, 0.0);
+            downloads.created(id, "data:,", "/d/f", "", DEFAULT_STORE_ID, None, None, 0.0);
         }
         assert_eq!(downloads.items.len(), MAX_KEPT_DOWNLOADS);
         assert!(downloads.item(0).is_none());
         for id in 0..(MAX_KEPT_DOWNLOADS as u64) {
             downloads.changed(id + 5, &progress(State::Complete, "/d/f", 1, Some(1)), 0.0);
         }
-        let (_, evicted) = downloads.created(2000, "data:,", "/d/f", "", None, None, 0.0);
+        let (_, evicted) = downloads.created(2000, "data:,", "/d/f", "", DEFAULT_STORE_ID, None, None, 0.0);
         assert_eq!(evicted, [5]);
     }
 
@@ -1173,7 +1205,7 @@ mod tests {
                 Ok(Outcome::Result(Value::Array(items))) => items[0]["exists"].clone(),
                 other => panic!("{other:?}"),
             };
-        let (created, _) = downloads.created(1, "data:,x", "/d/existing.txt", "", None, None, 0.0);
+        let (created, _) = downloads.created(1, "data:,x", "/d/existing.txt", "", DEFAULT_STORE_ID, None, None, 0.0);
         assert_eq!(created["exists"], false);
         assert_eq!(exists_of(&mut downloads), false);
         downloads.changed(1, &progress(State::Interrupted, "/d/existing.txt", 0, None), 0.0);
@@ -1181,7 +1213,7 @@ mod tests {
 
         // NB: The destination is free, and the file is in place once the download completed.
         let mut downloads = ExtensionDownloads::default();
-        downloads.created(1, "data:,x", "/d/free.txt", "", None, None, 0.0);
+        downloads.created(1, "data:,x", "/d/free.txt", "", DEFAULT_STORE_ID, None, None, 0.0);
         assert_eq!(exists_of(&mut downloads), false);
         let delta = downloads
             .changed(1, &progress(State::Complete, "/d/free.txt", 1, Some(1)), 0.0)
@@ -1198,16 +1230,16 @@ mod tests {
     fn kept_text_is_bounded() {
         let mut downloads = ExtensionDownloads::default();
         let long_data_url = format!("data:,{}", "x".repeat(MAX_KEPT_DATA_URL_LENGTH * 4));
-        let (json, _) = downloads.created(1, &long_data_url, "/d/f", "", None, None, 0.0);
+        let (json, _) = downloads.created(1, &long_data_url, "/d/f", "", DEFAULT_STORE_ID, None, None, 0.0);
         assert_eq!(json["url"].as_str().unwrap().len(), MAX_KEPT_DATA_URL_LENGTH);
         let long_url = format!("https://a.example/{}", "x".repeat(MAX_KEPT_BYTES / 4));
-        downloads.created(2, &long_url, "/d/f", "", None, None, 0.0);
+        downloads.created(2, &long_url, "/d/f", "", DEFAULT_STORE_ID, None, None, 0.0);
         downloads.changed(2, &progress(State::Complete, "/d/f", 1, Some(1)), 0.0);
-        downloads.created(3, &long_url, "/d/f", "", None, None, 0.0);
+        downloads.created(3, &long_url, "/d/f", "", DEFAULT_STORE_ID, None, None, 0.0);
         downloads.changed(3, &progress(State::Complete, "/d/f", 1, Some(1)), 0.0);
-        downloads.created(4, &long_url, "/d/f", "", None, None, 0.0);
+        downloads.created(4, &long_url, "/d/f", "", DEFAULT_STORE_ID, None, None, 0.0);
         // NB: Past the budget, the oldest download that ended goes, and the one in progress stays.
-        let (_, evicted) = downloads.created(5, &long_url, "/d/f", "", None, None, 0.0);
+        let (_, evicted) = downloads.created(5, &long_url, "/d/f", "", DEFAULT_STORE_ID, None, None, 0.0);
         assert_eq!(evicted, [2]);
         assert!(downloads.item(1).is_some());
         let Ok(Outcome::Result(Value::Array(found))) = downloads.handle("search", &[json!({})], &|_| false) else {
@@ -1230,8 +1262,8 @@ mod tests {
     #[test]
     fn erase_limit_counts_ended_downloads() {
         let mut downloads = ExtensionDownloads::default();
-        downloads.created(1, "data:,", "/d/f", "", None, None, 0.0);
-        downloads.created(2, "data:,", "/d/f", "", None, None, 0.0);
+        downloads.created(1, "data:,", "/d/f", "", DEFAULT_STORE_ID, None, None, 0.0);
+        downloads.created(2, "data:,", "/d/f", "", DEFAULT_STORE_ID, None, None, 0.0);
         downloads.changed(2, &progress(State::Complete, "/d/f", 1, Some(1)), 0.0);
         assert_eq!(
             downloads.handle("erase", &[json!({ "limit": 1 })], &|_| false),
@@ -1242,7 +1274,16 @@ mod tests {
     #[test]
     fn events_and_search() {
         let mut downloads = ExtensionDownloads::default();
-        let (created, _) = downloads.created(7, "data:,x", "/d/a.txt", "", None, None, 86_400_000.0 + 1.0);
+        let (created, _) = downloads.created(
+            7,
+            "data:,x",
+            "/d/a.txt",
+            "",
+            DEFAULT_STORE_ID,
+            None,
+            None,
+            86_400_000.0 + 1.0,
+        );
         assert_eq!(created["state"], "in_progress");
         assert_eq!(created["startTime"], "1970-01-02T00:00:00.001Z");
         assert_eq!(created["totalBytes"], -1);
@@ -1292,12 +1333,111 @@ mod tests {
             downloads.handle("cancel", &[json!(7)], &|_| false),
             Ok(Outcome::Result(Value::Null))
         );
-        downloads.created(10, "data:,y", "/d/b.txt", "", None, None, 0.0);
+        downloads.created(10, "data:,y", "/d/b.txt", "", DEFAULT_STORE_ID, None, None, 0.0);
         assert_eq!(
             downloads.handle("erase", &[json!({})], &|_| false),
             Ok(Outcome::Erase(vec![7]))
         );
         assert!(downloads.erase(7));
         assert!(!downloads.erase(7));
+    }
+
+    #[test]
+    fn v21_download_names_a_store_with_the_cookies_permission() {
+        let store_of = |cookie_store_id: Value, has_cookies_permission| {
+            let options = json!({ "url": "https://a.test/f", "saveAs": true, "cookieStoreId": cookie_store_id });
+            let mut downloads = ExtensionDownloads {
+                has_cookies_permission,
+                ..ExtensionDownloads::default()
+            };
+            let outcome = downloads.handle("download", &[options], &|_| false);
+            // NB: A call that rejects opens no dialog, so it must not count as one.
+            assert_eq!(downloads.active_count(), usize::from(outcome.is_ok()));
+            match outcome {
+                Ok(Outcome::Start(request)) => Ok(request.cookie_store_id),
+                Ok(other) => panic!("{other:?}"),
+                Err(error) => Err(error),
+            }
+        };
+        assert_eq!(store_of(json!(CONTAINER), true), Ok(Some(CONTAINER.to_owned())));
+        assert_eq!(
+            store_of(json!(DEFAULT_STORE_ID), true),
+            Ok(Some(DEFAULT_STORE_ID.to_owned()))
+        );
+        assert_eq!(store_of(Value::Null, false), Ok(None));
+        assert_eq!(
+            store_of(json!(CONTAINER), false),
+            Err(format!("No permission for cookieStoreId: {CONTAINER}"))
+        );
+        assert_eq!(
+            store_of(json!("firefox-private"), true),
+            Err("Illegal to set private cookieStoreId in a non-private window".to_owned())
+        );
+        assert_eq!(store_of(json!("x"), true), Err("Illegal cookieStoreId: x".to_owned()));
+        assert!(store_of(json!(7), true).is_err());
+    }
+
+    // V21, V22: what is private and the store that a call names have to agree, so no download lands in another session.
+    #[test]
+    fn v22_private_downloads_are_of_the_private_store() {
+        let mut downloads = ExtensionDownloads {
+            private_browsing_allowed: true,
+            has_cookies_permission: true,
+            ..ExtensionDownloads::default()
+        };
+        let mut store_of = |incognito: Value, store: Value| {
+            let options = json!({ "url": "https://a.test/f", "incognito": incognito, "cookieStoreId": store });
+            match downloads.handle("download", &[options], &|_| false) {
+                Ok(Outcome::Start(request)) => Ok(request.cookie_store_id),
+                Ok(other) => panic!("{other:?}"),
+                Err(error) => Err(error),
+            }
+        };
+        let private = Ok(Some(PRIVATE_STORE_ID.to_owned()));
+        assert_eq!(store_of(json!(true), Value::Null), private);
+        assert_eq!(store_of(json!(true), json!(PRIVATE_STORE_ID)), private);
+        for store in [DEFAULT_STORE_ID, CONTAINER] {
+            assert!(store_of(json!(true), json!(store)).is_err());
+        }
+        assert!(store_of(json!(false), json!(PRIVATE_STORE_ID)).is_err());
+        assert!(store_of(Value::Null, json!(PRIVATE_STORE_ID)).is_err());
+        assert_eq!(store_of(json!(false), json!(CONTAINER)), Ok(Some(CONTAINER.to_owned())));
+    }
+
+    #[test]
+    fn v22_items_tell_their_store_and_queries_filter_by_it() {
+        let mut downloads = ExtensionDownloads::default();
+        for (id, store) in [(1, DEFAULT_STORE_ID), (2, CONTAINER)] {
+            let (created, _) = downloads.created(id, "data:,", "/d/f", "", store, None, None, 0.0);
+            assert_eq!(created["cookieStoreId"], store);
+            downloads.changed(id, &progress(State::Complete, "/d/f", 1, Some(1)), 0.0);
+        }
+        let mut found = |function: &str, query: Value| match downloads.handle(function, &[query], &|_| true) {
+            Ok(Outcome::Result(Value::Array(items))) => items
+                .iter()
+                .map(|item| {
+                    (
+                        item["id"].as_u64().unwrap(),
+                        item["cookieStoreId"].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            Ok(Outcome::Erase(ids)) => ids.into_iter().map(|id| (id, String::new())).collect(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(found("search", json!({})).len(), 2);
+        assert_eq!(
+            found("search", json!({ "cookieStoreId": CONTAINER })),
+            [(2, CONTAINER.to_owned())]
+        );
+        assert_eq!(
+            found("search", json!({ "cookieStoreId": DEFAULT_STORE_ID })),
+            [(1, DEFAULT_STORE_ID.to_owned())]
+        );
+        assert!(found("search", json!({ "cookieStoreId": "firefox-container-8" })).is_empty());
+        assert_eq!(
+            found("erase", json!({ "cookieStoreId": CONTAINER })),
+            [(2, String::new())]
+        );
     }
 }

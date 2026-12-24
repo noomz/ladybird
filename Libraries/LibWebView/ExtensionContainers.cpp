@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/Array.h>
 #include <AK/Base64.h>
+#include <AK/HashTable.h>
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
@@ -213,6 +215,113 @@ static ErrorOr<JsonValue, String> move_to(JsonValue const& store_ids, JsonValue 
     return JsonValue {};
 }
 
+// What the site association functions are told, each of which takes some of these.
+struct SiteDetails {
+    Optional<String> site;
+    // The site in its canonical form, or none if it is not valid.
+    Optional<String> host;
+    Optional<JsonValue> store_id;
+    Optional<bool> includes_subdomains;
+};
+
+static ErrorOr<SiteDetails, String> read_site_details(JsonValue const& value, ReadonlySpan<StringView> known_properties)
+{
+    if (!value.is_object())
+        return "The details are not an object"_string;
+    SiteDetails details;
+    Optional<String> error;
+    value.as_object().for_each_member([&](String const& key, JsonValue const& member) {
+        if (error.has_value() || member.is_null())
+            return;
+        if (!known_properties.contains_slow(key.bytes_as_string_view())) {
+            error = MUST(String::formatted("Unexpected property \"{}\"", key));
+        } else if (key == "includeSubdomains"sv) {
+            if (member.is_bool())
+                details.includes_subdomains = member.as_bool();
+            else
+                error = MUST(String::formatted("{} is not a boolean", key));
+        } else if (!member.is_string()) {
+            error = MUST(String::formatted("{} is not a string", key));
+        } else if (key == "site"sv) {
+            details.site = member.as_string();
+            details.host = parse_site(*details.site);
+        } else {
+            details.store_id = member;
+        }
+    });
+    if (error.has_value())
+        return error.release_value();
+    return details;
+}
+
+static ErrorOr<void, String> check_site(SiteDetails const& details)
+{
+    if (!details.site.has_value())
+        return "The details have no site"_string;
+    if (!details.host.has_value())
+        return MUST(String::formatted("Invalid site: {}", *details.site));
+    return {};
+}
+
+static JsonObject association_json(SiteAssociation const& association)
+{
+    JsonObject object;
+    object.set("site"sv, association.host);
+    object.set("cookieStoreId"sv, ExtensionCookieStores::id_of(association.container));
+    object.set("includeSubdomains"sv, association.includes_subdomains);
+    return object;
+}
+
+static ErrorOr<JsonValue, String> set_site_association(JsonValue const& argument)
+{
+    auto details = TRY(read_site_details(argument, Array { "site"sv, "cookieStoreId"sv, "includeSubdomains"sv }));
+    if (!details.store_id.has_value())
+        return "The details have no cookieStoreId"_string;
+    auto container = TRY(container_with_store_id(*details.store_id));
+    TRY(check_site(details));
+    if (details.includes_subdomains == true && !site_can_include_subdomains(*details.host))
+        return MUST(String::formatted("Site cannot include subdomains: {}", *details.site));
+    if (auto result = Application::set_site_association(*details.host, container.id, details.includes_subdomains); result.is_error())
+        return message_of(result.error());
+    return JsonValue {};
+}
+
+static ErrorOr<JsonValue, String> remove_site_association(JsonValue const& argument)
+{
+    auto details = TRY(read_site_details(argument, Array { "site"sv }));
+    TRY(check_site(details));
+    if (auto result = Application::remove_site_association(*details.host); result.is_error())
+        return message_of(result.error());
+    return JsonValue {};
+}
+
+static ErrorOr<JsonValue, String> get_site_association(JsonValue const& argument)
+{
+    auto details = TRY(read_site_details(argument, Array { "site"sv }));
+    TRY(check_site(details));
+    auto association = site_association_for_host(Application::site_assignments(), *details.host);
+    if (!association.has_value())
+        return JsonValue {};
+    return JsonValue { association_json(*association) };
+}
+
+static ErrorOr<JsonValue, String> query_site_associations(JsonValue const& argument)
+{
+    auto details = TRY(read_site_details(argument, Array { "site"sv, "cookieStoreId"sv }));
+    Optional<ContainerId> container;
+    if (details.store_id.has_value())
+        container = TRY(container_with_store_id(*details.store_id)).id;
+    if (details.site.has_value())
+        TRY(check_site(details));
+
+    JsonArray associations;
+    for (auto const& association : site_associations_of(Application::site_assignments())) {
+        if ((!container.has_value() || *container == association.container) && (!details.host.has_value() || *details.host == association.host))
+            associations.must_append(association_json(association));
+    }
+    return JsonValue { move(associations) };
+}
+
 static JsonValue supported_colors()
 {
     JsonArray colors;
@@ -259,6 +368,14 @@ static ErrorOr<JsonValue, String> run(StringView function_name, JsonArray const&
         return update(arguments.at(0), arguments.at(1));
     if (function_name == "move"sv && arguments.size() == 2)
         return move_to(arguments.at(0), arguments.at(1));
+    if (function_name == "setSiteAssociation"sv && arguments.size() == 1)
+        return set_site_association(arguments.at(0));
+    if (function_name == "removeSiteAssociation"sv && arguments.size() == 1)
+        return remove_site_association(arguments.at(0));
+    if (function_name == "getSiteAssociation"sv && arguments.size() == 1)
+        return get_site_association(arguments.at(0));
+    if (function_name == "querySiteAssociations"sv && arguments.size() == 1)
+        return query_site_associations(arguments.at(0));
     return "Wrong number of arguments"_string;
 }
 
@@ -311,10 +428,8 @@ void handle_request(Extension const& extension, ExtensionAPIReply reply, StringV
     respond(run(function_name, arguments.value().as_array()));
 }
 
-static void fire(StringView event_name, Container const& container)
+static void fire(StringView event_name, JsonObject change)
 {
-    JsonObject change;
-    change.set("contextualIdentity"sv, identity_json(container));
     JsonArray arguments;
     arguments.must_append(move(change));
     auto arguments_json = arguments.serialized();
@@ -329,7 +444,16 @@ static void fire(StringView event_name, Container const& container)
     }
 }
 
-void containers_changed(ReadonlySpan<Container> before, ReadonlySpan<Container> after)
+static void fire(StringView event_name, Container const& container)
+{
+    JsonObject change;
+    change.set("contextualIdentity"sv, identity_json(container));
+    fire(event_name, move(change));
+}
+
+static void site_associations_changed(ReadonlySpan<SiteAssociation> before, ReadonlySpan<SiteAssociation> after);
+
+void containers_changed(ReadonlySpan<Container> before, ReadonlySpan<Container> after, ReadonlySpan<SiteAssociation> associations_before, ReadonlySpan<SiteAssociation> associations_after)
 {
     auto find = [](ReadonlySpan<Container> containers, ContainerId const& id) -> Container const* {
         for (auto const& container : containers) {
@@ -338,16 +462,47 @@ void containers_changed(ReadonlySpan<Container> before, ReadonlySpan<Container> 
         }
         return nullptr;
     };
-    for (auto const& container : before) {
-        if (!find(after, container.id))
-            fire("contextualIdentities.onRemoved"sv, container);
-    }
     for (auto const& container : after) {
         auto const* old = find(before, container.id);
         if (!old)
             fire("contextualIdentities.onCreated"sv, container);
         else if (old->name != container.name || old->color != container.color || old->icon != container.icon)
             fire("contextualIdentities.onUpdated"sv, container);
+    }
+    // NB: An extension knows a container for as long as it hears of sites that open in it.
+    site_associations_changed(associations_before, associations_after);
+    for (auto const& container : before) {
+        if (!find(after, container.id))
+            fire("contextualIdentities.onRemoved"sv, container);
+    }
+}
+
+// Fires contextualIdentities.onSiteAssociationChanged once for each host whose associations are not the same.
+void site_associations_changed(ReadonlySpan<SiteAssociation> before, ReadonlySpan<SiteAssociation> after)
+{
+    auto of_host = [](ReadonlySpan<SiteAssociation> associations, String const& host) {
+        Vector<SiteAssociation> found;
+        for (auto const& association : associations) {
+            if (association.host == host)
+                found.append(association);
+        }
+        return found;
+    };
+    HashTable<String> compared_hosts;
+    for (auto associations : { before, after }) {
+        for (auto const& [host, container, includes_subdomains] : associations) {
+            if (compared_hosts.set(host) != HashSetResult::InsertedNewEntry)
+                continue;
+            auto current = of_host(after, host);
+            if (current == of_host(before, host))
+                continue;
+            JsonObject change;
+            if (current.is_empty())
+                change.set("site"sv, host);
+            else
+                change = association_json(current.first());
+            fire("contextualIdentities.onSiteAssociationChanged"sv, move(change));
+        }
     }
 }
 

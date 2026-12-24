@@ -21,6 +21,7 @@
 #include <LibWebView/BlobURLStore.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/Extension.h>
+#include <LibWebView/ExtensionCookieStores.h>
 #include <LibWebView/ExtensionDownloads.h>
 #include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/FileDownloader.h>
@@ -132,25 +133,31 @@ static bool file_exists(StringView path)
 #endif
 }
 
-// The call gets its ID before the file downloader reports progress.
-static void start(WebContentPage& page, Extension const& extension, ExtensionAPIReply const& reply, URL::URL const& url, LexicalPath const& path, FileDownloader::MayReplaceDestination may_replace_destination, FileDownloader::HTTPResponsePolicy response_policy, BrowsingSession& session, StringView temporary_directory = {})
+// Starts the download in the session of the cookie store. The call gets its ID before the file downloader reports progress.
+static void start(WebContentPage& page, Extension const& extension, ExtensionAPIReply const& reply, URL::URL const& url, String const& store_id, LexicalPath const& path, FileDownloader::MayReplaceDestination may_replace_destination, FileDownloader::HTTPResponsePolicy response_policy, BrowsingSession& session, StringView temporary_directory = {})
 {
-    // NB: Rust allowed a private download only for an extension that runs in private windows, and the session that it
-    //     goes to must still be there.
-    Optional<u64> private_session_id;
-    if (session.is_private() == IsPrivate::Yes) {
-        if (!extension.may_run_in(IsPrivate::Yes) || !session.may_start_download()) {
-            reply("private browsing access not allowed"_string, {});
-            return;
-        }
-        private_session_id = session.id();
-    }
     auto& file_downloader = Application::the().file_downloader();
     auto respond_error = [&](StringView error) {
         reply(MUST(String::from_utf8(error)), {});
     };
 
-    // NB: The bytes of a blob URL are those that the Hub keeps for it, and only a blob URL of the extension is read.
+    // NB: The container may have been removed, or the private session ended, while the user chose where the file goes.
+    auto session_key = ExtensionCookieStores::key_named_by(extension, Application::session_key_of(page.client().session()), store_id);
+    if (session_key.is_error()) {
+        respond_error(session_key.error());
+        return;
+    }
+    Optional<u64> private_session_id;
+    if (session_key.value().has<PrivateSession>()) {
+        if (!session.may_start_download()) {
+            respond_error("private browsing access not allowed"sv);
+            return;
+        }
+        private_session_id = session.id();
+    }
+
+    // NB: The bytes of a blob URL are those that the Hub keeps for it, and only a blob URL of the extension is read. They
+    //     are kept in the session of the page, whichever session the download is in.
     Optional<ReadonlyBytes> bytes;
     String mime_type;
     Optional<Web::FileAPI::SerializedBlobURLEntry> blob_entry;
@@ -190,7 +197,7 @@ static void start(WebContentPage& page, Extension const& extension, ExtensionAPI
     auto& observer = Observer::the();
     observer.extensions_of_downloads.set(id, extension.uuid());
     Vector<u64> evicted_ids;
-    if (auto item = extension.download_created(id, url.serialize(), download->destination.string(), mime_type, download->total_size, private_session_id, evicted_ids); item.has_value())
+    if (auto item = extension.download_created(id, url.serialize(), download->destination.string(), mime_type, store_id, download->total_size, private_session_id, evicted_ids); item.has_value())
         Observer::fire(extension, "downloads.onCreated"_string, MUST(String::formatted("[{}]", *item)));
     for (auto evicted_id : evicted_ids)
         observer.extensions_of_downloads.remove(evicted_id);
@@ -276,21 +283,27 @@ void handle_request(WebContentPage& page, Extension const& extension, ExtensionA
     auto response_policy = request.get_bool("allowHttpErrors"sv).value_or(false)
         ? FileDownloader::HTTPResponsePolicy::AllowErrors
         : FileDownloader::HTTPResponsePolicy::RequireContent;
-    auto is_private = request.get_bool("incognito"sv).value_or(false) ? IsPrivate::Yes : IsPrivate::No;
     auto url = URL::Parser::basic_parse(request.get_string("url"sv).value_or({}));
-    if (!url.has_value()) {
+    auto store_id = request.get_string("cookieStoreId"sv).value_or(ExtensionCookieStores::id_of(DefaultSession {}));
+    auto session_key = ExtensionCookieStores::key_named_by(extension, Application::session_key_of(page.client().session()), store_id);
+    if (!url.has_value() || session_key.is_error()) {
+        // NB: The extension counts as having a dialog open by now, and none opens that could end this.
         if (answer.save_as)
             (void)extension.download_save_as_ended();
-        respond_error("Invalid URL"_string);
+        respond_error(url.has_value() ? session_key.release_error() : "Invalid URL"_string);
         return;
     }
     auto file_name = request.get_string("filename"sv).value().to_byte_string();
 
-    RefPtr<BrowsingSession> session = is_private == IsPrivate::Yes ? Application::private_session_if_open() : RefPtr { Application::default_session() };
+    RefPtr<BrowsingSession> session;
+    if (session_key.value().has<PrivateSession>())
+        session = Application::private_session_if_open();
+    else if (auto result = Application::session_for(session_key.value()); !result.is_error())
+        session = result.release_value();
     if (!session) {
         if (answer.save_as)
             (void)extension.download_save_as_ended();
-        respond_error("private browsing access not allowed"_string);
+        respond_error(session_key.value().has<PrivateSession>() ? "private browsing access not allowed"_string : "The cookie store is not available"_string);
         return;
     }
 
@@ -306,7 +319,7 @@ void handle_request(WebContentPage& page, Extension const& extension, ExtensionA
                 return;
             }
             auto path = LexicalPath::join(directory.value(), relative.dirname(), Web::sanitize_suggested_download_filename(file_name));
-            start(page, extension, reply, *url, path, FileDownloader::MayReplaceDestination::No, response_policy, *session, directory.value());
+            start(page, extension, reply, *url, store_id, path, FileDownloader::MayReplaceDestination::No, response_policy, *session, directory.value());
             return;
         }
     }
@@ -323,7 +336,7 @@ void handle_request(WebContentPage& page, Extension const& extension, ExtensionA
         };
         auto save = adopt_ref(*new SaveAs(move(reply)));
         auto promise = Application::the().path_for_downloaded_file(file_name);
-        promise->when_resolved([save, page = NonnullRefPtr { page }, extension = NonnullRefPtr { extension }, url = *url, response_policy, weak_session = session->make_weak_ptr()](LexicalPath const& path) {
+        promise->when_resolved([save, page = NonnullRefPtr { page }, extension = NonnullRefPtr { extension }, url = *url, store_id, response_policy, weak_session = session->make_weak_ptr()](LexicalPath const& path) {
             if (!extension->is_loaded()) {
                 save->reply("The extension is not loaded"_string, {});
                 return;
@@ -341,7 +354,7 @@ void handle_request(WebContentPage& page, Extension const& extension, ExtensionA
             }
             // A file at a path the user chose was there when the user chose to replace it.
             auto may_replace_destination = FileSystem::exists(path.string()) ? FileDownloader::MayReplaceDestination::Yes : FileDownloader::MayReplaceDestination::No;
-            start(*page, *extension, save->reply, url, path, may_replace_destination, response_policy, *session);
+            start(*page, *extension, save->reply, url, store_id, path, may_replace_destination, response_policy, *session);
         });
         promise->when_rejected([save, extension = NonnullRefPtr { extension }](Error const&) {
             if (extension->is_loaded())
@@ -356,7 +369,7 @@ void handle_request(WebContentPage& page, Extension const& extension, ExtensionA
         respond_error("The downloads directory is not available"_string);
         return;
     }
-    start(page, extension, reply, *url, path.release_value(), FileDownloader::MayReplaceDestination::No, response_policy, *session);
+    start(page, extension, reply, *url, store_id, path.release_value(), FileDownloader::MayReplaceDestination::No, response_policy, *session);
 }
 
 void private_session_did_end(u64 private_session_id)

@@ -605,7 +605,18 @@ fn arguments_limit(namespace: &str, function: &str) -> Option<usize> {
         // NB: A move may name every container.
         (
             "contextualIdentities",
-            "get" | "query" | "create" | "update" | "move" | "remove" | "getSupportedColors" | "getSupportedIcons",
+            "get"
+            | "query"
+            | "create"
+            | "update"
+            | "move"
+            | "remove"
+            | "getSupportedColors"
+            | "getSupportedIcons"
+            | "setSiteAssociation"
+            | "removeSiteAssociation"
+            | "getSiteAssociation"
+            | "querySiteAssociations",
         ) => Some(MAX_COOKIES_ARGUMENTS_LENGTH),
         // NB: The URL of a download may be a long data: URL, which downloads checks once parsed. JSON writes a byte
         //     of a URL in at most two, as only quotes and backslashes need escaping in one.

@@ -15,6 +15,7 @@
 #include <LibCore/System.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibWebView/ContainerRegistry.h>
+#include <LibWebView/SiteAssociation.h>
 
 namespace WebView {
 
@@ -300,7 +301,7 @@ ErrorOr<void> ContainerRegistry::reload()
     return {};
 }
 
-ErrorOr<void> ContainerRegistry::mutate(Function<ErrorOr<void>(State&)> change)
+ErrorOr<void> ContainerRegistry::mutate(Function<ErrorOr<void>(State&)> change, IfUnchanged if_unchanged)
 {
     if (m_is_read_only)
         return Error::from_string_literal("Containers are read-only until the containers file is fixed");
@@ -319,9 +320,18 @@ ErrorOr<void> ContainerRegistry::mutate(Function<ErrorOr<void>(State&)> change)
     }
 
     // NB: Another browser may have changed the file since it was last read, so the change is made to what is there now.
+    // NB: If the file is gone, there is always something to write, or it would stay gone.
+    auto has_file = read_result.value().has_value();
     auto state = read_result.value().value_or(m_state);
+    auto state_before = if_unchanged == IfUnchanged::DoNothing && has_file ? Optional<State> { state } : OptionalNone {};
     TRY(change(state));
-    TRY(write_state(m_path, state));
+    if (state_before == state) {
+        // NB: What another browser changed is news here all the same.
+        if (state == m_state)
+            return {};
+    } else {
+        TRY(write_state(m_path, state));
+    }
 
     m_state = move(state);
     if (on_change)
@@ -499,6 +509,39 @@ ErrorOr<void> ContainerRegistry::remove_assignment(StringView host_key, Optional
         state.assignments.remove(*index);
         return {};
     });
+}
+
+ErrorOr<void> ContainerRegistry::set_site_association(StringView site, ContainerId const& container, Optional<bool> includes_subdomains)
+{
+    auto host = parse_site(site);
+    if (!host.has_value())
+        return Error::from_string_literal("Site is not valid");
+    if (includes_subdomains == true && !site_can_include_subdomains(*host))
+        return Error::from_string_literal("Site cannot include subdomains");
+
+    return mutate([&](State& state) -> ErrorOr<void> {
+        if (!index_of(state, container).has_value() || state.pending_delete.contains_slow(container))
+            return Error::from_string_literal("Container does not exist");
+
+        // NB: The sites of a container that is being deleted no longer apply, so they do not count as associations.
+        state.assignments.remove_all_matching([&](auto const& assignment) { return is_assignment_of_site(assignment, *host) && state.pending_delete.contains_slow(assignment.container); });
+        apply_site_association(state.assignments, *host, container, includes_subdomains);
+        return {};
+    },
+        IfUnchanged::DoNothing);
+}
+
+ErrorOr<void> ContainerRegistry::remove_site_association(StringView site)
+{
+    auto host = parse_site(site);
+    if (!host.has_value())
+        return Error::from_string_literal("Site is not valid");
+
+    return mutate([&](State& state) -> ErrorOr<void> {
+        state.assignments.remove_all_matching([&](auto const& assignment) { return is_assignment_of_site(assignment, *host); });
+        return {};
+    },
+        IfUnchanged::DoNothing);
 }
 
 ErrorOr<void> ContainerRegistry::mark_pending_delete(ContainerId const& id)

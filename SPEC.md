@@ -383,7 +383,7 @@ T49|x|Temporary containers, deleted automatically when their last tab closes. Te
 T50|x|Wildcard and subdomain assignments per V12 (asked for in #6048): parse and match host_key, add in about:containers, name the covering rule in the URL-bar item. Test|V12,V14,I.site-assignment,I.webui,I.ui-qt
 T51|-|Sync containers and assignments. Dropped: there is no account system|-
 T54|x|Path prefix assignments per V12, after T50: `path` in model and JSON, match, set and remove by (host_key, path) over IPC, add in about:containers, name the covering rule in the URL-bar item. Test|V12,V14,I.site-assignment,I.hub-ipc,I.webui,I.ui-qt
-T56|.|Extensions, the rest of I.ext: `cookieStoreId` for `downloads.download`, and the site association API (setSiteAssociation, removeSiteAssociation, getSiteAssociation, querySiteAssociations, onSiteAssociationChanged). Test|I.ext,V12,V14,V21,V22,V26,V35
+T56|x|Extensions, the rest of I.ext: `cookieStoreId` for `downloads.download`, and the site association API (setSiteAssociation, removeSiteAssociation, getSiteAssociation, querySiteAssociations, onSiteAssociationChanged). Test|I.ext,V12,V14,V21,V22,V26,V35
 
 ## §B bugs
 

@@ -1980,8 +1980,8 @@ pub enum FfiDownloadsAnswerKind {
     Result,
     /// The call rejects with the message.
     Error,
-    /// The Hub starts the download of the JSON `{ "url", "filename" }`, the file name being null to name the file
-    /// after the URL, and the call resolves with its ID.
+    /// The Hub starts the download of the JSON `{ "url", "filename", "cookieStoreId", "allowHttpErrors" }`, the store
+    /// being null for the default one, and the call resolves with its ID.
     Start,
     Pause,
     Resume,
@@ -2026,7 +2026,7 @@ pub unsafe extern "C" fn web_extensions_extension_downloads_request(
                 serde_json::json!({
                     "url": request.url,
                     "filename": request.filename,
-                    "incognito": request.incognito,
+                    "cookieStoreId": request.cookie_store_id,
                     "allowHttpErrors": request.allow_http_errors,
                 })
                 .to_string(),
@@ -2043,20 +2043,22 @@ pub unsafe extern "C" fn web_extensions_extension_downloads_request(
     });
 }
 
-/// The extension started the download with the ID, which the Hub writes to `filename`, of `total_bytes` bytes, or of
-/// an unknown size if it is negative. Calls `on_json` with the JSON of the item, for downloads.onCreated, and
-/// `on_evicted` with the ID of each download that the extension no longer keeps.
+/// The extension started the download with the ID in the session of the cookie store, which the Hub writes to
+/// `filename`, of `total_bytes` bytes, or of an unknown size if it is negative. Calls `on_json` with the JSON of the
+/// item, for downloads.onCreated, and `on_evicted` with the ID of each download that the extension no longer keeps.
 ///
 /// # Safety
 /// `extension` must be live, the bytes must be lent for the call, and `on_json` and `on_evicted` must be safe to call
 /// with `ctx`.
 #[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn web_extensions_extension_downloads_created(
     extension: &mut FfiExtension,
     id: u64,
     url: FfiBytes,
     filename: FfiBytes,
     mime_type: FfiBytes,
+    cookie_store_id: FfiBytes,
     total_bytes: i64,
     private_session: u64,
     ctx: *mut c_void,
@@ -2065,11 +2067,12 @@ pub unsafe extern "C" fn web_extensions_extension_downloads_created(
 ) {
     abort_on_panic(|| {
         // SAFETY: The caller lends the bytes.
-        let (url, filename, mime_type) = unsafe {
+        let (url, filename, mime_type, cookie_store_id) = unsafe {
             (
                 url.to_string_lossy(),
                 filename.to_string_lossy(),
                 mime_type.to_string_lossy(),
+                cookie_store_id.to_string_lossy(),
             )
         };
         let total_bytes = u64::try_from(total_bytes).ok();
@@ -2079,6 +2082,7 @@ pub unsafe extern "C" fn web_extensions_extension_downloads_created(
             &url,
             &filename,
             &mime_type,
+            &cookie_store_id,
             total_bytes,
             private_session,
             alarms::now(),

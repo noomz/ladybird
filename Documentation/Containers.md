@@ -164,6 +164,19 @@ Proxies with a user name or password are refused, because `Containers.json` woul
 
 Extensions see tabs and data of containers as they see those of the default session, within the permissions they have. The private session stays hidden from them. Each container has a store ID, `firefox-container-<n>`, which follows from its `ContainerId`. `ExtensionCookieStores` converts between the two, and `ExtensionContainers` implements `contextualIdentities`.
 
+A download that an extension starts with a `cookieStoreId` belongs to that container and is sent its cookies. Without one, it belongs to the default session.
+
+Extensions with the `contextualIdentities` permission can also read and change site assignments, as site associations. An association has a host, a container and a flag for the subdomains of the host. `SiteAssociation` maps it to assignments:
+
+| Assignments of the host | Association |
+| --- | --- |
+| `example.com` | `example.com`, without subdomains |
+| `*.example.com` | `example.com`, with subdomains |
+| Both, to the same container | `example.com`, with subdomains |
+| Both, to different containers | One for each |
+
+An association cannot express a path, a port or an IPv6 address, so extensions neither see nor change such assignments. An assignment that an extension adds or moves to another container opens without the confirmation page.
+
 The background page of an extension runs in the default session. For messages and events between an extension and its content scripts, the default session and all containers therefore count as one group, which `Application::extensions_see()` tests for.
 
 ## Rules for changing the code

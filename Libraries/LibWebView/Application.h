@@ -63,6 +63,7 @@
 #include <LibWebView/ContainerConfirmation.h>
 #include <LibWebView/SessionKey.h>
 #include <LibWebView/SiteAssignment.h>
+#include <LibWebView/SiteAssociation.h>
 #include <LibWebView/DownloadStore.h>
 #include <LibWebView/ExternalURLHandler.h>
 #include <LibWebView/FileDownloader.h>
@@ -395,6 +396,8 @@ public:
     static Optional<SiteAssignment> assignment_for(URL::URL const&);
     static ErrorOr<void> set_assignment(StringView host_key, ContainerId const&, bool never_ask, Optional<String> const& path = {});
     static ErrorOr<void> remove_assignment(StringView host_key, Optional<String> const& path = {}, Optional<ContainerId> expected_container = {});
+    static ErrorOr<void> set_site_association(StringView site, ContainerId const&, Optional<bool> includes_subdomains);
+    static ErrorOr<void> remove_site_association(StringView site);
     // A containers file that could not be read is left alone, and nothing is changed until it is fixed.
     static bool containers_are_read_only();
     ContainerConfirmations& container_confirmations() { return m_container_confirmations; }
@@ -1082,8 +1085,9 @@ private:
     OwnPtr<ContainerSessions> m_container_sessions;
     // The containers whose views are being closed to remove them or to clear what they keep, until that is done.
     HashTable<ContainerId> m_containers_closing_views;
-    // The containers as extensions last heard of them, from which the next change tells what changed.
+    // The containers and their sites as extensions last heard of them, from which the next change tells what changed.
     Vector<Container> m_containers_known_to_extensions;
+    Vector<SiteAssociation> m_site_associations_known_to_extensions;
     ContainerConfirmations m_container_confirmations;
     struct WebContentExitWait {
         WeakPtr<BrowsingSession> session;

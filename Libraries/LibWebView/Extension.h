@@ -116,7 +116,8 @@ struct ExtensionDownloadsAnswer {
     enum class Kind : u8 {
         Result,
         Error,
-        // The Hub starts the download of the JSON { "url", "filename" }, and the call resolves with its ID.
+        // The Hub starts the download of the JSON { "url", "filename", "cookieStoreId" }, and the call resolves with its
+        // ID.
         Start,
         Pause,
         Resume,
@@ -537,10 +538,11 @@ public:
     ExtensionAPIAnswer cookies_set_result(StringView cookie_json, StringView stored_cookie_json) const;
     // `exists` says whether the file at the path is still there.
     ExtensionDownloadsAnswer handle_downloads_request(StringView function_name, StringView arguments_json, Function<bool(StringView path)> const& exists) const;
-    // The JSON of the item of a download that the extension started, for downloads.onCreated. Appends the IDs of the
-    // downloads that the extension no longer keeps to `evicted_ids`.
+    // The JSON of the item of a download that the extension started, for downloads.onCreated. The item keeps the ID of its
+    // cookie store even once the container is gone. Appends the IDs of the downloads that the extension no longer keeps to
+    // `evicted_ids`.
     // A private download gives the ID of its private session, which is never 0.
-    Optional<String> download_created(u64 id, StringView url, StringView path, StringView mime_type, Optional<u64> total_size, Optional<u64> private_session_id, Vector<u64>& evicted_ids) const;
+    Optional<String> download_created(u64 id, StringView url, StringView path, StringView mime_type, StringView cookie_store_id, Optional<u64> total_size, Optional<u64> private_session_id, Vector<u64>& evicted_ids) const;
     // Forgets the downloads of the private session with the ID, which ended, and gives their IDs.
     Vector<u64> forget_private_downloads(u64 private_session_id) const;
     enum class DownloadState : u8 {

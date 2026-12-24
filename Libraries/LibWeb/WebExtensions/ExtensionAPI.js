@@ -233,6 +233,7 @@
     const onContainerCreated = makeEvent();
     const onContainerUpdated = makeEvent();
     const onContainerRemoved = makeEvent();
+    const onSiteAssociationChanged = makeEvent();
     const onDownloadCreated = makeEvent();
     const onDownloadChanged = makeEvent();
     const onDownloadErased = makeEvent();
@@ -1712,6 +1713,10 @@
         }
         if (text === "contextualIdentities.onRemoved") {
             dispatchEvent(onContainerRemoved, JSONParse(json));
+            return;
+        }
+        if (text === "contextualIdentities.onSiteAssociationChanged") {
+            dispatchEvent(onSiteAssociationChanged, JSONParse(json));
             return;
         }
         if (text === "settings.onChange") {
@@ -4101,9 +4106,14 @@
                     "getSupportedIcons",
                     atMostArguments("contextualIdentities.getSupportedIcons", 0)
                 ),
+                setSiteAssociation: containersFunction("setSiteAssociation"),
+                removeSiteAssociation: containersFunction("removeSiteAssociation"),
+                getSiteAssociation: containersFunction("getSiteAssociation"),
+                querySiteAssociations: containersFunction("querySiteAssociations"),
                 onCreated: onContainerCreated.event,
                 onUpdated: onContainerUpdated.event,
                 onRemoved: onContainerRemoved.event,
+                onSiteAssociationChanged: onSiteAssociationChanged.event,
             };
         }
         // https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/downloads

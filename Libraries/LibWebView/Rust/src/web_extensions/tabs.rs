@@ -560,6 +560,31 @@ pub(super) fn optional_string<'a>(object: &'a Map<String, Value>, key: &str) -> 
     }
 }
 
+/// The ID of the cookie store that a call names for what it opens or starts, if it names one, which takes the cookies
+/// permission.
+// NB: The Hub knows the containers, and refuses the store of one that does not exist.
+pub(super) fn cookie_store_id_to_use(
+    object: &Map<String, Value>,
+    has_cookies_permission: bool,
+    private_browsing_allowed: bool,
+) -> Result<Option<String>, String> {
+    let Some(id) = optional_string(object, "cookieStoreId")? else {
+        return Ok(None);
+    };
+    let shown: String = id.chars().take(64).collect();
+    if !has_cookies_permission {
+        return Err(format!("No permission for cookieStoreId: {shown}"));
+    }
+    // NB: An extension that does not run in private windows has no window that the private store fits.
+    if id == PRIVATE_STORE_ID && !private_browsing_allowed {
+        return Err("Illegal to set private cookieStoreId in a non-private window".to_owned());
+    }
+    if id != DEFAULT_STORE_ID && id != PRIVATE_STORE_ID && !id.starts_with(CONTAINER_STORE_ID_PREFIX) {
+        return Err(format!("Illegal cookieStoreId: {shown}"));
+    }
+    Ok(Some(id.to_owned()))
+}
+
 /// The strings of the array in the object, if it has one.
 pub(super) fn optional_strings<'a>(object: &'a Map<String, Value>, key: &str) -> Result<Option<Vec<&'a str>>, String> {
     match object.get(key) {
@@ -1015,23 +1040,13 @@ impl TabAccess {
     }
 
     /// The ID of the cookie store that the properties of a new tab or window name, if they name one.
-    // NB: The Hub knows the containers and the window that a new tab goes to, so it refuses the store of a container that
-    //     does not exist, and one that does not fit the window of a tab.
+    // NB: The Hub knows the window that a new tab goes to, so it refuses a store that does not fit the window of a tab.
     pub(super) fn cookie_store_id(&self, object: &Map<String, Value>) -> Result<Option<String>, String> {
-        let Some(id) = optional_string(object, "cookieStoreId")?.filter(|id| !id.is_empty()) else {
+        // NB: As in other browsers, an empty ID names no store here. For a download it is an error.
+        if object.get("cookieStoreId").and_then(Value::as_str) == Some("") {
             return Ok(None);
-        };
-        let shown: String = id.chars().take(64).collect();
-        if !self.has_cookies_permission {
-            return Err(format!("No permission for cookieStoreId: {shown}"));
         }
-        if id == PRIVATE_STORE_ID && !self.private_browsing_allowed {
-            return Err("Extension disallowed access to the private cookies storeId.".to_owned());
-        }
-        if id != DEFAULT_STORE_ID && id != PRIVATE_STORE_ID && !id.starts_with(CONTAINER_STORE_ID_PREFIX) {
-            return Err(format!("Illegal cookieStoreId: {shown}"));
-        }
-        Ok(Some(id.to_owned()))
+        cookie_store_id_to_use(object, self.has_cookies_permission, self.private_browsing_allowed)
     }
 
     /// Fails if a tab with the cookie store, if one is named, cannot be in a window that is as private as given.
