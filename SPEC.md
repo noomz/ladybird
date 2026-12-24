@@ -1,204 +1,371 @@
-# SPEC — Ladybird containers (port of Firefox Multi-Account Containers)
+# SPEC: Ladybird containers (port of Firefox Multi-Account Containers)
 
-Ref: LadybirdBrowser/ladybird#6048. Encoding: FORMAT.md.
+Reference: LadybirdBrowser/ladybird#6048.
+
+## How to maintain this file
+
+The file has six sections, all required and in a fixed order: goal (§G, 1 to 3 short lines), constraints (§C: stack, upstream rules, non-goals), interfaces (§I), invariants (§V), tasks (§T) and bugs (§B). Write entries in plain English, with identifiers, paths and commands in code font. Refer to an entry as `V3` or `§V.3`, `T4` or `§T.4`, `B2` or `§B.2`, and `I.session-key`.
+
+- **IDs are permanent.** Give a new entry the number after the highest one used. Never reuse or renumber an ID. If you drop an entry, keep its ID and mark it as dropped.
+- **Interfaces** have the form `- I.<slug>: <what it is and its shape>`. The slug is lowercase, with `-` between words.
+- **Invariants are testable.** Each one states behavior that a test can observe, and where it is checked. Say what must happen rather than what must not, where you can. You may name the test as `[test: <name or command>]`.
+- **Tasks are rows of `id|status|task|cites`.** They have no leading or trailing pipes. Each phase is a block with a heading `### P<n> <name>` and this header. The status is `.` for to do, `~` for in progress, `x` for done, or `-` for dropped. Rows are in execution order. A task is one short unit of work that ends in a passing check. Its cites are the §V and §I entries that it depends on, separated by commas, or `-` for none.
+- **Bugs are rows of `id|date|cause|fix`.** Only append to this table. The date is `YYYY-MM-DD`. The cause is the root cause in a few sentences at most. The fix is the invariant that now covers the bug, or `-` and a short note.
+- **Open questions** start with "Open question:" and need an answer from the user.
+
+To change a rule, edit it here before you change the code, and commit it alone as `amend §V.<n>: <what changed>`.
+
+To do a task:
+
+1. Take the first row with status `.` and read the entries that it cites.
+2. If the task needs a rule that is missing or wrong, change the rule first.
+3. Set the status to `~`, write the tests and the code, and run the tests.
+4. Set the status to `x` once the check passes. Change nothing else in this file.
+5. Commit as `T<n>: <task>` and name the cited invariants.
+
+To record a bug, find the root cause, add a §B row, and add or amend the invariant that would have caught it.
+
+To check the code against this file, go through §V and §I. For each entry, find its test and the code that it names, and report each difference. Then decide whether the code or the entry is wrong.
 
 ## §G goal
 
-Ladybird fork: per-tab containers = named, colored, persistent isolated BrowsingSessions. mix accounts of same site in one window. feature parity w/ Firefox Multi-Account Containers (MUST + SHOULD), LATER items staged.
+This is a Ladybird fork with containers for each tab. A container is a named, colored, persistent and isolated BrowsingSession. A user can mix accounts of the same site in one window. The goal is feature parity with Firefox Multi-Account Containers for MUST and SHOULD items. LATER items are staged.
 
 ## §C constraints
 
-- fork, ⊥ upstream PR: upstream accepts no PRs from non-maintainers (CONTRIBUTING.md:3-4). branch `containers`. rebase on upstream `master` often. design may be shared on #6048 / Discord.
-- rebase-friendly: new code in new files (`Libraries/LibWebView/Container*.{h,cpp}`, `Libraries/LibWebView/WebUI/ContainersUI.cpp`, `UI/Qt/Container*.{h,cpp}`). hot files (`Libraries/LibWebView/Application.cpp`, `UI/Qt/TabBar.cpp`, each >250 KiB) → narrow seams only.
-- seam = existing `WebView::BrowsingSession` (`Libraries/LibWebView/BrowsingSession.h`). already owns cookie, WebStorage, IndexedDB, blob, OPFS, HSTS, SW, SW cache, permissions, cert exceptions. container = persistent BrowsingSession. ⊥ new isolation keys inside LibWeb unless T13 audit (is_private compares + LibWeb/LibWebView global registries) finds a registry a session cannot cover → spec amend first.
-- "No Container" = existing ordinary session, existing `Ladybird` DB + paths. ⊥ migration for current profiles.
-- RequestServer + ImageDecoder already per (session, site) → sockets, DNS, conn pools isolated free (Documentation/ProcessArchitecture.md:32-33).
-- UI = `UI/Qt` only (serves Linux + macOS). ⊥ separate AppKit UI.
-- shared across containers (= Firefox): history (HistoryStore), bookmarks, favicons (FaviconStore), download list (DownloadStore), Settings.json, autocomplete, per-host zoom + force-dark (`Settings.cpp:1349-1404`).
-- extensions: see container tabs, cookies, requests, documents as those of default session, each labelled w/ its store (I.ext), within permissions they already have (= Firefox; user decision 2026-12-23). private session stays hidden.
-- shared-profile mode (`might_share_profile`, `Application.cpp:2782`): container IndexedDB + SW stores memory-only, = default.
-- isolated per container (deliberate ≠ Firefox, Firefox shares HSTS per old wiki — unverified ?): HSTS, permissions, cert exceptions. reason: BrowsingSession already isolates them; sharing = cross-container tracking vector.
-- sync dropped: Ladybird has no account/sync system (rg Libraries/LibWebView UI Services, 2026-12-17).
-- private windows: containers off (= Firefox).
-- style: Documentation/CodingStyle.md, AK types, `NB:` comments. strings: CONTRIBUTING.md human language policy (American English, no contractions).
-- build/test cmds (T1 + T2 green; first build compiles vcpkg deps, slow):
-  - build: `Meta/ladybird.py build`
+- This is a fork. Never open an upstream PR. Upstream accepts no PRs from non-maintainers (CONTRIBUTING.md:3-4). The branch is `containers`. Rebase it on upstream `master` often. The design may be shared on #6048 or Discord.
+- Keep the fork easy to rebase. New code goes in new files (`Libraries/LibWebView/Container*.{h,cpp}`, `Libraries/LibWebView/WebUI/ContainersUI.cpp`, `UI/Qt/Container*.{h,cpp}`). Make only narrow changes in the hot files (`Libraries/LibWebView/Application.cpp`, `UI/Qt/TabBar.cpp`, each over 250 KiB).
+- Containers build on the existing `WebView::BrowsingSession` (`Libraries/LibWebView/BrowsingSession.h`). It already owns cookies, WebStorage, IndexedDB, blobs, OPFS, HSTS, service workers, the service worker cache, permissions and certificate exceptions. A container is a persistent BrowsingSession. Add no new isolation keys inside LibWeb, unless the T13 audit (`is_private` comparisons and the global registries of LibWeb and LibWebView) finds a registry that a session cannot cover. In that case, amend this spec first.
+- "No Container" is the existing ordinary session, with the existing `Ladybird` database and paths. Do not migrate current profiles.
+- RequestServer and ImageDecoder already run per (session, site), so sockets, DNS and connection pools are isolated without more work (Documentation/ProcessArchitecture.md:32-33).
+- The UI is `UI/Qt` only, which serves Linux and macOS. Do not add a separate AppKit UI.
+- Containers share these, as in Firefox: history (HistoryStore), bookmarks, favicons (FaviconStore), the download list (DownloadStore), Settings.json, autocomplete, and per-host zoom and force-dark (`Settings.cpp:1349-1404`).
+- Extensions see the tabs, cookies, requests and documents of containers as they see those of the default session, each labelled with its store (I.ext), within the permissions they already have. Firefox does the same (user decision 2026-12-23). The private session stays hidden.
+- In shared-profile mode (`might_share_profile`, `Application.cpp:2782`), the IndexedDB and service worker stores of containers are memory-only, as they are for the default session.
+- HSTS, permissions and certificate exceptions are isolated per container. This differs from Firefox on purpose. BrowsingSession already isolates them, and sharing them would let a site track the user across containers. Open question: an old wiki says that Firefox shares HSTS, which is unverified.
+- Sync is dropped. Ladybird has no account or sync system (rg Libraries/LibWebView UI Services, 2026-12-17).
+- Containers are off in private windows, as in Firefox.
+- Code style: Documentation/CodingStyle.md, AK types, `NB:` comments. Strings follow the human language policy in CONTRIBUTING.md (American English, no contractions).
+- Build and test commands (T1 and T2 are green, and the first build is slow because it compiles the vcpkg dependencies):
+  - Build: `Meta/ladybird.py build`
   - LibWebView tests: `Meta/ladybird.py test TestLibWebView`
   - Qt UI tests: `Meta/ladybird.py test TestUIQt`
-  - rust: `Meta/ladybird.py test RustWorkspace` (ctest names RustWorkspace + RustWasmEngine; ⊥ libwebview_rust)
-  - full: `Meta/ladybird.py test`
-  - ! run tests via `Meta/ladybird.py test`, ⊥ raw ctest: raw ctest lacks `LADYBIRD_SOURCE_DIR` → Wasm fails. LibWebAccessibilityBridgeMacLayer1 skips w/o PyObjC.
-  - baseline (T2): 122 pass, 1 skip, 0 fail (.planning/baseline.md).
-- test templates: `Tests/LibWebView/TestRequestServerClientSessions.cpp` (HeadlessApplication), `TestCookieJar.cpp`, `TestStorageJar.cpp`, `TestRequestServerDiskCaches.cpp`, `Tests/UI/Qt/TestNewPrivateWindow.cpp`, `TestSessionStore.cpp`, `TestTabBar.cpp`.
-- test names cite invariant: `TEST_CASE(v2_cookie_isolated_between_containers)`.
+  - Rust tests: `Meta/ladybird.py test RustWorkspace` (the ctest names are RustWorkspace and RustWasmEngine, not libwebview_rust)
+  - All tests: `Meta/ladybird.py test`
+  - Always run tests through `Meta/ladybird.py test`, never through raw ctest. Raw ctest lacks `LADYBIRD_SOURCE_DIR`, so Wasm fails. LibWebAccessibilityBridgeMacLayer1 is skipped without PyObjC.
+  - Baseline (T2): 122 pass, 1 skip, 0 fail (.planning/baseline.md).
+- Use these tests as templates: `Tests/LibWebView/TestRequestServerClientSessions.cpp` (HeadlessApplication), `TestCookieJar.cpp`, `TestStorageJar.cpp`, `TestRequestServerDiskCaches.cpp`, `Tests/UI/Qt/TestNewPrivateWindow.cpp`, `TestSessionStore.cpp`, `TestTabBar.cpp`.
+- Test names cite the invariant: `TEST_CASE(v2_cookie_isolated_between_containers)`.
 
 ## §I interfaces
 
 - I.container-model: `WebView::Container { ContainerId id; String name; ContainerColor color; ContainerIcon icon; bool is_isolated; Optional<HTTP::Proxy> proxy; }`
-  - `ContainerId`: distinct type over UUID string. stable across restart.
-  - `ContainerColor`: blue, turquoise, green, yellow, orange, red, pink, purple, toolbar (MDN contextualIdentities palette).
-  - `ContainerIcon`: fingerprint, briefcase, dollar, cart, circle, gift, vacation, food, fruit, pet, tree, chill, fence.
-  - `proxy` (T45): JSON string `<scheme>://<host>:<port>`, scheme ∈ http, https, socks4, socks4a, socks5, socks5h. optional on read (missing → browser-wide proxy config; older files stay valid), written iff set. rules in V31.
-  - seed on first run: Personal(blue,fingerprint), Work(orange,briefcase), Banking(green,dollar), Shopping(pink,cart).
-- I.containers-json: `<config>/Containers.json` — `{ "version": 1, "containers": [Container…] (`proxy` optional, T45), "assignments": [SiteAssignment…], "pending_delete": [ContainerId…], "pending_clear": [ContainerId…] }`. lock file `Containers.json.lock`. array order = UI order. `pending_clear` optional on read (missing → empty; files from before T19 stay valid), always written.
-- I.site-assignment: `SiteAssignment { String host_key; Optional<String> path; ContainerId container; bool never_ask; }`. identity = (host_key, path): 1 host may have several rules → different containers. `path` lands w/ T54, optional on read (missing → whole host; older files stay valid). never_ask=true → open in assigned container w/o confirm page (= Firefox neverAsk); false → confirm page. "stay" choice ⊥ persisted. host_key = lowercase IDNA host (IPv6 in brackets), + `:port` iff port ≠ default for scheme (http 80, https 443). may start w/ `*.` = wildcard, rules in V12 (T50).
-- I.container-dir: `<data>/Containers/<id>/` → `Ladybird.db`, `FileSystem/`, `ServiceWorkers/`, `Cache/`, `Permissions.json`.
-- I.session-key: `WebView::SessionKey = Variant<DefaultSession, PrivateSession, ContainerId>`. replaces `IsPrivate` wherever a session is chosen. `IsPrivate` stays as derived query.
-- I.app-api: `Application` → `containers()`, `create_container`, `update_container`, `remove_container` (→ Promise<RemoveContainerResult{Removed,Deferred}>; error: unknown id, open view, read-only registry), `clear_container_data`, `session_for(SessionKey)`, `assignment_for(URL)`, `set_assignment`, `remove_assignment`. change notifications to UI.
-- I.hub-ipc: `Services/Hub/HubServer.ipc` NewViewRequest + `HubClient.ipc` `app_open_*` carry SessionKey. container registry list/CRUD/change msgs UI↔Hub.
-- I.webui: `about:containers` page (`Base/res/ladybird/about-pages/containers.html`) + `ContainersUI` handlers, pattern = `WebUI/SettingsUI.cpp` register_interfaces. container editor has Proxy field (T45): empty → browser-wide config; saved value shown in canonical form. checkbox "choose a container for each new tab" (V33), hidden in private page.
-- I.confirm-page: `about:container-confirm?token=<t>`. token = single-use, opaque, bound to (view, session, target URL), held in Application; ⊥ raw URL in page URL. → open in assigned / stay in current / open w/o container; checkbox remember → never_ask for exact host of target URL only: exact-host rule won → set its never_ask; wildcard rule won → ⊥ change it, add rule w/ exact host_key of target URL (same container, same path if any), never_ask=true → other subdomains still ask. [test: v12_v24_remembering_holds_for_that_host_only] stay / w/o container → view that loads target remembers (exact host_key of target URL, assigned container) in memory, also when wildcard or path rule matched: later loads there ⊥ ask again; ⊥ persisted, ⊥ suppress never_ask reopen.
-- I.ui-qt: File ▸ New Container Tab ▸; long-press/right-click new-tab button → container menu, plain click too if setting on (V33); link ctx menu Open Link in New Container Tab ▸; tab ctx menu Reopen in Container ▸; URL-bar container label + "Always open this site in…" (toggles exact whole-host rule only; winning rule for page = wildcard or path → this container: item checked + disabled, text names rule, "Opens in Work: github.com/opendream"; edit such rules in about:containers); Ctrl+Shift+1…9,0 → new tab in container n; tab color line; container tab ctx menu Hide <name> Tabs, Move <name> Tabs to New Window (T44); New Container Tab menu lists Show Hidden <name> Tabs (n) below containers (T42), then Sort Tabs by Container (T43).
-- I.sessions-db: `UI/Qt/SessionStore` Sessions DB: tab row gains nullable `container_id`; `RestoredSessionTab.container_id: Optional<ContainerId>`.
-- I.hidden-tabs: `UI/Qt/HiddenContainerTabs`: rows (container_id, url, pinned) in order of hiding, in Sessions DB under own store name `HiddenContainerTabs` (own version count ⊥ collides w/ upstream `Sessions` versions). SessionStore ⊥ persistent → memory only.
-- I.download: `WebView::Download` carries SessionKey; `FileDownloader` resolves RequestServer by session, ⊥ IsPrivate (`FileDownloader.cpp:252,641`, `.h:66,104-132`).
-  - DownloadStore (default DB, upstream schema) persists + restores DefaultSession downloads only. container + private downloads ⊥ persisted. reason: `container_id` column = fork-owned DownloadStore schema v5 → collides w/ upstream v5 on rebase (§C), upstream build vetoes profile (V13). → paused/in-progress container download ⊥ survives restart; its temp file swept as orphan. LATER: fork-owned side table or file keyed by download id.
-- I.ext: WebExtension `contextualIdentities` + `cookieStoreId` (`Libraries/LibWebView/Rust/src/web_extensions/`), semantics = Firefox `ext-contextualIdentities.js`, `ext-cookies.js`, `ext-tabs-base.js`.
-  - store id: default `firefox-default`, private `firefox-private`, container `firefox-container-<n>`, n = first 48 bits of ContainerId UUID as decimal (all random in v4, exact in a JS number) → stable across restart, ⊥ field in Containers.json. resolve = scan `Application::containers()`.
-  - `contextualIdentities` (own permission, no prompt): get, query, getSupportedColors, getSupportedIcons, create, update, move, remove, onCreated, onUpdated, onRemoved. remove deletes container + its data w/o asking user (= Firefox; user decision 2026-12-24). identity = name, icon, iconUrl, color, colorCode, cookieStoreId.
-  - `cookies.*`: `storeId` picks jar, missing → default store. `getAllCookieStores` = stores of open tabs w/ their tab ids. `onChanged` ∀ non-private store.
-  - `tabs.Tab.cookieStoreId` real; `tabs.query` filters by it (string or list); `tabs.create` + `windows.create` open in it, ! `cookies` permission. `tabs.duplicate` keeps store.
-  - `contentScripts.register` + `userScripts.register`: `cookieStoreId` (string or list) limits script to those stores; unknown store → error. webRequest details + `sessions.getRecentlyClosed` tabs carry `cookieStoreId`. extension popup of container tab = default session (= background page).
-  - `cookieStoreId` for `downloads.download`, site association API: T56. until then store named for download → error, ⊥ ignored.
+  - `ContainerId` is a distinct type over a UUID string. It is stable across restarts.
+  - `ContainerColor` is one of blue, turquoise, green, yellow, orange, red, pink, purple, toolbar (the MDN contextualIdentities palette).
+  - `ContainerIcon` is one of fingerprint, briefcase, dollar, cart, circle, gift, vacation, food, fruit, pet, tree, chill, fence.
+  - `proxy` (T45) is the JSON string `<scheme>://<host>:<port>`. The scheme is http, https, socks4, socks4a, socks5 or socks5h. The field is optional on read. If it is missing, the browser-wide proxy configuration applies, so older files stay valid. It is written only if it is set. V31 has the rules.
+  - The first run seeds Personal (blue, fingerprint), Work (orange, briefcase), Banking (green, dollar) and Shopping (pink, cart).
+- I.containers-json: `<config>/Containers.json` holds `{ "version": 1, "containers": [Container…], "assignments": [SiteAssignment…], "pending_delete": [ContainerId…], "pending_clear": [ContainerId…] }`. The `proxy` of a container is optional (T45). The lock file is `Containers.json.lock`. The array order is the UI order. `pending_clear` is optional on read and always written. If it is missing, it is empty, so files from before T19 stay valid.
+- I.site-assignment: `SiteAssignment { String host_key; Optional<String> path; ContainerId container; bool never_ask; }`
+  - (host_key, path) identifies an assignment, so one host may have several rules that lead to different containers.
+  - `path` (T54) is optional on read. If it is missing, the rule covers the whole host, so older files stay valid.
+  - If `never_ask` is true, the site opens in the assigned container without the confirm page (neverAsk in Firefox). If it is false, the confirm page shows. The choice to stay is not persisted.
+  - `host_key` is the lowercase IDNA host, with IPv6 in brackets. `:port` follows only if the port is not the default of the scheme (http 80, https 443). It may start with `*.`, which makes it a wildcard (T50). V12 has the rules.
+- I.container-dir: `<data>/Containers/<id>/` holds `Ladybird.db`, `FileSystem/`, `ServiceWorkers/`, `Cache/` and `Permissions.json`.
+- I.session-key: `WebView::SessionKey = Variant<DefaultSession, PrivateSession, ContainerId>`. It replaces `IsPrivate` wherever code chooses a session. `IsPrivate` stays as a derived query.
+- I.app-api: `Application` has `containers()`, `create_container`, `update_container`, `remove_container`, `clear_container_data`, `session_for(SessionKey)`, `assignment_for(URL)`, `set_assignment` and `remove_assignment`. `remove_container` returns `Promise<RemoveContainerResult{Removed,Deferred}>`. It gives an error for an unknown ID, an open view or a read-only registry. The UI is notified of changes.
+- I.hub-ipc: NewViewRequest in `Services/Hub/HubServer.ipc` and `app_open_*` in `HubClient.ipc` carry a SessionKey. Messages between UI and Hub list, create, update and delete containers, and report changes to the registry.
+- I.webui: the `about:containers` page (`Base/res/ladybird/about-pages/containers.html`) and the `ContainersUI` handlers follow the register_interfaces pattern of `WebUI/SettingsUI.cpp`. The container editor has a Proxy field (T45). If the field is empty, the browser-wide configuration applies. A saved value is shown in its canonical form. The page has a checkbox "choose a container for each new tab" (V33), which is hidden in a private page.
+- I.confirm-page: `about:container-confirm?token=<t>`
+  - The token is single-use and opaque. It is bound to (view, session, target URL) and held in Application. The page URL never contains the raw target URL.
+  - The choices are to open in the assigned container, to stay in the current one, or to open without a container.
+  - The "remember" checkbox sets never_ask for the exact host of the target URL only. If an exact-host rule won, its never_ask is set. If a wildcard rule won, that rule does not change. Instead, a rule is added with the exact host_key of the target URL, the same container, the same path if there is one, and never_ask=true. Other subdomains still ask. [test: v12_v24_remembering_holds_for_that_host_only]
+  - After "stay" or "without a container", the view that loads the target remembers (exact host_key of the target URL, assigned container) in memory, also when a wildcard or path rule matched. Later loads there do not ask again. This is not persisted, and it does not suppress a never_ask reopen.
+- I.ui-qt: the Qt UI has these entry points.
+  - **File > New Container Tab** is a submenu.
+  - A long press or right-click on the new-tab button shows the container menu. A plain click does too if the setting is on (V33).
+  - The link context menu has **Open Link in New Container Tab**, and the tab context menu has **Reopen in Container**. Both are submenus.
+  - The URL bar has a container label and "Always open this site in…". This item toggles only the exact whole-host rule. If the winning rule for the page is a wildcard or path rule to this container, the item is checked and disabled, and its text names the rule, as in "Opens in Work: github.com/opendream". Such rules are edited in about:containers.
+  - Ctrl+Shift+1…9,0 opens a new tab in container n.
+  - Container tabs have a color line.
+  - The context menu of a container tab has `Hide <name> Tabs` and `Move <name> Tabs to New Window` (T44).
+  - The New Container Tab menu lists `Show Hidden <name> Tabs (n)` below the containers (T42), then **Sort Tabs by Container** (T43).
+- I.sessions-db: in the Sessions database of `UI/Qt/SessionStore`, the tab row gains a nullable `container_id`. The restored tab has `RestoredSessionTab.container_id: Optional<ContainerId>`.
+- I.hidden-tabs: `UI/Qt/HiddenContainerTabs` keeps rows of (container_id, url, pinned) in the order of hiding. They are in the Sessions database under a store name of their own, `HiddenContainerTabs`, so its version count does not collide with the upstream `Sessions` versions. If the SessionStore is not persistent, the rows are in memory only.
+- I.download: `WebView::Download` carries a SessionKey. `FileDownloader` finds the RequestServer by session, not by IsPrivate (`FileDownloader.cpp:252,641`, `.h:66,104-132`).
+  - DownloadStore (default database, upstream schema) persists and restores downloads of DefaultSession only. Container and private downloads are not persisted. A `container_id` column would need a DownloadStore schema v5 owned by the fork. It would collide with an upstream v5 on rebase (§C), and an upstream build would veto the profile (V13).
+  - As a result, a paused or in-progress container download does not survive a restart, and its temporary file is swept as an orphan. LATER: a side table or file owned by the fork and keyed by download ID.
+- I.ext: WebExtension `contextualIdentities` and `cookieStoreId` (`Libraries/LibWebView/Rust/src/web_extensions/`) behave as in `ext-contextualIdentities.js`, `ext-cookies.js` and `ext-tabs-base.js` of Firefox.
+  - The store ID is `firefox-default` for the default session, `firefox-private` for the private one, and `firefox-container-<n>` for a container. Here n is the first 48 bits of the ContainerId UUID as a decimal number. These bits are all random in v4 and exact in a JS number. The ID is therefore stable across restarts and needs no field in Containers.json. To resolve an ID, scan `Application::containers()`.
+  - `contextualIdentities` has its own permission, which shows no prompt. It has get, query, getSupportedColors, getSupportedIcons, create, update, move, remove, onCreated, onUpdated and onRemoved. remove deletes the container and its data without asking the user, as in Firefox (user decision 2026-12-24). An identity has name, icon, iconUrl, color, colorCode and cookieStoreId.
+  - In `cookies.*`, `storeId` picks the cookie jar, and a missing one means the default store. `getAllCookieStores` returns the stores of open tabs with their tab IDs. `onChanged` covers every store that is not private.
+  - `tabs.Tab.cookieStoreId` is the real store. `tabs.query` filters by it (a string or a list). `tabs.create` and `windows.create` open in it, and require the `cookies` permission for this. `tabs.duplicate` keeps the store.
+  - In `contentScripts.register` and `userScripts.register`, `cookieStoreId` (a string or a list) limits the script to those stores. An unknown store gives an error. webRequest details and `sessions.getRecentlyClosed` tabs carry `cookieStoreId`. The extension popup of a container tab runs in the default session, as the background page does.
+  - `cookieStoreId` for `downloads.download` and the site association API are T56. Until then, naming a store for a download gives an error and is never ignored.
 
 ## §V invariants
 
-V1: ∀ container → all session-owned on-disk state (stores of BrowsingSession, not §C shared list) under `<data>/Containers/<id>/` (DB, FileSystem, ServiceWorkers, Cache, Permissions.json). container session ⊥ writes default `Ladybird` DB. [test: v1_container_state_under_container_dir]
-V2: cookie, cookie-change notice, localStorage, sessionStorage, IndexedDB, OPFS, SW, Cache API, HSTS, permission, cert exception, BroadcastChannel message set/sent in session A ⊥ visible in session B, ∀ A≠B ∈ {default, private, each container}. [test: TestContainerIsolation — each kind: same-session positive control (sessionStorage: same top-level traversable), pairwise negative; persistent kinds in default + containers also checked after restart; private + sessionStorage + messages ⊥ restart check]
-V3: private session → no disk cache (unchanged, `RequestServerManager.cpp:165`), ⊥ persistent private write. ∀ other RequestServer instance → cache path derived from (SessionKey, site), incl no-site `browser_instance` + its fallbacks (`RequestServerManager.cpp:105,124,151`). 2 sessions → distinct paths. container cache ∈ container dir. keep/sweep logic (`:165,321,471`) keyed by session, ⊥ IsPrivate. [test: TestRequestServerDiskCaches v3_*]
-V4: spare WebContent process ! default session only. container or private tab ⊥ takes spare. [test: v4_container_tab_skips_spare]
-V5: ∀ view → `&view.session() == &client.session()` (identity, not just privacy). VERIFY beside privacy check `ViewImplementation.cpp:4214`. [test: v5_container_popup_passes_session_verify]
-V6: new view from page or app (window.open, target=_blank, open link in new tab/window, child frame process, Hub `initial_state_for_related_view`, notification click, `open_blank_new_tab` from container tab) ! same SessionKey as opener/parent/source, unless a higher V24 rule picks another. child frames + popups w/ opener: always same (⊥ V24 override). [test: v6_*]
-V7: process + peer lookup keyed by session, ⊥ IsPrivate alone: `WebContentClient::process_hosting_extension`, BroadcastChannel/worker filters (`WorkerAgentManager.cpp:604,612`). [test: v7_*]
-V8: ContainerId generated once, stable across restart. deleted id ⊥ reused.
-V9: remove container → order: UI closes its tabs (one stays open → error, ⊥ mark) → add id to `pending_delete` + persist (under V14 lock) → end session workers w/o owners → wait (bounded) ∀ WebContent proc of session exited → clear + retire session RequestServers → `IndexedDBRegistry::remove_session` → drop session → delete dir → drop assignments + container entry + pending_delete id → persist. ⊥ any process reopens a file under removed dir. shared-profile mode → mark id in `pending_delete`, delete dir on next start w/ exclusive profile. restore + `session_for` reject ids ∈ pending_delete. `Application::containers()` ⊥ lists ids ∈ pending_delete (UI shows removed at once; Deferred → UI says finishes next start). ImageDecoder procs ⊥ ended by removal: each ends w/ its last client proc. removed session ! freed (⊥ ref left holding its DB) before dir delete; after its views close: removal waits (bounded) ∀ WebContent proc of session exited (closed tab's proc exits async; its client holds session until then); bound hit ∧ session still held → result Deferred (dir delete next exclusive start), ⊥ error [test: v9_remove_container_after_its_tab_with_a_page_closes]; dormant cache entries under dir dropped. idempotent: startup sweep (holds `Containers.json.lock` across re-read, classify, delete) deletes `<data>/Containers/<id>/` ∀ id ∉ containers ∪ id ∈ pending_delete — runs only after Containers.json loaded + parsed OK; missing or malformed file → ⊥ sweep, ⊥ delete. sweep re-read finds no file → abort, ⊥ fall back to in-memory state. non-UUID entries in `<data>/Containers/` ⊥ touched. missing file ∧ `<data>/Containers/` has UUID-named dirs → recovery under lock in load, before seed: rebuild entries from those dirs (sorted by id) ("Recovered 1"…), keep ids, persist, ⊥ seed. [test: v9_*, v9_malformed_registry_never_sweeps]
-V10: private window → ⊥ container menus, ⊥ container sessions, ⊥ assignment redirects.
-V11: change container of page = open URL in new view on target session + close old. ⊥ move live page, process, or history across sessions.
-V12: assignment match on host of top-level navigation URL: exact host_key, or wildcard `*.<base>` = base itself + every subdomain at any depth, on label boundary (`*.example.com` ⊥ matches `badexample.com`). port ! equal, as for exact. most specific wins: exact > longest base. wildcard base ! domain w/ registrable domain (public suffix list): `*.com`, `*.co.uk`, `*.github.io`, IP → rejected on add. stored wildcard whose base later becomes public suffix → ⊥ matches, ⊥ malformed registry (V14). `*` only as whole first label, ⊥ regex. optional path prefix (T54): `github.com/opendream` matches `/opendream` + `/opendream/…`, whole segments only (⊥ `/opendream-labs`), case-sensitive, query + fragment ignored; trailing `/` dropped on store, `/` alone = no path. order: host specificity first, then longest path, then no path. path rule acts on navigations that load a document; same-document URL change (pushState, fragment) ⊥ reopen. tab in container C ∧ C has path rule on target host (same port) ∧ target matches no path rule → stay in C, beats whole-host + wildcard assignment + isolate mode (V24). reason: sign-in pages (`github.com/login`) lie outside path. [test: v12_path_container_keeps_rest_of_its_host] reopen only GET/HEAD navigations; POST, 307/308 w/ body → stay in current session, ⊥ body replayed across sessions. ⊥ subframes, ⊥ non-http(s). [test: v12_*; wildcard part lands w/ T50, path part w/ T54]
-V13: default session disk layout + behavior unchanged. existing profile opens, all pre-existing tests green.
-V14: Containers.json mutation = take `Containers.json.lock` → re-read → apply → write temp → rename → release. 2 instances, 1 profile ⊥ lost update. parse at boundary: malformed → log, keep file untouched, run w/ seed in memory read-only (⊥ persist, ⊥ sweep, container CRUD disabled until fixed), ⊥ crash. read-only seed ids fresh each run → their sessions ! memory-only (= private-style stores, ⊥ `<data>/Containers/<id>/` created, ⊥ disk write); else next good start sweeps that data. [test: v14_read_only_registry_sessions_touch_no_disk]
-V15: `clear_container_data(id)`: id unknown or ∈ pending_delete → error. open view (tab) of that container → error, ⊥ clear (UI closes its tabs first: T25, T35). else terminate writers: session workers w/o owners removed, session RequestServers clear own disk cache then retired → wipe in place, session object kept (V5 identity, ⊥ second session per id): cookies, localStorage, IndexedDB, OPFS, SW registrations + Cache API, HSTS, permission decisions (+ Permissions.json), cert exceptions + rejections, dormant disk cache dirs of session. dormant container: dir exists → load session + wipe (= V19); no dir ∧ no live session → no-op, ⊥ create dir. shared-profile mode → add id to `pending_clear` (V14 lock), ⊥ wipe now, result Deferred, UI says so; next exclusive start, before any container session loads: under lock re-read → delete `<data>/Containers/<id>/` ∀ id ∈ pending_clear ∩ containers ∖ pending_delete → empty pending_clear → persist; malformed registry → ⊥ (= V9 sweep guard). read-only registry → session memory-only → wipe in place, ⊥ pending_clear. container entry + assignments kept. remove container (T20) drops id from pending_clear. [test: v15_*]
-V16: redirect guard keyed by navigation chain id (carried across V11 reopen), ⊥ by view. chain: ≤ 1 reopen per target container, ≤ 5 reopens total; then stay. [test: v16_redirect_loop_bounded]
-V17: ∀ container tab → tab color line + URL-bar label w/ name + icon. default tab → none.
-V18: restore: container tab → reopens in same container. its load then follows V24 as any other: site assigned elsewhere → reopen or confirm page (V20); isolated container ∧ unassigned site → default. container gone or ∈ pending_delete → tab dropped, ⊥ reopened in other session.
-V19: ∀ code looping "default + private" sessions → iterate ∀ live sessions incl containers: site-data part of `clear_browsing_data`, forgotten-extension site clear (`clear_site_data_of_forgotten_extensions` + `clear_cache_of_site` per session), permission expiry (schedule + `run_expiry`). `clear_browsing_data` site data + size estimate (`estimate_browsing_data_size_accessed_since`) also cover dormant containers: id ∈ containers, ∉ pending_delete, `<data>/Containers/<id>/` exists → load its session, ⊥ create dir (= RequestServerManager `clear_cache` already reaching dormant container caches). size estimate ⊥ private session (unchanged). global permission defaults (`update_permission_defaults` → `set_global_default`) + OS geolocation denial (`set_os_denies_geolocation`) → ∀ live container session, at creation + on each change (private session follows default via ordinary link, unchanged). SettingsUI site-permission views stay default session only (= "No Container"); container site permissions → about:containers (T35). DevTools `Application::clear_storage` already per `view.session()`. [test: v19_container_session_follows_global_permission_defaults, v19_clear_browsing_data_reaches_container_sessions, v19_permission_expiry_runs_in_container_sessions]
-V20: assigned-site reopen: confirm page URL ⊥ in history (HistoryStore, saved tab snapshot + saved tab URL: target URL instead). restored tab w/ assigned entry → asks again w/ new token, history length kept. [test: v20_*]
-V21: download from session S (start, retry, resume) → only S's RequestServers + cookies. [test: v21_download_uses_container_cookies]
-V22: extensions ⊥ observe private session: tabs, cookies, webRequest, webNavigation, content scripts. container data seen by extension always carries store id of its container, ⊥ `firefox-default`; cookie call w/o `storeId` ⊥ reads or changes container jar. unknown store: `cookies.get`/`getAll`/`remove` find nothing, `set` → error, tab call → error. cookie read of dormant container ⊥ creates its dir. script registered for `firefox-default` only ⊥ runs in container. [test: v22_*]
-V23: shared-profile mode → container IndexedDB + SW stores memory-only (= default, `Application.cpp:2808,2811`).
-V24: session choice precedence for new top-level load: explicit pick (menu, shortcut, confirm page, extension that names `cookieStoreId`) > assignment (never_ask → direct, else confirm page) > isolate mode > opener inheritance (V6) > default. answer on confirm page holds for its tab until tab closes or assignment changes (I.confirm-page). [test: v24_*]
-V25: ∀ cross-client filter or lookup (`client.is_private() ==/!=`, `view.is_private() !=`) compares session identity. `is_private()` kept only for privacy policy (UI, extension gating). exception: extension documents + their messages, ports, events: default session + containers = one group (background page lives in default session, content script in container tab must reach it), private session apart; group test = `Application::extensions_see` on both sessions. enforced by `Meta/check-session-filters.py` allow-list, run in tests. [test: check_session_filters]
-V26: `session_for(ContainerId)` w/ unknown or pending_delete id → error. id check ! before any `create_persistent_session` call: factory + `Database::create` + `FileSystemStore::create` mkdir missing dirs. ⊥ create dir, ⊥ fall back to default session. callers (download retry, restore, IPC) surface error. [test: v26_retry_after_delete_fails_closed]
-V27: about:containers dialog reopened for B before A’s queued close event → B stays selected, actions target B. [test: v27_reopen_sites_before_close_event]
-V28: hide container C in window W → ∀ tabs of C in W: store URL + pinned, then close, ⊥ kept for Reopen Closed Tab, ⊥ beforeunload prompt (= V11 reopen). other windows ⊥ touched. store fails → ⊥ close any tab. confirm page tab → its target URL (V20). blank + new-tab-page tabs close, ⊥ stored. tab ⊥ loaded stays ⊥ loaded. ∀ tabs of W ∈ C → default new tab opens first, W stays. show C → all stored tabs of C, from any window, reopen at end of chosen window, in stored order, session C as explicit pick (V24), pinned again, unpinned wait to load; rows dropped only after tabs open (crash → duplicate, ⊥ loss). hidden tabs survive restart, any launch restore setting; `clear_browsing_data` + clear container data keep them (= open tabs). container gone → its rows dropped, ⊥ while registry read-only (seed ids fresh → would wipe all). history, scroll, form data ⊥ kept. private window → neither item (V10). [test: v28_*]
-V29: sort tabs by container in window W → pinned tabs stay first, sorted among themselves; then unpinned. in each group: no container → containers in list order (= UI order, ⊥ id order) → container ∉ list. same container → order kept. W only (deliberate ≠ Firefox, which sorts all windows; = V28 hide). current tab stays current, tab ⊥ loaded stays ⊥ loaded, ⊥ change of session or page (V11). extensions told of every moved tab in 1 report. new order saved w/ session. item shown only if sort moves a tab. private window → ⊥ item (V10). [test: v29_*]
-V30: move tabs of container C from window W to new window → ∀ tabs of C in W, no other window. live move: same view, session, history, ⊥ reload, ⊥ beforeunload prompt (allowed by V11: session ⊥ changes; V5 holds). order kept, pinned stay pinned. selected in new window: current tab of W if it moves, else tab whose menu was used. if current tab of W moves → nearest tab that stays is selected in W first, so ⊥ tab about to move gets loaded. tab ⊥ loaded stays ⊥ loaded, unless selected. ⊥ kept for Reopen Closed Tab. both windows' tab order saved w/ session → survives restart. ∀ tabs of W ∈ C → item not shown (move changes nothing). default tab → no item. private window → no item (V10). [test: v30_*]
-V31: container w/ proxy → ∀ its new http(s) + ws(s) connections go through that proxy, from every RequestServer of its session (site, no-site, relaunched after crash). replaces browser-wide env proxy config; env `no_proxy` ⊥ applies. container w/o proxy → browser-wide config, unchanged; other sessions ⊥ affected. proxy unreachable → load fails, ⊥ direct fallback. WebRTC of that session → no network access (= browser-wide proxy rule, `HelperProcess.cpp:470`). change of proxy (also one made by other instance, seen on V14 re-read) → live RequestServers of session told at once, running WebRTC helpers of session ended; open WebSocket + in-flight request keep old route. session whose id ∉ registry → keeps its proxy. stored value ! parse → serialize → parse to same proxy, else rejected on add (⊥ write file that next read calls malformed); malformed on read → V14: live session keeps its proxy; seed containers of a malformed start have none (new ids, memory-only) → connect as browser-wide config says. userinfo (`user:pass@`) rejected: password would sit in plain text in Containers.json, + RequestServer ⊥ answers 407. "Recovered n" container (V9) has no proxy. browser-wide PAC option unchanged. passkey-by-phone tunnel (`HybridSession`) = session of tab that asks. outside V31: search suggestions typed in address bar of container tab → default session (autocomplete shared, §C) → ⊥ container proxy. [test: v31_*]
-V32: tab moves from window W to window X (new or w/ tabs; menu, drag, V30) → session store's selected tab of W + of X = tab each window shows as current → restart selects same tabs. store hears of move ! before X inserts tab (empty X selects tab on insert). [test: v32_*, v30_container_tabs_move_live_to_a_new_window]
-V33: setting `chooseContainerForNewTab` (bool, Settings.json, default off, value ≠ bool → off; checkbox on about:containers) (= Firefox "Select a container for each new tab"). off → click on new-tab button opens default tab, unchanged. on → click shows container menu, ⊥ tab until user picks; menu starts w/ No Container → default session. each pick = explicit (V24). dismissed menu → ⊥ tab. private window or 0 containers → click opens tab as before (V10). Ctrl+T, File ▸ New Tab, tab ctx menu New Tab ⊥ affected (= Firefox). change applies to open windows at once. read-only Containers.json ⊥ blocks setting. [test: v33_*]
+V1: All on-disk state that a container session owns is under `<data>/Containers/<id>/` (database, FileSystem, ServiceWorkers, Cache, Permissions.json). This covers the stores of BrowsingSession, not the shared list in §C. A container session never writes the default `Ladybird` database. [test: v1_container_state_under_container_dir]
+
+V2: Data set or sent in session A is not visible in session B, for any two different sessions among default, private and each container. This covers cookies, cookie-change notices, localStorage, sessionStorage, IndexedDB, OPFS, service workers, Cache API, HSTS, permissions, certificate exceptions and BroadcastChannel messages. [test: TestContainerIsolation]
+- The test has a positive control in the same session for each kind (for sessionStorage, in the same top-level traversable) and a negative check for each pair of sessions.
+- It also checks the persistent kinds in the default session and containers after a restart. It has no restart check for the private session, sessionStorage or messages.
+
+V3: The disk cache path of a RequestServer follows from its session.
+- The private session has no disk cache (unchanged, `RequestServerManager.cpp:165`) and makes no persistent private write.
+- Every other RequestServer instance derives its cache path from (SessionKey, site). This includes the `browser_instance` without a site and its fallbacks (`RequestServerManager.cpp:105,124,151`).
+- Two sessions have distinct paths. The cache of a container is in the container directory.
+- The logic that keeps or sweeps caches (`:165,321,471`) is keyed by session, not by IsPrivate. [test: TestRequestServerDiskCaches v3_*]
+
+V4: The spare WebContent process is for the default session only. A container or private tab never takes it. [test: v4_container_tab_skips_spare]
+
+V5: For every view, `&view.session() == &client.session()`. This compares identity, not just privacy. A VERIFY checks it beside the privacy check at `ViewImplementation.cpp:4214`. [test: v5_container_popup_passes_session_verify]
+
+V6: A new view that comes from a page or the app has the same SessionKey as its opener, parent or source, unless a higher rule of V24 picks another. [test: v6_*]
+- This covers window.open, target=_blank, a link opened in a new tab or window, a child frame process, Hub `initial_state_for_related_view`, a notification click, and `open_blank_new_tab` from a container tab.
+- Child frames and popups with an opener always have the same SessionKey. V24 does not override this.
+
+V7: Process and peer lookups are keyed by session, not by IsPrivate alone. This covers `WebContentClient::process_hosting_extension` and the BroadcastChannel and worker filters (`WorkerAgentManager.cpp:604,612`). [test: v7_*]
+
+V8: A ContainerId is generated once and is stable across restarts. The ID of a deleted container is never reused.
+
+V9: Removing a container follows a fixed order and is idempotent. [test: v9_*, v9_malformed_registry_never_sweeps]
+- The steps have this order:
+  1. The UI closes the tabs of the container. If one stays open, removal gives an error and does not mark the container.
+  2. Add the ID to `pending_delete` and persist it, under the V14 lock.
+  3. End the session workers that have no owners.
+  4. Wait, for a bounded time, until every WebContent process of the session has exited.
+  5. Clear and retire the RequestServers of the session.
+  6. Call `IndexedDBRegistry::remove_session`.
+  7. Drop the session.
+  8. Delete the directory.
+  9. Drop the assignments, the container entry and the `pending_delete` ID, and persist.
+- No process reopens a file under the removed directory. The removed session must be freed before the directory is deleted, with no reference left that holds its database. Dormant cache entries under the directory are dropped.
+- The wait in step 4 is needed because the process of a closed tab exits asynchronously, and its client holds the session until then. If the time runs out and the session is still held, the result is Deferred, not an error. The next exclusive start then deletes the directory. [test: v9_remove_container_after_its_tab_with_a_page_closes]
+- Removal does not end ImageDecoder processes. Each one ends with its last client process.
+- In shared-profile mode, removal marks the ID in `pending_delete`. The next start with an exclusive profile deletes the directory.
+- Restore and `session_for` reject IDs in `pending_delete`. `Application::containers()` does not list them, so the UI shows the container as removed at once. If the result is Deferred, the UI says that removal finishes on the next start.
+- A startup sweep finishes what a crash interrupted. It deletes `<data>/Containers/<id>/` for each ID that is not in `containers` or is in `pending_delete`. It holds `Containers.json.lock` while it reads the file again, classifies and deletes.
+- The sweep runs only after Containers.json was loaded and parsed without error. If the file is missing or malformed, nothing is swept or deleted. If the sweep reads again and finds no file, it aborts and does not fall back to the state in memory. It never touches entries of `<data>/Containers/` whose names are not UUIDs.
+- If the file is missing but `<data>/Containers/` has directories with UUID names, the load recovers them under the lock, before any seeding. It rebuilds entries from those directories, sorted by ID ("Recovered 1" and so on), keeps their IDs, persists them, and does not seed.
+
+V10: A private window has no container menus, no container sessions and no assignment redirects.
+
+V11: Changing the container of a page opens its URL in a new view on the target session and closes the old view. A live page, process or history never moves across sessions.
+
+V12: An assignment matches on the host of the top-level navigation URL. The most specific rule wins. [test: v12_*]
+- **Host.** A rule has an exact host_key or a wildcard `*.<base>`. A wildcard matches the base itself and every subdomain at any depth, on a label boundary (`*.example.com` does not match `badexample.com`). The port must be equal, as for an exact rule. An exact rule beats a wildcard, and a longer base beats a shorter one.
+- **Wildcard base (T50).** The base must be a domain that has a registrable domain by the public suffix list. `*.com`, `*.co.uk`, `*.github.io` and IP addresses are rejected on add. If the base of a stored wildcard later becomes a public suffix, the rule matches nothing, but the registry does not count as malformed (V14). `*` is allowed only as the whole first label. There is no regex.
+- **Path (T54).** A rule may have a path prefix. `github.com/opendream` matches `/opendream` and `/opendream/…`. It matches whole segments only, so not `/opendream-labs`. It is case-sensitive and ignores the query and fragment. A trailing `/` is dropped on store, and `/` alone means no path.
+- **Order.** Host specificity comes first, then the longest path, then no path.
+- **Path rules and documents.** A path rule acts on navigations that load a document. A same-document URL change (pushState, fragment) does not reopen the tab.
+- **Staying on the host of a path rule.** A tab stays in container C if C has a path rule on the target host (same port) and the target matches no path rule. This beats a whole-host or wildcard assignment and isolate mode (V24). The reason is that sign-in pages (`github.com/login`) are outside the path. [test: v12_path_container_keeps_rest_of_its_host]
+- **Methods.** Only GET and HEAD navigations reopen. A POST, or a 307 or 308 with a body, stays in the current session, so that a body is never replayed across sessions. Subframes and URLs that are not http(s) never reopen.
+
+V13: The disk layout and behavior of the default session do not change. An existing profile opens, and all pre-existing tests stay green.
+
+V14: Every change to Containers.json takes `Containers.json.lock`, reads the file again, applies the change, writes a temporary file, renames it and releases the lock. Two instances on one profile never lose an update.
+- The file is parsed at the boundary. If it is malformed, log this, leave the file untouched, and run read-only with the seed containers in memory. Do not crash. Until the file is fixed, nothing is persisted or swept, and creating, changing and removing containers is disabled.
+- The seed IDs of a read-only registry are fresh on each run, so their sessions must be memory-only. They use stores like those of the private session, create no `<data>/Containers/<id>/` and write nothing to disk. Otherwise the next good start would sweep that data. [test: v14_read_only_registry_sessions_touch_no_disk]
+
+V15: `clear_container_data(id)` wipes the data of a container and keeps its entry and assignments. [test: v15_*]
+- An ID that is unknown or in `pending_delete` gives an error. An open view (tab) of the container gives an error and nothing is cleared. The UI closes the tabs first (T25, T35).
+- Writers are terminated first. Session workers without owners are removed. The RequestServers of the session clear their own disk cache and are then retired.
+- The wipe is in place, and the session object is kept (V5 identity, never a second session for one ID). It covers cookies, localStorage, IndexedDB, OPFS, service worker registrations, Cache API, HSTS, permission decisions with Permissions.json, certificate exceptions and rejections, and the dormant disk cache directories of the session.
+- For a dormant container whose directory exists, load the session and wipe it, as in V19. If there is no directory and no live session, do nothing and create no directory.
+- In shared-profile mode, add the ID to `pending_clear` under the V14 lock and do not wipe now. The result is Deferred, and the UI says so. The next exclusive start finishes the work before any container session loads. Under the lock, it reads the file again, deletes `<data>/Containers/<id>/` for each ID that is in `pending_clear` and in `containers` but not in `pending_delete`, empties `pending_clear` and persists. If the registry is malformed, it does none of this, as for the V9 sweep.
+- With a read-only registry, the session is memory-only. It is wiped in place, without `pending_clear`.
+- Removing a container (T20) drops its ID from `pending_clear`.
+
+V16: The redirect guard is keyed by the ID of the navigation chain, not by view. The ID is carried across a V11 reopen. A chain has at most 1 reopen per target container and at most 5 reopens in total. After that, the page stays where it is. [test: v16_redirect_loop_bounded]
+
+V17: Every container tab has a tab color line and a URL-bar label with the name and icon. A default tab has neither.
+
+V18: A restored container tab reopens in the same container. Its load then follows V24 like any other. If the site is assigned elsewhere, it reopens there or shows the confirm page (V20). If the container is isolated and the site is unassigned, it goes to the default session. If the container is gone or in `pending_delete`, the tab is dropped and never reopened in another session.
+
+V19: Code that loops over "default and private" sessions must iterate over all live sessions, containers included. [test: v19_container_session_follows_global_permission_defaults, v19_clear_browsing_data_reaches_container_sessions, v19_permission_expiry_runs_in_container_sessions]
+- This covers the site-data part of `clear_browsing_data`, the site clear for forgotten extensions (`clear_site_data_of_forgotten_extensions` and `clear_cache_of_site` per session), and permission expiry (the schedule and `run_expiry`).
+- The site data of `clear_browsing_data` and the size estimate (`estimate_browsing_data_size_accessed_since`) also cover dormant containers. If an ID is in `containers` and not in `pending_delete`, and `<data>/Containers/<id>/` exists, load its session. Never create the directory. RequestServerManager `clear_cache` already reaches the caches of dormant containers in the same way.
+- The size estimate does not include the private session (unchanged).
+- Global permission defaults (`update_permission_defaults`, which calls `set_global_default`) and the OS denial of geolocation (`set_os_denies_geolocation`) apply to every live container session, at creation and on each change. The private session follows the default through its ordinary link (unchanged).
+- The site-permission views of SettingsUI stay on the default session only ("No Container"). The site permissions of containers are on about:containers (T35).
+- `Application::clear_storage` of DevTools already works per `view.session()`.
+
+V20: When an assigned site reopens, the URL of the confirm page never enters history. HistoryStore, the saved tab snapshot and the saved tab URL hold the target URL instead. A restored tab with an assigned entry asks again with a new token, and its history length is kept. [test: v20_*]
+
+V21: A download from session S (start, retry or resume) uses only the RequestServers and cookies of S. [test: v21_download_uses_container_cookies]
+
+V22: Extensions never observe the private session. This covers tabs, cookies, webRequest, webNavigation and content scripts. [test: v22_*]
+- Container data that an extension sees always carries the store ID of its container, never `firefox-default`. A cookie call without `storeId` never reads or changes the cookie jar of a container.
+- For an unknown store, `cookies.get`, `getAll` and `remove` find nothing, `set` gives an error, and a tab call gives an error.
+- Reading the cookies of a dormant container does not create its directory.
+- A script registered for `firefox-default` only does not run in a container.
+
+V23: In shared-profile mode, the IndexedDB and service worker stores of containers are memory-only, as for the default session (`Application.cpp:2808,2811`).
+
+V24: A new top-level load takes its session from the first of these rules that applies. [test: v24_*]
+  1. An explicit pick: a menu, a shortcut, the confirm page, or an extension that names `cookieStoreId`.
+  2. An assignment. It opens directly if never_ask is set, and shows the confirm page otherwise.
+  3. Isolate mode.
+  4. Inheritance from the opener (V6).
+  5. The default session.
+- An answer on the confirm page holds for its tab until the tab closes or the assignment changes (I.confirm-page).
+
+V25: Every filter or lookup across clients (`client.is_private() ==/!=`, `view.is_private() !=`) compares session identity. `is_private()` stays only for privacy policy (UI, extension gating). The allow-list in `Meta/check-session-filters.py` enforces this and runs with the tests. [test: check_session_filters]
+- There is one exception, for extension documents and their messages, ports and events. For these, the default session and the containers are one group, and the private session is apart. The background page lives in the default session, and a content script in a container tab must reach it. The test for the group is `Application::extensions_see` on both sessions.
+
+V26: `session_for(ContainerId)` gives an error for an ID that is unknown or in `pending_delete`. It must check the ID before any `create_persistent_session` call, because that factory, `Database::create` and `FileSystemStore::create` make missing directories. It never creates a directory for such an ID and never falls back to the default session. Callers (download retry, restore, IPC) pass the error on. [test: v26_retry_after_delete_fails_closed]
+
+V27: If the about:containers dialog is reopened for container B before the queued close event of container A arrives, B stays selected and actions target B. [test: v27_reopen_sites_before_close_event]
+
+V28: Hiding container C in window W stores the URL and pinned state of each tab of C in W, then closes these tabs. [test: v28_*]
+- The tabs are not kept for Reopen Closed Tab, and no beforeunload prompt shows, as in a V11 reopen. Other windows are not touched. If the store fails, no tab closes.
+- A confirm page tab is stored with its target URL (V20). Blank tabs and new-tab-page tabs close and are not stored. A tab that is not loaded stays not loaded.
+- If all tabs of W are in C, a new default tab opens first, so W stays.
+- Showing C reopens all its stored tabs, from any window, at the end of the chosen window and in stored order. Session C counts as an explicit pick (V24). Pinned tabs are pinned again. Unpinned tabs wait to load. The rows are dropped only after the tabs open, so a crash can duplicate tabs but never lose them.
+- Hidden tabs survive a restart with any restore setting for launch. `clear_browsing_data` and clearing the container data keep them, as they keep open tabs.
+- If a container is gone, its rows are dropped. This does not happen while the registry is read-only, because the seed IDs are fresh and all rows would be wiped.
+- History, scroll position and form data are not kept.
+- A private window has neither menu item (V10).
+
+V29: Sorting tabs by container in window W keeps pinned tabs first, sorted among themselves. Unpinned tabs follow. [test: v29_*]
+- In each group, tabs without a container come first, then containers in list order (the UI order, not the ID order), then containers that are not in the list. Tabs of the same container keep their order.
+- Only W is sorted, as hiding covers only one window (V28). This differs from Firefox on purpose, which sorts all windows.
+- The current tab stays current. A tab that is not loaded stays not loaded. No tab changes its session or page (V11).
+- Extensions are told of every moved tab in 1 report. The new order is saved with the session.
+- The menu item shows only if the sort would move a tab. A private window has no such item (V10).
+
+V30: Moving the tabs of container C from window W to a new window moves all tabs of C in W, and none from other windows. [test: v30_*]
+- The move is live. The view, session and history stay the same, with no reload and no beforeunload prompt. V11 allows this because the session does not change, and V5 holds.
+- The order is kept, and pinned tabs stay pinned.
+- The new window selects the current tab of W if it moves, or else the tab whose menu was used.
+- If the current tab of W moves, W first selects the nearest tab that stays, so that no tab that is about to move gets loaded. A tab that is not loaded stays not loaded, unless it is selected.
+- The tabs are not kept for Reopen Closed Tab. The tab order of both windows is saved with the session, so it survives a restart.
+- The menu item does not show if all tabs of W are in C, because the move would change nothing. A default tab and a private window (V10) have no such item.
+
+V31: If a container has a proxy, all its new http(s) and ws(s) connections go through that proxy, from every RequestServer of its session (with a site, without a site, or relaunched after a crash). [test: v31_*]
+- The proxy replaces the browser-wide proxy configuration from the environment, and `no_proxy` from the environment does not apply. A container without a proxy uses the browser-wide configuration, unchanged. Other sessions are not affected. The browser-wide PAC option is unchanged.
+- If the proxy is unreachable, the load fails. It never falls back to a direct connection.
+- WebRTC of that session has no network access, by the same rule as for a browser-wide proxy (`HelperProcess.cpp:470`).
+- When the proxy changes, the live RequestServers of the session are told at once, and running WebRTC helpers of the session are ended. This includes a change by another instance that a V14 read finds. An open WebSocket and a request in flight keep the old route. A session whose ID is not in the registry keeps its proxy.
+- A stored value must parse, serialize and parse again to the same proxy. Otherwise it is rejected on add, so that no write produces a file that the next read calls malformed. If a value is malformed on read, V14 applies and a live session keeps its proxy. The seed containers of a malformed start have no proxy (new IDs, memory-only), so they connect as the browser-wide configuration says.
+- User information (`user:pass@`) is rejected. The password would be in plain text in Containers.json, and RequestServer does not answer a 407.
+- A "Recovered n" container (V9) has no proxy.
+- The tunnel for a passkey by phone (`HybridSession`) uses the session of the tab that asks.
+- V31 does not cover search suggestions for text typed in the address bar of a container tab. They use the default session, because autocomplete is shared (§C), and so do not use the container proxy.
+
+V32: When a tab moves from window W to window X, the selected tab that the session store has for W and for X is the tab that each window shows as current. A restart then selects the same tabs. This holds if X is new or already has tabs, and for a move by menu, by drag or by V30. The store must hear of the move before X inserts the tab, because an empty X selects a tab on insert. [test: v32_*, v30_container_tabs_move_live_to_a_new_window]
+
+V33: The setting `chooseContainerForNewTab` makes the new-tab button ask for a container, as "Select a container for each new tab" does in Firefox. [test: v33_*]
+- It is a bool in Settings.json and is off by default. A value that is not a bool counts as off. Its checkbox is on about:containers.
+- If it is off, a click on the new-tab button opens a default tab, unchanged.
+- If it is on, a click shows the container menu, and no tab opens until the user picks. The menu starts with No Container, which means the default session. Each pick is explicit (V24). If the user dismisses the menu, no tab opens.
+- In a private window (V10), or with 0 containers, a click opens a tab as before.
+- Ctrl+T, **File > New Tab** and **New Tab** in the tab context menu are not affected, as in Firefox.
+- A change applies to open windows at once. A read-only Containers.json does not block the setting.
 
 ## §T tasks
 
 ### P0 baseline
 
 id|status|task|cites
-T1|x|baseline build `Meta/ladybird.py build` green on branch `containers`. record wall time in .planning/baseline.md|-
-T2|x|baseline tests: TestLibWebView, TestUIQt, rust suites. confirm rust ctest name → spec amend §C. record pre-existing failures|V13
+T1|x|Get the baseline build `Meta/ladybird.py build` green on branch `containers`. Record the wall time in .planning/baseline.md|-
+T2|x|Run the baseline tests: TestLibWebView, TestUIQt, Rust suites. Confirm the ctest name of the Rust tests, then amend §C. Record failures that already exist|V13
 
 ### P1 domain model
 
 id|status|task|cites
-T3|x|`ContainerId`, `ContainerColor`, `ContainerIcon`, `Container` + JSON round-trip. TestContainerModel|I.container-model,V8
-T4|x|`ContainerRegistry`: load/save Containers.json, CRUD, reorder, lock + re-read + atomic write, malformed → read-only mode, seed defaults|I.containers-json,V8,V14
-T5|x|SiteAssignment in registry: host_key normalize (scheme default port, case, IDNA, IPv6), set/remove/lookup, never_ask|I.site-assignment,V12
+T3|x|`ContainerId`, `ContainerColor`, `ContainerIcon`, `Container` and their JSON round trip. TestContainerModel|I.container-model,V8
+T4|x|`ContainerRegistry`: load and save Containers.json, create, update, delete, reorder, lock with re-read and atomic write, read-only mode for a malformed file, default seed|I.containers-json,V8,V14
+T5|x|SiteAssignment in the registry: normalize host_key (default port of the scheme, case, IDNA, IPv6), set, remove, look up, never_ask|I.site-assignment,V12
 
 ### P2 sessions
 
 id|status|task|cites
-T6|x|extract store setup (`Application.cpp:2695` + `:2730-2850`) → `create_persistent_session(paths, extra_migrators)`. DownloadStore create (`:2820-2830`), `m_persists_sessions` (`:2825`), ext cookie hook (`:2834`) stay in caller. DownloadStore migrate (`:2742,2757`) stays in default-DB check/apply/veto via extra_migrators; container DBs pass none. no behavior change. test: newer-version DownloadStore schema still vetoes default DB. TestLibWebView green|V13
-T7|x|factory per-DB migration-veto (`Application.cpp:2746-2778`) + `might_share_profile` guards apply per container DB. test|V13,V23
-T8|x|`SessionKey`. Application owns container sessions (map ContainerId→session), `session_for(SessionKey)` creates lazily from container dir|I.session-key,I.container-dir,V1,V14,V26
-T9|x|TestContainerIsolation store-level: cookie, WebStorage, IndexedDB, OPFS, HSTS, permission. positive control, pairwise negative, restart|V2
-T10|x|cache path: `RequestServerManager.cpp:151` both branches, `:165`, `:321`, `:421`, `:471` keyed by SessionKey; container cache in container dir. extend TestRequestServerDiskCaches|V3,V1
-T11|x|`session_for_new_view` + ViewImplementation ctor (`ViewImplementation.cpp:134`) take SessionKey|I.session-key,V5
-T12|x|`open_page_for_new_tab` (`ViewImplementation.cpp:4208`, `Application.cpp:2548-2562`), child frame launch (`Application.cpp:2571-2575`), `request_server_client` (`Application.cpp:396`) take SessionKey|V6
-T13|x|`Meta/check-session-filters.py`: list every `is_private()` compare in Libraries/LibWebView + Services; allow-list policy uses + `pending_T14` section listing current violations (worker reuse, cookie notice, BroadcastChannel, extension lookups); fail on any unlisted compare. also list LibWeb/LibWebView global registries w/o session key → .planning/registry-audit.md. wire into tests, green|V25
-T14|x|fix filters in `pending_T14` to session identity, empty that section: `WorkerAgentManager.cpp:264,604,612`, `CookieJar.cpp:878`, `WebContentClient.cpp:369`, `WebContentPage.cpp:2363`, + rest. check script green. tests worker reuse + BroadcastChannel + cookie notice across containers|V25,V7,V2
-T15|x|spare process: only default-session tab takes spare (`Application.cpp:2556,2615`). test|V4
-T16|x|downloads: `Download` carries SessionKey; FileDownloader start/retry/resume via session; deleted container → retry fails closed. test|I.download,V21
-T17|x|default+private loops → ∀ live sessions per V19 list; clear site data + size estimate also load dormant on-disk containers. tests clear_browsing_data (live + dormant container) + permission expiry + global defaults in container|V19,V2
-T18|x|extension policy: container cookies/requests/docs hidden from extensions. test|V22
-T19|x|clear container data incl dormant container; terminate writers first; keep entry + assignments. test|V15
-T20|x|remove container session side per V9 (terminate procs, IndexedDB remove, delete dir, drop assignments, pending_delete in shared-profile) + guarded startup sweep. test w/ no open tabs (UI close lands T25), crash between steps, malformed registry|V9,V14,I.app-api
+T6|x|Extract the store setup (`Application.cpp:2695` and `:2730-2850`) into `create_persistent_session(paths, extra_migrators)`. These stay in the caller: DownloadStore creation (`:2820-2830`), `m_persists_sessions` (`:2825`), extension cookie hook (`:2834`). DownloadStore migration (`:2742,2757`) stays in the check, apply and veto of the default database through extra_migrators. Container databases pass none. No behavior change. Test: a newer DownloadStore schema still vetoes the default database. TestLibWebView is green|V13
+T7|x|Apply the migration veto per database (`Application.cpp:2746-2778`) and the `might_share_profile` guards of the factory to each container database. Test|V13,V23
+T8|x|`SessionKey`. Application owns the container sessions (map from ContainerId to session), and `session_for(SessionKey)` creates them lazily from the container directory|I.session-key,I.container-dir,V1,V14,V26
+T9|x|TestContainerIsolation at store level: cookies, WebStorage, IndexedDB, OPFS, HSTS, permissions. Positive control, negative check per pair, restart|V2
+T10|x|Cache path: key both branches of `RequestServerManager.cpp:151`, and `:165`, `:321`, `:421`, `:471`, by SessionKey. The container cache is in the container directory. Extend TestRequestServerDiskCaches|V3,V1
+T11|x|`session_for_new_view` and the ViewImplementation constructor (`ViewImplementation.cpp:134`) take a SessionKey|I.session-key,V5
+T12|x|`open_page_for_new_tab` (`ViewImplementation.cpp:4208`, `Application.cpp:2548-2562`), child frame launch (`Application.cpp:2571-2575`) and `request_server_client` (`Application.cpp:396`) take a SessionKey|V6
+T13|x|`Meta/check-session-filters.py`: list every `is_private()` comparison in Libraries/LibWebView and Services. Allow-list the policy uses, and list current violations in a `pending_T14` section (worker reuse, cookie notice, BroadcastChannel, extension lookups). Fail on any comparison that is not listed. Also list the global registries of LibWeb and LibWebView without a session key in .planning/registry-audit.md. Run it with the tests, green|V25
+T14|x|Change the filters in `pending_T14` to session identity and empty that section: `WorkerAgentManager.cpp:264,604,612`, `CookieJar.cpp:878`, `WebContentClient.cpp:369`, `WebContentPage.cpp:2363` and the rest. The check script is green. Test worker reuse, BroadcastChannel and cookie notice across containers|V25,V7,V2
+T15|x|Spare process: only a tab of the default session takes the spare (`Application.cpp:2556,2615`). Test|V4
+T16|x|Downloads: `Download` carries a SessionKey. FileDownloader starts, retries and resumes through the session. A retry for a deleted container fails closed. Test|I.download,V21
+T17|x|Change loops over default and private to all live sessions, per the V19 list. Clearing site data and the size estimate also load dormant containers on disk. Test clear_browsing_data (live and dormant container), permission expiry and global defaults in a container|V19,V2
+T18|x|Extension policy: hide container cookies, requests and documents from extensions. Test|V22
+T19|x|Clear the data of a container, dormant ones included. Terminate writers first. Keep the entry and assignments. Test|V15
+T20|x|Session side of container removal per V9 (terminate processes, remove IndexedDB, delete directory, drop assignments, pending_delete in shared-profile mode) and the guarded startup sweep. Test with no open tabs (the UI close is T25), a crash between steps, and a malformed registry|V9,V14,I.app-api
 
 ### P3 Hub IPC
 
 id|status|task|cites
-T21|x|Hub NewViewRequest, `InitialState` (`Services/Hub/View.cpp:136-139`), `app_open_*` carry SessionKey. IPC round-trip test|I.hub-ipc,V5,V6
-T22|x|Hub msgs: container list/CRUD/assignments + change notifications to UI|I.hub-ipc,I.app-api
-T23|x|popups + new tabs inherit opener SessionKey: `open_url_in_new_tab`/`open_navigation_in_new_tab`, notification click (`Services/Hub/Application.cpp:697-705`), `open_blank_new_tab` (`Services/Hub/Application.cpp:343`). tests window.open, target=_blank, named target|V6,V24
-T24|x|session identity VERIFY at `ViewImplementation.cpp:4214`. tests: popup + child frame in container tab survive VERIFY|V5,V6
-T25|x|remove container UI side: Hub tells UI to close container tabs + waits ack before V9 session side. test|V9,I.hub-ipc
-T52|x|new window from container tab keeps container: `ViewImplementation::open_url_in_new_window`/`open_navigation_in_new_window`, Hub `view_open_*_in_new_window` (`HubServer.ipc`), `Application::open_*_in_new_window` + `app_open_*_in_new_window` carry SessionKey (not private → opener key). test|V6,I.hub-ipc
-T53|x|remove container waits (bounded) for session WebContent procs to exit before finish_removal; timeout → Deferred. test real-page tab|V9,I.app-api
+T21|x|Hub NewViewRequest, `InitialState` (`Services/Hub/View.cpp:136-139`) and `app_open_*` carry a SessionKey. IPC round-trip test|I.hub-ipc,V5,V6
+T22|x|Hub messages: list, create, update and delete containers, assignments, and change notifications to the UI|I.hub-ipc,I.app-api
+T23|x|Popups and new tabs inherit the SessionKey of the opener: `open_url_in_new_tab`, `open_navigation_in_new_tab`, notification click (`Services/Hub/Application.cpp:697-705`), `open_blank_new_tab` (`Services/Hub/Application.cpp:343`). Test window.open, target=_blank and a named target|V6,V24
+T24|x|VERIFY session identity at `ViewImplementation.cpp:4214`. Test that a popup and a child frame in a container tab survive the VERIFY|V5,V6
+T25|x|UI side of container removal: Hub tells the UI to close the container tabs and waits for the acknowledgement before the session side of V9. Test|V9,I.hub-ipc
+T52|x|A new window from a container tab keeps the container: `ViewImplementation::open_url_in_new_window`, `open_navigation_in_new_window`, Hub `view_open_*_in_new_window` (`HubServer.ipc`), `Application::open_*_in_new_window` and `app_open_*_in_new_window` carry a SessionKey (if not private, the key of the opener). Test|V6,I.hub-ipc
+T53|x|Container removal waits, for a bounded time, until the WebContent processes of the session exit, then calls finish_removal. On timeout the result is Deferred. Test with a tab that has a real page|V9,I.app-api
 
 ### P4 Qt UI
 
 id|status|task|cites
-T26|x|per-tab session: non-private BrowserWindow/TabWidget hold mixed container tabs. private window unchanged. TestTabBar|V10,V5
-T27|x|private window guard: no container sessions, menus, or redirects in private windows. extend TestNewPrivateWindow|V10
-T28|x|tab color line + URL-bar container label (name, icon). palette → theme colors|V17,I.ui-qt
-T29|x|File ▸ New Container Tab ▸ + long-press/right-click new-tab button menu|I.ui-qt,V24
-T30|x|link ctx menu + bookmark menu: Open Link in New Container Tab ▸ (`ContextMenus.cpp:65-97`, `Bookmarks.cpp:248`)|I.ui-qt,V6,V24
-T31|x|tab ctx menu Reopen in Container ▸. http(s) only|V11,I.ui-qt
-T32|x|shortcuts Ctrl+Shift+1…9,0 → new tab in container n|I.ui-qt,V24
+T26|x|Session per tab: a BrowserWindow or TabWidget that is not private holds tabs of different containers. Private windows are unchanged. TestTabBar|V10,V5
+T27|x|Private window guard: no container sessions, menus or redirects in private windows. Extend TestNewPrivateWindow|V10
+T28|x|Tab color line and URL-bar container label (name, icon). Map the palette to theme colors|V17,I.ui-qt
+T29|x|**File > New Container Tab** and the menu for a long press or right-click on the new-tab button|I.ui-qt,V24
+T30|x|Link context menu and bookmark menu: **Open Link in New Container Tab** (`ContextMenus.cpp:65-97`, `Bookmarks.cpp:248`)|I.ui-qt,V6,V24
+T31|x|Tab context menu: **Reopen in Container**. http(s) only|V11,I.ui-qt
+T32|x|Shortcuts Ctrl+Shift+1…9,0 open a new tab in container n|I.ui-qt,V24
 
 ### P5 session restore
 
 id|status|task|cites
-T33|x|Sessions DB `container_id` column + migration; restore into container; missing → drop per V18. TestSessionStore|I.sessions-db,V18
+T33|x|Sessions database: `container_id` column and migration. Restore into the container. Drop the tab if the container is missing, per V18. TestSessionStore|I.sessions-db,V18
 
 ### P6 management page
 
 id|status|task|cites
-T34|x|about:containers + ContainersUI: list, create, edit (name/color/icon/isolated), reorder|I.webui,I.container-model
-T35|x|per-container site list: view, remove, add host manually (#6048 ask). + per-container site permission decisions: view, revoke (Settings page lists default session only, V19)|I.webui,I.site-assignment,V12,V19
-T36|x|page actions: clear data, delete w/ confirm dialog (shows open tab count)|V9,V15,I.webui
+T34|x|about:containers and ContainersUI: list, create, edit (name, color, icon, isolated), reorder|I.webui,I.container-model
+T35|x|Site list per container: view, remove, add a host by hand (asked for in #6048). Also site permission decisions per container: view, revoke (the Settings page lists the default session only, V19)|I.webui,I.site-assignment,V12,V19
+T36|x|Page actions: clear data, and delete with a confirm dialog that shows the number of open tabs|V9,V15,I.webui
 
 ### P7 assignments
 
 id|status|task|cites
-T37|x|top-level navigation hook (CanonicalNavigable / Application): assigned host in other session → reopen per V11 + V24, w/ redirect chain guard + hop cap. tests: reopen, POST stays, redirect loop bounded|V12,V11,V10,V24,V16
-T38|x|confirm page w/ opaque token: assigned / stay / no container + remember → never_ask. confirm URL ⊥ history, ⊥ session restore|I.confirm-page,V20,V24
-T39|x|URL-bar container menu: "Always open this site in…" toggle|I.ui-qt,I.site-assignment
-T40|-|redirect guard. merged into hook task above (guard must exist before first reopen)|V16
-T41|x|isolate mode: isolated container + unassigned host → reopen in default. test|V12,V11,V24
+T37|x|Hook for top-level navigation (CanonicalNavigable or Application): if the host is assigned to another session, reopen per V11 and V24, with the redirect chain guard and hop cap. Test that it reopens, that a POST stays, and that a redirect loop is bounded|V12,V11,V10,V24,V16
+T38|x|Confirm page with an opaque token: assigned, stay, or no container, and remember, which sets never_ask. The confirm URL is not in history or session restore|I.confirm-page,V20,V24
+T39|x|URL-bar container menu: toggle "Always open this site in…"|I.ui-qt,I.site-assignment
+T40|-|Redirect guard. Merged into the hook task above, because the guard must exist before the first reopen|V16
+T41|x|Isolate mode: an unassigned host in an isolated container reopens in the default session. Test|V12,V11,V24
 
 ### P8 should
 
 id|status|task|cites
-T42|x|hide/show container tabs: store URLs + pinned, reopen on show. test|V28,V11,V10,V24,I.hidden-tabs,I.ui-qt
-T43|x|sort tabs by container (pinned stay first). test|V29,V10,V11,I.ui-qt
-T44|x|move container tabs to new window. test|V30,V5,V10,V11,I.ui-qt
-T55|x|tab moved to new window (`BrowserWindow::adopt_tab`) → session store forgets selected tab of both windows. failing test first, then fix|V32,V30
+T42|x|Hide and show container tabs: store the URLs and pinned state, reopen on show. Test|V28,V11,V10,V24,I.hidden-tabs,I.ui-qt
+T43|x|Sort tabs by container (pinned tabs stay first). Test|V29,V10,V11,I.ui-qt
+T44|x|Move container tabs to a new window. Test|V30,V5,V10,V11,I.ui-qt
+T55|x|When a tab moves to a new window (`BrowserWindow::adopt_tab`), the session store forgets the selected tab of both windows. Write the failing test first, then fix it|V32,V30
 
 ### P9 later (staged after parity)
 
 id|status|task|cites
-T45|x|per-container proxy: `Container.proxy` → RequestServer instances of that session (`HelperProcess.cpp:729`), WebRTC, about:containers field. #6048 ask. test|V31,V14,I.container-model,I.containers-json,I.webui
-T46|x|WebExtension `contextualIdentities` + real `cookieStoreId` in cookies, tabs, windows; content scripts, webRequest, messages in container tabs. test|I.ext,V7,V22,V24,V25
-T47|x|setting: pick container for every new tab. test|V33,V10,V13,V24,I.ui-qt,I.webui
-T48|x|docs: `Documentation/Containers.md` (model, dirs, invariants)|-
-T49|.|temporary containers (auto-delete on last tab close)|V9
-T50|x|wildcard / subdomain assignments per V12 (#6048 ask): host_key parse + match, about:containers add, URL-bar item names covering rule. test|V12,V14,I.site-assignment,I.webui,I.ui-qt
-T51|-|sync containers + assignments. dropped: no account system|-
-T54|x|path prefix assignments per V12, after T50: `path` in model + JSON, match, IPC set/remove by (host_key, path), about:containers add, URL-bar item names covering rule. test|V12,V14,I.site-assignment,I.hub-ipc,I.webui,I.ui-qt
-T56|.|extensions, rest of I.ext: `cookieStoreId` for `downloads.download`, site association API (setSiteAssociation, removeSiteAssociation, getSiteAssociation, querySiteAssociations, onSiteAssociationChanged). test|I.ext,V12,V21,V22
+T45|x|Proxy per container: `Container.proxy` reaches the RequestServer instances of that session (`HelperProcess.cpp:729`), WebRTC and an about:containers field. Asked for in #6048. Test|V31,V14,I.container-model,I.containers-json,I.webui
+T46|x|WebExtension `contextualIdentities` and a real `cookieStoreId` in cookies, tabs and windows. Content scripts, webRequest and messages in container tabs. Test|I.ext,V7,V22,V24,V25
+T47|x|Setting: pick a container for every new tab. Test|V33,V10,V13,V24,I.ui-qt,I.webui
+T48|x|Docs: `Documentation/Containers.md` (model, directories, invariants)|-
+T49|.|Temporary containers, deleted automatically when their last tab closes|V9
+T50|x|Wildcard and subdomain assignments per V12 (asked for in #6048): parse and match host_key, add in about:containers, name the covering rule in the URL-bar item. Test|V12,V14,I.site-assignment,I.webui,I.ui-qt
+T51|-|Sync containers and assignments. Dropped: there is no account system|-
+T54|x|Path prefix assignments per V12, after T50: `path` in model and JSON, match, set and remove by (host_key, path) over IPC, add in about:containers, name the covering rule in the URL-bar item. Test|V12,V14,I.site-assignment,I.hub-ipc,I.webui,I.ui-qt
+T56|.|Extensions, the rest of I.ext: `cookieStoreId` for `downloads.download`, and the site association API (setSiteAssociation, removeSiteAssociation, getSiteAssociation, querySiteAssociations, onSiteAssociationChanged). Test|I.ext,V12,V21,V22
 
 ## §B bugs
 
 id|date|cause|fix
-B1|2026-12-21|remove container right after its tab w/ page closed → rejected: tab's WebContent proc exits async, its client holds session → finish_removal sees ref_count > 1; T20/T25 tests used ViewWithoutPage only|V9
-B2|2026-12-22|queued Sites dialog close clears newly opened container selection → add site fails|V27
-B3|2026-12-22|restored tab shows initial about:blank ∉ restored history → Replace navigation after canceled restore load finds no entry to replace, dropped silently → confirm page never shows|V20
-B4|2026-12-23|tab moved to new empty window: window selects tab on insert, before session store hears of move → store takes tab for selected one of old window, then clears it → both windows restore w/ first tab|V32
+B1|2026-12-21|Removing a container right after its tab with a page closed was rejected. The WebContent process of the tab exits asynchronously and its client holds the session, so finish_removal sees ref_count > 1. The T20 and T25 tests used only ViewWithoutPage|V9
+B2|2026-12-22|The queued close event of the Sites dialog clears the container selection that was just opened, so adding a site fails|V27
+B3|2026-12-22|A restored tab shows an initial about:blank that is not in the restored history. After the restore load is canceled, the Replace navigation finds no entry to replace and is dropped silently, so the confirm page never shows|V20
+B4|2026-12-23|When a tab moves to a new empty window, the window selects the tab on insert, before the session store hears of the move. The store takes the tab for the selected one of the old window, then clears it, so both windows restore with the first tab|V32
