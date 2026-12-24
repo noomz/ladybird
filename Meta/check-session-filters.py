@@ -37,6 +37,21 @@ POLICY = {
         1,
         "a private session is created with memory-only stores",
     ),
+    (
+        "Libraries/LibWebView/BrowsingSession.cpp",
+        "m_is_private == IsPrivate::No || Application::private_session_if_open()",
+    ): (
+        1,
+        "a private session ends with its windows or by a reset; every other session outlives them",
+    ),
+    ("Libraries/LibWebView/BrowsingSession.cpp", "m_is_private == IsPrivate::No || !Application::is_initialized()"): (
+        1,
+        "a private session ends with its windows or by a reset; every other session outlives them",
+    ),
+    ("Libraries/LibWebView/Extension.cpp", 'is_private == IsPrivate::Yes && namespace_name == "identity"sv'): (
+        1,
+        "the API of extensions is narrower in private sessions",
+    ),
     ("Libraries/LibWebView/Extension.cpp", "return is_private == IsPrivate::No || m_private_browsing_allowed"): (
         1,
         "the user allows an extension in private windows or not; it runs in every other session (V22)",
@@ -49,6 +64,10 @@ POLICY = {
         1,
         "tells extensions whether a tab, a window or a request is private; its store tells the session",
     ),
+    ("Libraries/LibWebView/Extension.cpp", "extension->m_uses_request_rules && extension->may_run_in(is_private)"): (
+        1,
+        "the request rules of an extension apply in private windows only if the user allows it there (V22)",
+    ),
     ("Libraries/LibWebView/Extension.cpp", "return is_private == IsPrivate::Yes ? m_private_api_bootstrap_json"): (
         1,
         "tells extensions whether a tab, a window or a request is private; its store tells the session",
@@ -56,6 +75,17 @@ POLICY = {
     ("Libraries/LibWebView/ExtensionContainers.cpp", "if (page.client().is_private() == IsPrivate::No)"): (
         1,
         "the pages in private windows hear of no container (V10)",
+    ),
+    (
+        "Libraries/LibWebView/ExtensionMenus.cpp",
+        "is_tab_of(*extension, *tab) || tab->is_private() != view.is_private()",
+    ): (
+        1,
+        "a page of an extension offers the menu of any tab that the extension sees, except across private windows (V25)",
+    ),
+    ("Libraries/LibWebView/ExtensionMenus.cpp", "subject->is_private() != view.is_private()"): (
+        1,
+        "a page of an extension offers the menu of any tab that the extension sees, except across private windows (V25)",
     ),
     ("Libraries/LibWebView/ExtensionTabs.cpp", ".is_private = view.is_private() == IsPrivate::Yes"): (
         1,
@@ -81,7 +111,10 @@ POLICY = {
         1,
         "a tab never moves between or opens in the wrong kind of window (V10); its session is chosen by its key",
     ),
-    ("Libraries/LibWebView/ExtensionWebNavigation.cpp", "navigation.is_private = view->is_private() == IsPrivate::Yes"): (
+    (
+        "Libraries/LibWebView/ExtensionWebNavigation.cpp",
+        "navigation.is_private = view->is_private() == IsPrivate::Yes",
+    ): (
         1,
         "only extensions that run in private windows hear of the navigations there (V22)",
     ),
@@ -105,21 +138,36 @@ POLICY = {
         1,
         "compares events, not privacy",
     ),
-    ("Libraries/LibWebView/FileDownloader.cpp", "is_private == IsPrivate::No && mark_as_web_download"): (
-        1,
-        "a private download is not marked with its origin",
-    ),
-    ("Libraries/LibWebView/FileDownloader.cpp", "download.is_private() == IsPrivate::No"): (
-        1,
-        "a private session leaves no record of its downloads",
-    ),
     ("Libraries/LibWebView/FileDownloader.cpp", "download.is_private() == is_private"): (
         1,
         "the download list is shared by the default session and the containers (SPEC §C), and kept apart from the private one",
     ),
-    ("Libraries/LibWebView/FileDownloader.cpp", "download.is_private() == *only_of_session"): (
+    (
+        "Libraries/LibWebView/FileDownloader.cpp",
+        "only_of_session.map([](auto is_private) { return is_private == IsPrivate::Yes; })",
+    ): (
         1,
         "the download list is shared by the default session and the containers (SPEC §C), and kept apart from the private one",
+    ),
+    ("Libraries/LibWebView/FileDownloader.cpp", "session.is_private() == IsPrivate::Yes ? &session : nullptr"): (
+        1,
+        "the key of a private session does not say which one it is, so the download holds on to its own",
+    ),
+    ("Libraries/LibWebView/FileDownloader.cpp", "if (is_private == IsPrivate::Yes)"): (
+        1,
+        "a pending or detached download is one that outlives its private window",
+    ),
+    ("Libraries/LibWebView/FileDownloader.cpp", "pending.has_value() && pending->session->is_private() == IsPrivate::Yes"): (
+        1,
+        "a pending or detached download is one that outlives its private window",
+    ),
+    ("Libraries/LibWebView/FileDownloader.cpp", "return entry.value.session->is_private() == IsPrivate::Yes;"): (
+        1,
+        "a pending or detached download is one that outlives its private window",
+    ),
+    ("Libraries/LibWebView/FileDownloader.cpp", "pending->session->is_private() == IsPrivate::No"): (
+        1,
+        "a private session ends with its windows or by a reset; every other session outlives them",
     ),
     (
         "Libraries/LibWebView/RequestServerManager.cpp",
@@ -132,6 +180,17 @@ POLICY = {
     ("Libraries/LibWebView/RequestServerManager.cpp", "session.is_private() == IsPrivate::No"): (
         1,
         "a private session has no disk cache (V3)",
+    ),
+    (
+        "Libraries/LibWebView/Rust/src/downloads/mod.rs",
+        "only_private.is_none_or(|is_private| download.is_private == is_private)",
+    ): (
+        1,
+        "the download list is shared by the default session and the containers (SPEC §C), and kept apart from the private one",
+    ),
+    ("Libraries/LibWebView/Rust/src/downloads/mod.rs", "download.is_private && session.is_none_or("): (
+        1,
+        "a private session leaves no record of its downloads",
     ),
     ("Libraries/LibWebView/Rust/src/web_extensions/tabs.rs", "window.id == window_id && window.is_private"): (
         1,
@@ -153,17 +212,43 @@ POLICY = {
         1,
         "maps privacy to the key of the default or the private session",
     ),
-    ("Libraries/LibWebView/Settings.cpp", "if (is_private == IsPrivate::Yes) {"): (
+    (
+        "Libraries/LibWebView/Settings.cpp",
+        "is_private == IsPrivate::Yes && !m_private_last_open_directory.is_empty()",
+    ): (
+        1,
+        "the last directory of a file picker is a setting (SPEC §C), and what a private window opened is not saved",
+    ),
+    ("Libraries/LibWebView/Settings.cpp", "if (is_private == IsPrivate::Yes)"): (
         3,
         "per-host zoom and force-dark are shared by the default session and the containers (SPEC §C), and kept apart from the private one",
     ),
-    ("Libraries/LibWebView/Settings.cpp", "if (is_private == IsPrivate::No) {"): (
-        2,
-        "per-host zoom and force-dark are shared by the default session and the containers (SPEC §C), and kept apart from the private one",
+    ("Libraries/LibWebView/Settings.cpp", ".is_private = is_private == IsPrivate::Yes }"): (
+        3,
+        "per-host zoom, force-dark and the last directory are shared by the default session and the containers (SPEC §C), and kept apart from the private one",
+    ),
+    ("Libraries/LibWebView/Settings.cpp", "is_private == IsPrivate::Yes && on_private_force_dark_change"): (
+        1,
+        "only private windows are told of a private force-dark choice",
+    ),
+    ("Libraries/LibWebView/Settings.cpp", "is_private == IsPrivate::No && configured_url"): (
+        1,
+        "an extension supplies no new tab page to private windows",
+    ),
+    (
+        "Libraries/LibWebView/UIRequestSession.h",
+        "is_private == IsPrivate::Yes ? Application::private_session_if_open()",
+    ): (
+        1,
+        "the key of a private session does not say which one it is, so a request uses the open one or its own",
     ),
     ("Libraries/LibWebView/Utilities.cpp", "is_private == IsPrivate::Yes || !url.host()"): (
         1,
         "the system is not told which host a private page plays",
+    ),
+    ("Libraries/LibWebView/ViewImplementation.cpp", "if (is_private() == IsPrivate::No)"): (
+        1,
+        "a private window has no menu item that opens a link outside private windows",
     ),
     ("Libraries/LibWebView/ViewImplementation.cpp", "website.has_value() && is_private() == IsPrivate::No"): (
         1,
@@ -176,6 +261,10 @@ POLICY = {
     ("Libraries/LibWebView/ViewImplementation.cpp", "if (related_view || is_private == IsPrivate::No)"): (
         1,
         "a tab never moves between or opens in the wrong kind of window (V10); its session is chosen by its key",
+    ),
+    ("Libraries/LibWebView/ViewImplementation.cpp", "is_private()) != m_zoom_level_of_host"): (
+        1,
+        "compares zoom levels, not privacy",
     ),
     ("Libraries/LibWebView/WebContentPage.cpp", "view->is_private() == IsPrivate::Yes"): (
         2,
@@ -192,6 +281,10 @@ POLICY = {
     ("Libraries/LibWebView/WorkerAgentManager.cpp", "entry.value.client->is_private() == IsPrivate::Yes"): (
         1,
         "a private worker without owners does not outlive them",
+    ),
+    ("Services/Hub/ConnectionFromUIContainers.cpp", "view->is_private() == WebView::IsPrivate::Yes"): (
+        1,
+        "a link in a private window opens in no container (V10)",
     ),
     ("Services/Hub/View.cpp", "view.is_private() == WebView::IsPrivate::No"): (
         1,
