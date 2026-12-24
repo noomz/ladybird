@@ -3312,3 +3312,95 @@ TEST_CASE(v14_v18_reopening_a_closed_window_keeps_the_tabs_of_containers_that_ar
         EXPECT_EQ(rest->tabs[0].history->entries[0].url.serialize(), "https://work.example/"sv);
     }
 }
+
+// A tab of a container that is gone cannot load again, so nothing of it stays stored (SPEC V9).
+TEST_CASE(v9_removing_a_container_deletes_every_stored_tab_of_it)
+{
+    auto removed = ContainerId::generate();
+    auto kept = ContainerId::generate();
+    for (auto persists : { true, false }) {
+        auto database = create_session_database();
+        auto container_is_removed = false;
+        auto containers_are_known = true;
+        auto is_available = [&]() -> SessionStore::ContainerAvailability {
+            return [&](ContainerId const& id) { return id == kept || (id == removed && !container_is_removed); };
+        };
+        auto are_known = [&]() -> SessionStore::ContainersAreKnown {
+            return [&] { return containers_are_known; };
+        };
+        auto store = persists ? TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::None, is_available(), are_known())) : SessionStore::create(is_available(), are_known());
+        auto open_tab_in = [&](SessionWindowId window, StringView url, Optional<ContainerId> container_id) {
+            auto tab = MUST(store->tab_opened({ .window_id = window, .initial_url = parse_url(url), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = move(container_id) }));
+            store->update_tab_state({ .tab_id = tab, .history = make_snapshot({ url }), .url = parse_url(url) });
+            return tab;
+        };
+        auto count_tabs_of = [&](ContainerId const& container_id) {
+            return select_i64(*database, MUST(String::formatted("SELECT COUNT(*) FROM SessionTabs WHERE container_id = '{}';", container_id)));
+        };
+        auto count_entries_of_removed_container = [&] {
+            return select_i64(*database, "SELECT COUNT(*) FROM SessionEntries WHERE url LIKE 'https://removed-%';"_string);
+        };
+
+        auto window = TRY_OR_FAIL(store->window_opened());
+        (void)open_tab_in(window, "https://default.example/"sv, {});
+        (void)open_tab_in(window, "https://kept-open.example/"sv, kept);
+        TRY_OR_FAIL(store->tab_closed({ .tab_id = open_tab_in(window, "https://removed-closed.example/"sv, removed), .closed_at = UnixDateTime::now() }));
+        TRY_OR_FAIL(store->tab_closed({ .tab_id = open_tab_in(window, "https://kept-closed.example/"sv, kept), .closed_at = UnixDateTime::now() }));
+        auto closed_window = TRY_OR_FAIL(store->window_opened());
+        (void)open_tab_in(closed_window, "https://removed-in-window.example/"sv, removed);
+        (void)open_tab_in(closed_window, "https://default-in-window.example/"sv, {});
+        TRY_OR_FAIL(store->window_closing({ .window_id = closed_window, .active_tab_index = 1, .closed_at = UnixDateTime::now() }));
+
+        if (persists) {
+            // Closes whose writes fail are written again later, from what the store holds of them.
+            auto tab_whose_close_fails = open_tab_in(window, "https://removed-pending.example/"sv, removed);
+            auto window_whose_close_fails = TRY_OR_FAIL(store->window_opened());
+            (void)open_tab_in(window_whose_close_fails, "https://removed-in-pending-window.example/"sv, removed);
+            (void)open_tab_in(window_whose_close_fails, "https://default-in-pending-window.example/"sv, {});
+            store->flush_dirty_state();
+            TRY_OR_FAIL(database->execute_raw("CREATE TRIGGER InjectedFailure BEFORE INSERT ON Sessions BEGIN SELECT RAISE(ABORT, 'injected'); END;"sv));
+            EXPECT(store->tab_closed({ .tab_id = tab_whose_close_fails, .closed_at = UnixDateTime::now() }).is_error());
+            TRY_OR_FAIL(database->execute_raw("DROP TRIGGER InjectedFailure;"sv));
+            TRY_OR_FAIL(database->execute_raw("CREATE TRIGGER InjectedFailure BEFORE UPDATE ON Sessions BEGIN SELECT RAISE(ABORT, 'injected'); END;"sv));
+            (void)store->window_closing({ .window_id = window_whose_close_fails, .active_tab_index = 1, .closed_at = UnixDateTime::now() });
+            TRY_OR_FAIL(database->execute_raw("DROP TRIGGER InjectedFailure;"sv));
+            EXPECT_EQ(select_i64(*database, MUST(String::formatted("SELECT COUNT(*) FROM Sessions WHERE kind = 0 AND id = {};", window_whose_close_fails))), 1);
+            EXPECT_EQ(count_tabs_of(removed), 4);
+            EXPECT_EQ(count_entries_of_removed_container(), 4);
+        }
+
+        // NB: With a containers file that cannot be read, the stand-ins have other IDs, and nothing is deleted.
+        container_is_removed = true;
+        containers_are_known = false;
+        TRY_OR_FAIL(store->remove_tabs_of_missing_containers());
+        if (persists)
+            EXPECT_EQ(count_tabs_of(removed), 4);
+
+        containers_are_known = true;
+        TRY_OR_FAIL(store->remove_tabs_of_missing_containers());
+        if (persists) {
+            EXPECT_EQ(count_tabs_of(removed), 0);
+            EXPECT_EQ(count_entries_of_removed_container(), 0);
+            store->flush_dirty_state();
+            EXPECT_EQ(count_tabs_of(removed), 0);
+            EXPECT_EQ(count_entries_of_removed_container(), 0);
+            EXPECT_EQ(count_tabs_of(kept), 2);
+        }
+
+        // NB: The answer is given as if the container were still there, so that only what is gone from the store is missing.
+        container_is_removed = false;
+        Vector<ByteString> closed_tabs;
+        while (true) {
+            auto unit = TRY_OR_FAIL(store->take_most_recently_closed());
+            if (!unit.has_value())
+                break;
+            for (auto const& tab : unit->tabs)
+                closed_tabs.append(tab.active_url.serialize().to_byte_string());
+        }
+        quick_sort(closed_tabs);
+        if (persists)
+            EXPECT_EQ(closed_tabs, (Vector<ByteString> { "https://default-in-pending-window.example/", "https://default-in-window.example/", "https://kept-closed.example/" }));
+        else
+            EXPECT_EQ(closed_tabs, (Vector<ByteString> { "https://default-in-window.example/", "https://kept-closed.example/" }));
+    }
+}

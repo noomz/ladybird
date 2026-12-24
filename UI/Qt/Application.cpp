@@ -1538,6 +1538,15 @@ void Application::create_session_store(ByteString const& data_directory, bool pe
     }
     create_hidden_container_tabs(move(database_in_use));
 
+    // NB: A tab of a container that is gone could not load again (SPEC V9, V18). What the store keeps of it would stay
+    //     for as long as this run lasts, with its URLs and what its pages kept.
+    auto forget_tabs_of_missing_containers = [this] {
+        if (auto result = m_session_store->remove_tabs_of_missing_containers(); result.is_error())
+            warnln("Unable to forget the stored tabs of removed containers: {}", result.error());
+    };
+    forget_tabs_of_missing_containers();
+    QObject::connect(&RemoteContainers::the(), &RemoteContainers::containers_changed, qApp, forget_tabs_of_missing_containers);
+
     m_session_store->on_closed_units_changed = [this] {
         on_recently_closed_entries_changed();
     };

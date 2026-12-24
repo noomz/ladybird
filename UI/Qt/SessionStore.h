@@ -237,6 +237,10 @@ public:
     bool has_unrestored_tab_in(WebView::ContainerId const&) const;
     ErrorOr<Optional<ClosedSessionUnit>> take_closed_unit(SessionWindowId);
     ErrorOr<void> remove_entries_accessed_since(UnixDateTime);
+    // Deletes every stored tab of a container that is gone, with its history, also those of closed tabs and windows
+    // (SPEC V9). The tabs that are open now are the windows' to close. While the containers are not known, it deletes
+    // nothing.
+    ErrorOr<void> remove_tabs_of_missing_containers();
     // Drops what the pages of the container kept with their history entries, in every tab that is stored, open or
     // closed, so that such a tab comes back with its URLs alone.
     ErrorOr<void> drop_page_state_of(WebView::ContainerId const&);
@@ -313,6 +317,7 @@ private:
         Database::StatementID select_lifecycle;
         Database::StatementID write_lifecycle;
         Database::StatementID drop_page_state_of_container;
+        Database::StatementID select_container_tabs;
         SessionHistorySnapshotStatements snapshot_statements;
     };
 
@@ -507,6 +512,8 @@ private:
         ErrorOr<void> write_lifecycle(bool clean_exit, u32 consecutive_unclean_exits, bool restart = false);
         ErrorOr<void> forget_all_but_pinned_tabs();
         ErrorOr<void> drop_page_state_of(WebView::ContainerId const&);
+        // Leaves the tabs that are open now, whose rows are written again from what the store holds of them.
+        ErrorOr<void> delete_tabs_of_gone_containers(Containers const&, Function<bool(SessionTabId)> const& is_open);
 
         ErrorOr<IdAllocators> create_id_allocators();
         ErrorOr<WebView::SessionHistorySnapshot> load_tab_snapshot(SessionTabId, size_t current_used_step_index);
@@ -603,6 +610,7 @@ private:
         void prune_closed_units(UnitKind, u32 max_units);
         Vector<SessionWindowId> remove_closed_units_since(UnixDateTime);
         void drop_page_state_of(WebView::ContainerId const&);
+        void remove_closed_tabs_matching(Function<bool(ClosedTab const&)> const&);
 
         Optional<SessionWindowId> default_window;
 

@@ -6410,6 +6410,41 @@ TEST_CASE(v9_v15_containers_page_counts_unloaded_tabs)
     EXPECT(is_removed(id));
 }
 
+// The session store hides the closed tabs of a container that is not listed. One that is gone must not stay stored.
+TEST_CASE(v9_v18_closed_tabs_of_a_container_are_deleted_when_it_is_gone_and_kept_while_it_is_not_known)
+{
+    Test::PageServer server { [](StringView) {
+        return Test::PageResponse { .body = "<!DOCTYPE html><title>page</title>"sv };
+    } };
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto id = create_container("Closed earlier"sv);
+    window.new_tab_from_url(server.url("127.0.0.1"sv, "/"sv), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), WebView::SessionKey { id });
+    VERIFY(QTest::qWaitFor([&] { return window.tab_count() == 2 && window.tab_at(1)->is_loaded() && window.tab_at(1)->title() == "page" && !window.tab_at(1)->view().is_loading(); }));
+    QPointer<Tab> closed = window.tab_at(1);
+    VERIFY(window.close_tab(1, SessionStore::KeepForReopening::Yes));
+    VERIFY(QTest::qWaitFor([&] { return !closed; }));
+    auto has_closed_tab_of_the_container = [&] {
+        return any_of(window.session().recently_closed_units(100), [&](auto const& unit) { return unit.container_id == Optional<WebView::ContainerId> { id }; });
+    };
+    VERIFY(has_closed_tab_of_the_container());
+
+    // NB: The UI hears of the containers as the Hub would tell it, and then of all of them again, which shows a tab
+    //     that was only hidden.
+    auto state = window.container_state();
+    auto other_containers = state.containers;
+    other_containers.remove_all_matching([&](auto const& container) { return container.id == id; });
+    auto hear_of = [&](bool is_read_only) {
+        RemoteContainers::the().set_state(other_containers, state.site_assignments, is_read_only);
+        RemoteContainers::the().set_state(state.containers, state.site_assignments, false);
+    };
+    hear_of(true);
+    EXPECT(has_closed_tab_of_the_container());
+    hear_of(false);
+    EXPECT(!has_closed_tab_of_the_container());
+
+    EXPECT_EQ(remove_and_wait(id), Optional<String> {});
+}
+
 TEST_CASE(v34_temporary_container_goes_with_its_last_tab)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });

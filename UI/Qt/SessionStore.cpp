@@ -444,6 +444,7 @@ ErrorOr<SessionStore::PersistedStorage> SessionStore::PersistedStorage::create(D
             INNER JOIN SessionTabs ON SessionHistories.tab_id = SessionTabs.id
             WHERE SessionTabs.container_id = :container_id);
     )#"sv));
+    statements.select_container_tabs = TRY(database.prepare_statement("SELECT SessionTabs.id AS id, SessionTabs.session_id AS session_id, SessionTabs.container_id AS container_id, Sessions.kind AS kind FROM SessionTabs INNER JOIN Sessions ON Sessions.id = SessionTabs.session_id WHERE SessionTabs.container_id IS NOT NULL;"sv));
     statements.snapshot_statements = TRY(prepare_session_history_snapshot_statements(database));
 
     return PersistedStorage { database, move(statements) };
@@ -731,6 +732,25 @@ void SessionStore::TransientStorage::drop_page_state_of(WebView::ContainerId con
         for (auto& tab : unit.tabs)
             drop_page_state_of_tab(tab, container_id);
     }
+}
+
+void SessionStore::TransientStorage::remove_closed_tabs_matching(Function<bool(ClosedTab const&)> const& matches)
+{
+    for (auto& unit : m_closed_units) {
+        Vector<ClosedTab> tabs;
+        Optional<size_t> surviving_active_tab;
+        for (size_t i = 0; i < unit.tabs.size(); ++i) {
+            if (matches(unit.tabs[i]))
+                continue;
+            if (index_as_i64(i) == unit.active_tab_index)
+                surviving_active_tab = tabs.size();
+            tabs.append(move(unit.tabs[i]));
+        }
+        if (!tabs.is_empty())
+            unit.active_tab_index = surviving_active_tab.has_value() ? index_as_i64(*surviving_active_tab) : clamp<i64>(unit.active_tab_index, 0, index_as_i64(tabs.size() - 1));
+        unit.tabs = move(tabs);
+    }
+    m_closed_units.remove_all_matching([](auto const& unit) { return unit.tabs.is_empty(); });
 }
 
 void SessionStore::TransientStorage::set_closed_units(Vector<ClosedUnit> closed_units)
@@ -1047,6 +1067,47 @@ ErrorOr<void> SessionStore::PersistedStorage::drop_page_state_of(WebView::Contai
         TRY(bind("navigation_state"sv, navigation_state.data.bytes()));
         TRY(bind("scroll_restoration_mode"sv, encode_scroll_restoration_mode(Web::HTML::ScrollRestorationMode::Auto)));
         return bind("container_id"sv, container_id.to_string());
+    });
+}
+
+ErrorOr<void> SessionStore::PersistedStorage::delete_tabs_of_gone_containers(Containers const& containers, Function<bool(SessionTabId)> const& is_open)
+{
+    return database->transaction([&]() -> ErrorOr<void> {
+        struct TabRow {
+            SessionTabId tab_id { 0 };
+            SessionWindowId session_id { 0 };
+            bool is_in_closed_unit { false };
+        };
+        Vector<TabRow> tab_rows;
+        TRY(database->try_execute_bound_statement(
+            statements.select_container_tabs,
+            [](auto&) -> ErrorOr<void> { return {}; },
+            [&](Database::ResultRow& row) -> ErrorOr<void> {
+                // NB: A row that cannot be read is left to the start that loads its window or unit, which deletes it.
+                auto container_id = read_container_id(row);
+                if (container_id.is_error() || containers.state_of(container_id.value()) != ContainerState::Gone)
+                    return {};
+                auto tab_id = TRY(row.read_integer<SessionTabId>("id"sv));
+                if (is_open(tab_id))
+                    return {};
+                tab_rows.append({
+                    .tab_id = tab_id,
+                    .session_id = TRY(row.read_integer<SessionWindowId>("session_id"sv)),
+                    .is_in_closed_unit = TRY(row.read_integer<i64>("kind"sv)) != to_underlying(UnitKind::OpenWindow),
+                });
+                return {};
+            }));
+
+        // Buffered so the deletes never run while the select is still stepping.
+        Vector<SessionWindowId> closed_units;
+        for (auto const& tab_row : tab_rows) {
+            TRY(delete_tab_rows(tab_row.tab_id));
+            if (tab_row.is_in_closed_unit && !closed_units.contains_slow(tab_row.session_id))
+                closed_units.append(tab_row.session_id);
+        }
+        for (auto closed_unit : closed_units)
+            (void)TRY(compact_closed_unit(closed_unit));
+        return {};
     });
 }
 
@@ -2293,7 +2354,8 @@ void SessionStore::append_closed_window_unit(PendingWindowClose const& pending)
 
 ErrorOr<void> SessionStore::finish_tab_close(PendingTabClose const& pending)
 {
-    if (!is_tab_worth_keeping(pending.tab.url)) {
+    // NB: A close whose write failed is written later, when the container of its tab may be gone (SPEC V9).
+    if (!is_tab_worth_keeping(pending.tab.url) || m_containers.state_of(pending.tab.container_id) == ContainerState::Gone) {
         if (m_persisted_storage.has_value()) {
             TRY(m_persisted_storage->discard_tab({
                 .id = pending.tab_id,
@@ -2325,8 +2387,21 @@ ErrorOr<void> SessionStore::finish_tab_close(PendingTabClose const& pending)
     return {};
 }
 
-ErrorOr<void> SessionStore::finish_window_close(PendingWindowClose const& pending)
+ErrorOr<void> SessionStore::finish_window_close(PendingWindowClose const& window_close)
 {
+    // NB: A close whose write failed is written later, when the container of one of its tabs may be gone (SPEC V9).
+    auto is_of_gone_container = [&](auto const& member) { return m_containers.state_of(member.tab.container_id) == ContainerState::Gone; };
+    Optional<PendingWindowClose> without_gone_containers;
+    if (any_of(window_close.members, is_of_gone_container)) {
+        without_gone_containers = window_close;
+        for (auto const& member : window_close.members) {
+            if (m_persisted_storage.has_value() && is_of_gone_container(member))
+                TRY(m_persisted_storage->discard_tab({ .id = member.tab_id, .remaining_window = {} }));
+        }
+        without_gone_containers->members.remove_all_matching(is_of_gone_container);
+    }
+    auto const& pending = without_gone_containers.has_value() ? *without_gone_containers : window_close;
+
     bool any_tab_worth_keeping = false;
     for (auto const& member : pending.members)
         any_tab_worth_keeping |= is_tab_worth_keeping(member.tab.url);
@@ -2835,6 +2910,18 @@ ErrorOr<void> SessionStore::remove_entries_accessed_since(UnixDateTime since)
     }
 
     return retry_pending_clear_closed_units();
+}
+
+ErrorOr<void> SessionStore::remove_tabs_of_missing_containers()
+{
+    m_transient_storage.remove_closed_tabs_matching([&](auto const& tab) {
+        return m_containers.state_of(tab.container_id) == ContainerState::Gone;
+    });
+    if (!m_persisted_storage.has_value())
+        return {};
+    return m_persisted_storage->delete_tabs_of_gone_containers(m_containers, [&](SessionTabId tab_id) {
+        return m_transient_storage.find_tab(tab_id) != nullptr;
+    });
 }
 
 ErrorOr<void> SessionStore::drop_page_state_of(WebView::ContainerId const& container_id)
