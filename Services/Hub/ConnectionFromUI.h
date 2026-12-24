@@ -76,6 +76,7 @@ private:
     virtual void download_updated(WebView::FileDownloader::Download const&) override;
     virtual void detached_downloads_changed(bool) override;
     virtual void download_removed(u64 id, WebView::IsPrivate) override;
+    virtual void pending_container_download_ended() override;
 
     FFI::Service const& m_service;
     IPC::ReplyScope m_extension_requests;

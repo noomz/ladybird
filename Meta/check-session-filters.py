@@ -157,7 +157,7 @@ POLICY = {
         1,
         "a pending or detached download is one that outlives its private window",
     ),
-    ("Libraries/LibWebView/FileDownloader.cpp", "pending.has_value() && pending->session->is_private() == IsPrivate::Yes"): (
+    ("Libraries/LibWebView/FileDownloader.cpp", "if (pending->session->is_private() == IsPrivate::Yes)"): (
         1,
         "a pending or detached download is one that outlives its private window",
     ),

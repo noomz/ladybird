@@ -509,6 +509,8 @@ endpoint HubClient
     download_added(Hub::DownloadState download) =|
     download_updated(Hub::DownloadState download) =|
     download_removed(u64 id, WebView::IsPrivate is_private) =|
+    // NB: The UI is not told of a download before its response arrives, but it keeps a temporary container in use.
+    pending_container_download_ended() =|
     app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key) =|
     app_open_url_in_new_window(URL::URL url, WebView::SessionKey session_key) =|
     app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key, bool explicit_session) =|

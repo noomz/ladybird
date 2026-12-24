@@ -172,6 +172,11 @@ void ConnectionFromUI::download_removed(u64 id, WebView::IsPrivate is_private)
     send<Messages::HubClient::DownloadRemoved>(id, is_private);
 }
 
+void ConnectionFromUI::pending_container_download_ended()
+{
+    send<Messages::HubClient::PendingContainerDownloadEnded>();
+}
+
 void ConnectionFromUI::crash_reports_changed()
 {
     send<Messages::HubClient::CrashReportsChanged>();

@@ -156,6 +156,8 @@ public:
     Optional<PendingDownload> pending_download(u64) const;
     void finish_pending_download(u64);
 
+    // Whether a download of the session has yet to end, also one whose response has not arrived.
+    bool has_active_or_pending_download_in(SessionKey const&) const;
     bool has_detached_downloads() const;
     void append_download_data(u64 id, ReadonlyBytes);
     void finish_download(u64 id);
@@ -231,6 +233,8 @@ public:
     virtual void download_updated(FileDownloader::Download const&) { }
     virtual void detached_downloads_changed(bool) { }
     virtual void download_removed(u64, IsPrivate) { }
+    // A pending download of a container ended, or its response has made it one of the downloads.
+    virtual void pending_container_download_ended() { }
 
 private:
     WeakPtr<FileDownloader> m_file_downloader;

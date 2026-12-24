@@ -543,6 +543,11 @@ void HubConnection::download_removed(u64 id, WebView::IsPrivate is_private)
     RemoteDownloads::the().did_remove(id, is_private);
 }
 
+void HubConnection::pending_container_download_ended()
+{
+    TemporaryContainers::the().pending_download_ended();
+}
+
 void HubConnection::pip_open(u64 view_id, u64 owner_view_id, Gfx::IntSize video_size)
 {
     Application::the().open_picture_in_picture_window(view_id, owner_view_id, video_size);

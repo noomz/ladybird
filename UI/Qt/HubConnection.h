@@ -129,6 +129,7 @@ private:
     virtual void download_updated(Hub::DownloadState download) override;
     virtual void detached_downloads_changed(bool) override;
     virtual void download_removed(u64 id, WebView::IsPrivate is_private) override;
+    virtual void pending_container_download_ended() override;
     virtual void app_open_url_in_new_tab(URL::URL url, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key) override;
     virtual void app_open_url_in_new_window(URL::URL url, WebView::SessionKey session_key) override;
     virtual void app_open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor navigation, Web::HTML::ActivateTab activate_tab, Optional<u64> source_view_id, WebView::SessionKey session_key, bool explicit_session) override;

@@ -5071,10 +5071,7 @@ NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_temporar
             return Error::from_string_literal("Container is already being removed or cleared");
         if (m_container_sessions->defers_deleting_data())
             return Error::from_string_literal("Another browser may be using the container");
-        auto has_active_download = any_of(m_file_downloader.downloads(), [&](auto const& download) {
-            return FileDownloader::status_is_active(download.status) && download.session_key == SessionKey { id };
-        });
-        if (has_active_download)
+        if (m_file_downloader.has_active_or_pending_download_in(SessionKey { id }))
             return Error::from_string_literal("Container has an active download");
         return {};
     };

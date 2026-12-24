@@ -1400,6 +1400,44 @@ TEST_CASE(v9_removing_a_container_stops_its_pending_hyperlink_request)
     Core::EventLoop::current().spin_until([&] { return server.disconnected_before_headers(); });
 }
 
+TEST_CASE(v34_temporary_container_waits_for_its_pending_hyperlink_request)
+{
+    Test::HeadlessTestEnvironment environment { "TestTemporaryContainerDownload"sv };
+    VERIFY(setenv("XDG_DOWNLOAD_DIR", environment.directory().characters(), 1) == 0);
+    signal(SIGPIPE, SIG_IGN);
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
+    auto body = make_body(4096);
+    TestHttpServer server { "Content-Type: application/octet-stream\r\n"sv, body, {} };
+    auto container = TRY_OR_FAIL(WebView::Application::create_temporary_container()).id;
+    auto other_container = TRY_OR_FAIL(WebView::Application::create_temporary_container()).id;
+    auto timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(10), [] { });
+    timer->start();
+    {
+        auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, container);
+        load_page(*view, server.page_url());
+        server.hold_headers(true);
+        click_download_link(*view, server.url().serialize(), "temporary.bin"sv);
+        Core::EventLoop::current().spin_until([&] { return server.request_count() > 0; });
+    }
+
+    auto remove = [&](WebView::ContainerId const& id) {
+        Optional<bool> is_removed;
+        app->remove_temporary_container(id)->when_resolved([&](auto) { is_removed = true; }).when_rejected([&](Error&) { is_removed = false; });
+        Core::EventLoop::current().spin_until([&] { return is_removed.has_value(); });
+        return *is_removed;
+    };
+    EXPECT(app->file_downloader().downloads().is_empty());
+    EXPECT(!remove(container));
+    EXPECT(remove(other_container));
+
+    FinishedDownloadRecorder recorder;
+    server.hold_headers(false);
+    Core::EventLoop::current().spin_until([&] { return recorder.finished().has_value(); });
+    expect_download_holds_body("a download of a temporary container"sv, *recorder.finished(), body);
+    EXPECT(remove(container));
+}
+
 TEST_CASE(old_private_views_cannot_start_downloads_after_reset)
 {
     Test::HeadlessTestEnvironment environment { "TestPrivateDownloadsAfterReset"sv };

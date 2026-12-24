@@ -425,8 +425,20 @@ Optional<FileDownloader::PendingDownload> FileDownloader::pending_download(u64 i
 void FileDownloader::finish_pending_download(u64 id)
 {
     auto pending = m_pending_downloads.take(id);
-    if (pending.has_value() && pending->session->is_private() == IsPrivate::Yes)
+    if (!pending.has_value())
+        return;
+    if (pending->session->is_private() == IsPrivate::Yes)
         notify_detached_downloads_changed();
+    if (pending->session->container_id.has_value()) {
+        for (auto& observer : m_observers)
+            observer.pending_container_download_ended();
+    }
+}
+
+bool FileDownloader::has_active_or_pending_download_in(SessionKey const& session_key) const
+{
+    return any_of(m_pending_downloads, [&](auto const& entry) { return Application::session_key_of(*entry.value.session) == session_key; })
+        || any_of(downloads(), [&](auto const& download) { return status_is_active(download.status) && download.session_key == session_key; });
 }
 
 void FileDownloader::cancel_pending_private_downloads()

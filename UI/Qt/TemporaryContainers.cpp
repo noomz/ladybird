@@ -40,6 +40,11 @@ void TemporaryContainers::window_opened()
     queue_check();
 }
 
+void TemporaryContainers::pending_download_ended()
+{
+    queue_check();
+}
+
 void TemporaryContainers::download_updated(RemoteDownloads::Download const& download)
 {
     // NB: The Hub does not tell which container a download is in, so the end of any download may free one.

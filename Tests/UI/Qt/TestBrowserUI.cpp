@@ -6208,6 +6208,30 @@ TEST_CASE(v34_container_that_the_hub_keeps_is_tried_again_when_a_download_ends)
     }
 }
 
+TEST_CASE(v34_pending_download_keeps_its_container_until_it_ends)
+{
+    auto file_was_requested = false;
+    Test::PageServer server { [&](StringView path) {
+        if (path != "/file"sv)
+            return Test::PageResponse { .body = "<!DOCTYPE html><title>loaded</title><a href='/file' download>File</a>"sv };
+        file_was_requested = true;
+        // NB: Such a response makes no download, so the UI never lists one.
+        return Test::PageResponse { .status = "204 No Content"sv, .hold = true };
+    } };
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto id = create_temporary_container();
+    auto& tab = window.new_tab_from_url(server.url("127.0.0.1"sv, "/"sv), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), WebView::SessionKey { id });
+    VERIFY(QTest::qWaitFor([&] { return tab.title() == "loaded" && !tab.view().is_loading(); }));
+    tab.view().load(URL::Parser::basic_parse("javascript:void document.querySelector('a').click()"sv).release_value());
+    VERIFY(QTest::qWaitFor([&] { return file_was_requested; }));
+
+    close_tab_and_wait(window, tab);
+    EXPECT(is_kept(id));
+    EXPECT(!server.held_requests_were_cancelled());
+    server.send_held_responses();
+    EXPECT(is_removed(id));
+}
+
 TEST_CASE(v21_quit_warning_counts_a_resumable_download_of_a_container)
 {
     Hub::DownloadState download;

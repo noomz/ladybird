@@ -29,6 +29,8 @@ public:
     // A tab may never have had a view, and a view, such as that of a picture-in-picture window, may outlive its tab.
     void tab_or_view_destroyed(WebView::SessionKey const&);
     void window_opened();
+    // The Hub refuses to remove a container for a download that the UI does not know of yet.
+    void pending_download_ended();
     // Looks at every temporary container, once the windows and tabs of the last run are restored.
     void remove_unused_after_start(SessionStore const&);
 
