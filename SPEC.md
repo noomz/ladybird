@@ -267,11 +267,11 @@ V33: The setting `chooseContainerForNewTab` makes the new-tab button ask for a c
 
 V34: A temporary container is removed, with its data, once it is unused. [test: v34_*]
 - It is an ordinary container with `is_temporary` set. It is listed after the others, and every other rule applies to it. Its name is "Temporary n" with the lowest free n, and its color follows from n. An edit keeps the flag.
-- It is in use while any of these exists: a tab of it in any window, loaded or not; a hidden tab of it (V28); an active download of it, which a removal would end.
-- The check runs after a tab of the container is destroyed, and not before, because removal fails while the view exists (V9). It runs again when a download ends and when a window opens. Only a container that lost a tab in this run is checked, so a new one that has no tab yet stays.
+- It is in use while any of these exists: a tab of it in any window, loaded or not; a hidden tab of it (V28); a tab of it that a start after a crash did not restore, but that the user may still restore, until the next start; an active download of it, which a removal would end.
+- The check runs after a tab of the container is destroyed, and not before, because removal fails while the view exists (V9). It runs again when a download ends, when a window opens, and when another view of the container is destroyed, such as a Picture-in-Picture window that outlives its tab. If the Hub refuses for another reason, the container stays until one of these happens or until the next start. Only a container that lost a tab in this run is checked, so a new one that has no tab yet stays.
 - A quit, a restart or a signal is not a close. Nor is closing the last ordinary window, because the session store counts it as left open until another window opens. The tabs come back in the container if the session is restored (V18).
 - After the windows of a start are restored, every temporary container that is not in use is removed. This does not run after an unclean exit, because the user may still restore the tabs, or if the session store is not persistent, because it then does not know them.
-- Removal follows V9 and closes no tab. If a view of the container exists, nothing is removed. In shared-profile mode nothing is removed or marked, because another browser may have tabs of the container. The next exclusive start removes it.
+- Removal follows V9 and closes no tab. If a view of the container exists, nothing is removed. In shared-profile mode nothing is removed or marked, because another browser may have tabs of the container. The next exclusive start removes it. As for V9, an exclusive browser cannot tell that a headless or WebDriver browser uses the same profile at that time.
 - The last tab of the container cannot be reopened with Reopen Closed Tab (V18). An ordinary container is never removed by this rule. With a read-only registry (V14), no temporary container can be created.
 
 ## §T tasks
