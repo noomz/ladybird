@@ -21,6 +21,7 @@
 #include <LibURL/Parser.h>
 #include <LibURL/URL.h>
 #include <LibWebView/BrowserProcess.h>
+#include <LibWebView/ContainerConfirmation.h>
 #include <LibWebView/ExtensionCookieStores.h>
 #include <Tests/LibWebView/PageServer.h>
 #include <UI/Qt/Application.h>
@@ -4154,6 +4155,77 @@ TEST_CASE(extension_window_names_the_site_once_its_page_leaves_the_extension)
 
     window->close();
     EXPECT(QTest::qWaitFor([&] { return !window; }));
+}
+
+TEST_CASE(v11_v12_extension_window_opens_an_assigned_site_in_a_tab)
+{
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = "<!DOCTYPE html><title>kept</title>"sv }; } };
+    auto& browser_window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(browser_window);
+    auto& hub = HubConnection::the();
+    auto assign = [&](bool never_ask) {
+        WebView::SiteAssignment assignment { .host_key = "127.0.0.1:1"_string, .container = container.get<WebView::ContainerId>(), .never_ask = never_ask };
+        hub.async_set_site_assignment(assignment.host_key, {}, assignment.container, never_ask);
+        VERIFY(QTest::qWaitFor([&] { return browser_window.container_state().site_assignments.contains_slow(assignment); }));
+    };
+    auto run = [](ExtensionWindow& window, String const& script) {
+        window.view().load(URL::Parser::basic_parse(MUST(String::formatted("javascript:void {}", script))).release_value());
+    };
+    auto shows_kept_page = [&](ExtensionWindow& window) {
+        return window.view().url() == server.url("127.0.0.1"sv, "/"sv) && window.view().title() == u"kept"sv && !window.view().is_loading();
+    };
+    auto open_window_with_page = [&] {
+        auto window = open_extension_window();
+        VERIFY(window);
+        VERIFY(QTest::qWaitFor([&] { return !window->view().is_loading(); }));
+        window->view().load(server.url("127.0.0.1"sv, "/"sv));
+        VERIFY(QTest::qWaitFor([&] { return shows_kept_page(*window); }));
+        return window;
+    };
+    auto answer_confirm_page = [&](ExtensionWindow& window) {
+        VERIFY(QTest::qWaitFor([&] { return WebView::ContainerConfirmations::token_in(window.view().url()).has_value() && !window.view().is_loading(); }));
+        run(window, "setInterval(() => { if (!document.querySelector('main').hidden) document.querySelector('%23assigned').click(); }, 10)"_string);
+    };
+    // The tab is in a browser window, which comes to the front with it.
+    auto expect_new_tab = [&](StringView path) {
+        auto tab_count = browser_window.tab_count();
+        EXPECT(QTest::qWaitFor([&] { return browser_window.tab_count() == tab_count + 1; }));
+        auto& tab = *browser_window.current_tab();
+        EXPECT(session_in_hub(tab) == container);
+        EXPECT(tab.session_key() == container);
+        EXPECT(QTest::qWaitFor([&] { return tab.view().url() == unreachable_url(path); }));
+        EXPECT(QTest::qWaitFor([&] { return browser_window.isActiveWindow(); }));
+    };
+
+    assign(true);
+    auto window = open_window_with_page();
+    run(*window, "(location.href = 'http://127.0.0.1:1/at-once')"_string);
+    expect_new_tab("at-once"sv);
+    VERIFY(window);
+    EXPECT(QTest::qWaitFor([&] { return shows_kept_page(*window); }));
+
+    // The page that asks goes away with its answer, and the page that was there before comes back.
+    assign(false);
+    run(*window, "(location.href = 'http://127.0.0.1:1/confirmed')"_string);
+    answer_confirm_page(*window);
+    expect_new_tab("confirmed"sv);
+    VERIFY(window);
+    EXPECT(QTest::qWaitFor([&] { return shows_kept_page(*window); }));
+    window->close();
+    EXPECT(QTest::qWaitFor([&] { return !window; }));
+
+    // Without a page to go back to, nothing is left to show.
+    window = open_extension_window();
+    VERIFY(window);
+    VERIFY(QTest::qWaitFor([&] { return !window->view().is_loading(); }));
+    EXPECT(!window->view().can_navigate_back());
+    run(*window, "location.replace('http://127.0.0.1:1/replaced')"_string);
+    answer_confirm_page(*window);
+    expect_new_tab("replaced"sv);
+    EXPECT(QTest::qWaitFor([&] { return !window; }));
+
+    hub.async_remove_site_assignment("127.0.0.1:1"_string, {});
+    EXPECT(QTest::qWaitFor([&] { return browser_window.container_state().site_assignments.is_empty(); }));
 }
 
 TEST_CASE(extension_window_tells_what_its_page_uses)
