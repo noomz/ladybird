@@ -161,6 +161,8 @@ public:
     void finish_download(u64 id);
     void cancel_unresumable_downloads();
     void discard_private_downloads(BrowsingSession* = nullptr);
+    // Ends what is being downloaded in the session of a container, before its RequestServers go away.
+    void stop_downloads_of(BrowsingSession&);
     void cancel_download(u64 id);
     void pause_download(u64 id);
     void resume_download(u64 id);

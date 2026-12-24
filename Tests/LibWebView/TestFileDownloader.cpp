@@ -1540,6 +1540,47 @@ TEST_CASE(v21_download_uses_container_cookies)
     }
 }
 
+// The transfer holds a RequestServer of the container, which could go on writing to the cache of what is deleted.
+TEST_CASE(v9_v15_running_download_ends_with_the_data_of_its_container)
+{
+    Test::HeadlessTestEnvironment environment { "TestFileDownloader"sv };
+    auto const& test_directory = environment.directory();
+    signal(SIGPIPE, SIG_IGN);
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto& downloader = app->file_downloader();
+    auto container = WebView::Application::containers()[0].id;
+
+    for (auto removes_container : { false, true }) {
+        TestHttpServer server { make_body(4 * KiB), RangeSupport::No };
+        server.hold_responses(true);
+        auto url = URL::Parser::basic_parse(ByteString::formatted("http://127.0.0.1:{}/file", server.port())).release_value();
+        auto name = removes_container ? "removed"sv : "cleared"sv;
+        auto destination = LexicalPath::join(test_directory, ByteString::formatted("{}.bin", name));
+        auto other_destination = LexicalPath::join(test_directory, ByteString::formatted("other-than-{}.bin", name));
+
+        auto id = downloader.download_file(WebView::SessionKey { container }, url, destination);
+        // NB: A download of another session goes on, whatever happens to the container.
+        auto other_id = downloader.download_file(WebView::SessionKey { WebView::DefaultSession {} }, url, other_destination);
+        auto timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(10), [] { });
+        timer->start();
+        Core::EventLoop::current().spin_until([&] { return server.request_count() > 0; });
+
+        auto is_done = false;
+        if (removes_container)
+            app->remove_container(container)->when_resolved([&](auto) { is_done = true; });
+        else
+            app->clear_container_data(container)->when_resolved([&](auto) { is_done = true; });
+        Core::EventLoop::current().spin_until([&] { return is_done; });
+        EXPECT(downloader.download(id)->status == WebView::FileDownloader::DownloadStatus::Failed);
+
+        server.hold_responses(false);
+        Core::EventLoop::current().spin_until([&] { return downloader.download(other_id)->status != WebView::FileDownloader::DownloadStatus::InProgress; });
+        EXPECT(downloader.download(other_id)->status == WebView::FileDownloader::DownloadStatus::Completed);
+        EXPECT(downloader.download(id)->status == WebView::FileDownloader::DownloadStatus::Failed);
+        EXPECT(!FileSystem::exists(destination.string()));
+    }
+}
+
 TEST_CASE(v26_retry_after_delete_fails_closed)
 {
     Test::HeadlessTestEnvironment environment { "TestFileDownloader"sv };

@@ -4874,6 +4874,7 @@ NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_contai
 
     // NB: What writes the data of the session is stopped before the stores are wiped.
     WorkerAgentManager::the().remove_workers_without_owners_of(*session);
+    m_file_downloader.stop_downloads_of(*session);
     m_request_server_manager->clear_cache_of_session(*session)->when_resolved([promise, session = session.release_nonnull()](Empty) {
         ContainerSessions::wipe_stores(*session);
         promise->resolve(ClearContainerDataResult::Cleared);
@@ -4925,6 +4926,7 @@ NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_containe
             finish();
             return;
         }
+        m_file_downloader.stop_downloads_of(*session);
         auto clearing = m_request_server_manager->clear_cache_of_session(*session);
         // NB: The clearing resolves from the RequestServers' handlers, which still hold the session until they return.
         clearing->when_resolved([finish = move(finish)](Empty) { Core::deferred_invoke([finish] { finish(); }); });

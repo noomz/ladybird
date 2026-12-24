@@ -1372,6 +1372,34 @@ TEST_CASE(resetting_private_browsing_stops_a_pending_hyperlink_request)
     Core::EventLoop::current().spin_until([&] { return server.disconnected_before_headers(); });
 }
 
+TEST_CASE(v9_removing_a_container_stops_its_pending_hyperlink_request)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerHyperlinkDownload"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme = TRY_OR_FAIL(Gfx::load_system_theme(LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv).string()));
+    TestHttpServer server { "Content-Type: application/octet-stream\r\n"sv, make_body(4096), {} };
+    auto container = WebView::Application::containers()[0].id;
+    auto timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(10), [] { });
+    timer->start();
+    WeakPtr<WebView::BrowsingSession> session;
+    {
+        auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, container);
+        session = view->session().make_weak_ptr();
+        load_page(*view, server.page_url());
+        server.hold_headers(true);
+        click_download_link(*view, server.url().serialize(), "removed.bin"sv);
+        Core::EventLoop::current().spin_until([&] { return server.request_count() > 0; });
+    }
+
+    // The pending request holds the session, and the directory of the container is not deleted while anything does.
+    Optional<WebView::RemoveContainerResult> removed;
+    app->remove_container(container)->when_resolved([&](WebView::RemoveContainerResult result) { removed = result; });
+    Core::EventLoop::current().spin_until([&] { return removed.has_value(); });
+    EXPECT(*removed == WebView::RemoveContainerResult::Removed);
+    EXPECT(!session.strong_ref());
+    Core::EventLoop::current().spin_until([&] { return server.disconnected_before_headers(); });
+}
+
 TEST_CASE(old_private_views_cannot_start_downloads_after_reset)
 {
     Test::HeadlessTestEnvironment environment { "TestPrivateDownloadsAfterReset"sv };

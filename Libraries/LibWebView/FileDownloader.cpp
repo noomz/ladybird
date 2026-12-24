@@ -446,6 +446,25 @@ bool FileDownloader::has_detached_downloads() const
         || any_of(m_pending_downloads, [](auto const& entry) { return entry.value.session->is_private() == IsPrivate::Yes; });
 }
 
+// NB: A download keeps its RequestServer running, and a pending one keeps the session. Either could go on writing under the
+//     directory of a container that is removed, or bring back what was just cleared.
+void FileDownloader::stop_downloads_of(BrowsingSession& session)
+{
+    for (auto id : m_pending_downloads.keys()) {
+        auto pending = m_pending_downloads.get(id);
+        if (!pending.has_value() || pending->session.ptr() != &session)
+            continue;
+        pending->controller->cancel();
+        finish_pending_download(id);
+    }
+
+    auto const session_key = Application::session_key_of(session);
+    for (auto const& download : downloads()) {
+        if (download.status == DownloadStatus::InProgress && download.session_key == session_key)
+            fail_download(download.id, "The data of the container was deleted"_string);
+    }
+}
+
 void FileDownloader::append_download_data(u64 id, ReadonlyBytes bytes)
 {
     FFI::webview_downloads_did_receive_data(m_rust, id, 0, ffi_bytes(StringView { bytes }));
