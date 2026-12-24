@@ -42,8 +42,17 @@ static bool is_test_mode()
     return Application::web_content_options().is_test_mode == IsTestMode::Yes;
 }
 
+static Optional<AK::Duration> s_time_limit_for_testing;
+
+void ServiceWorkerRegistry::set_time_limit_for_testing(Optional<AK::Duration> time_limit)
+{
+    s_time_limit_for_testing = time_limit;
+}
+
 static AK::Duration lifecycle_event_deadline()
 {
+    if (s_time_limit_for_testing.has_value())
+        return *s_time_limit_for_testing;
     if (is_test_mode())
         return AK::Duration::from_seconds(3);
     return AK::Duration::from_seconds(5 * 60);
@@ -51,6 +60,8 @@ static AK::Duration lifecycle_event_deadline()
 
 static AK::Duration termination_delay()
 {
+    if (s_time_limit_for_testing.has_value())
+        return *s_time_limit_for_testing;
     if (is_test_mode())
         return AK::Duration::from_milliseconds(100);
     return AK::Duration::from_seconds(10);
@@ -1615,6 +1626,10 @@ bool ServiceWorkerRegistry::run_service_worker(ServiceWorkerRecord& worker)
     if (worker.state == ServiceWorkerState::Redundant)
         return false;
 
+    // AD-HOC: No service worker starts while the data of the session is being deleted.
+    if (!m_may_run_service_workers)
+        return false;
+
     // 3. Assert: serviceWorker's start status is null.
     // 4. Let script be serviceWorker's script resource.
     // 5. Assert: script is not null.
@@ -2342,6 +2357,22 @@ void ServiceWorkerRegistry::send_heartbeat(ServiceWorkerRecord& worker)
                 worker->unanswered_heartbeat = false;
         }
     });
+}
+
+void ServiceWorkerRegistry::stop_running_service_workers()
+{
+    m_may_run_service_workers = false;
+
+    Vector<ServiceWorkerId> running_workers;
+    for (auto const& [id, worker] : m_service_workers) {
+        if (worker->process)
+            running_workers.append(id);
+    }
+    // NB: Terminating a worker can end the job that waits for it, which may forget other workers.
+    for (auto id : running_workers) {
+        if (auto worker = m_service_workers.get(id); worker.has_value() && (*worker)->process)
+            terminate_service_worker(**worker);
+    }
 }
 
 void ServiceWorkerRegistry::terminate_service_worker_for_testing(ServiceWorkerId service_worker_id, bool kill_process)

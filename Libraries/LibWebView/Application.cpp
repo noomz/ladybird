@@ -4874,9 +4874,11 @@ NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_contai
 
     // NB: What writes the data of the session is stopped before the stores are wiped.
     WorkerAgentManager::the().remove_workers_without_owners_of(*session);
+    session->service_worker_registry->stop_running_service_workers();
     m_file_downloader.stop_downloads_of(*session);
     m_request_server_manager->clear_cache_of_session(*session)->when_resolved([promise, session = session.release_nonnull()](Empty) {
         ContainerSessions::wipe_stores(*session);
+        session->service_worker_registry->allow_running_service_workers();
         promise->resolve(ClearContainerDataResult::Cleared);
     });
     return promise;
@@ -4920,6 +4922,7 @@ NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_containe
     // NB: What writes the data of the session is stopped before the session is dropped. The process of a tab that just
     //     closed exits a moment later, and holds the session until then.
     WorkerAgentManager::the().remove_workers_without_owners_of(*session);
+    session->service_worker_registry->stop_running_service_workers();
     when_web_content_of_session_exits(*session, [this, weak_session = session->make_weak_ptr(), finish = move(finish)]() mutable {
         auto session = weak_session.strong_ref();
         if (!session) {

@@ -113,6 +113,14 @@ public:
     void service_worker_did_call_skip_waiting(Web::HTML::WorkerAgentId, IPC::Reply<>);
     void service_worker_did_change_pending_events(Web::HTML::WorkerAgentId, bool has_pending_events);
     void terminate_service_worker_for_testing(Web::ServiceWorker::ServiceWorkerId, bool kill_process);
+    // How long a worker may handle an event, and goes on after its last client. Both are much shorter in test mode than
+    // in the browser.
+    static void set_time_limit_for_testing(Optional<AK::Duration>);
+
+    // Ends every service worker, busy or not, and starts none until they may run again, so that nothing of them writes
+    // to the session while its data is deleted.
+    void stop_running_service_workers();
+    void allow_running_service_workers() { m_may_run_service_workers = true; }
 
     void navigation_preload(ServiceWorkerClientEnvironment const&, Web::ServiceWorker::ServiceWorkerRegistrationId, Web::ServiceWorker::ServiceWorkerNavigationPreloadOperation, ByteString header_value, IPC::Reply<Optional<Web::ServiceWorker::ServiceWorkerNavigationPreloadState>> reply);
     void service_worker_did_request_claim(Web::HTML::WorkerAgentId, IPC::Reply<bool> reply);
@@ -493,6 +501,7 @@ private:
     Web::ServiceWorker::ServiceWorkerRegistrationId m_next_registration_id { 0 };
     Web::ServiceWorker::ServiceWorkerId m_next_service_worker_id { 0 };
     u64 m_next_job_id { 0 };
+    bool m_may_run_service_workers { true };
 };
 
 }

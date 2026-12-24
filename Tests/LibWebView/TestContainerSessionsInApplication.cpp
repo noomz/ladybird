@@ -30,7 +30,9 @@
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/PermissionManager.h>
+#include <LibWebView/ProcessManager.h>
 #include <LibWebView/RequestServerManager.h>
+#include <LibWebView/ServiceWorkerRegistry.h>
 #include <LibWebView/SessionKey.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/StorageJar.h>
@@ -1163,6 +1165,77 @@ TEST_CASE(v9_remove_container_after_its_tab_with_a_page_closes)
     EXPECT(!FileSystem::exists(container_directory));
     EXPECT(!lists_container(container_id));
     EXPECT(!WebView::ContainerRegistry::load(app->profile().paths().config).find(container_id).has_value());
+}
+
+namespace {
+
+bool has_web_content_process_of(WebView::BrowsingSession const& session)
+{
+    auto has_process = false;
+    WebView::WebContentClient::for_each_client([&](WebView::WebContentClient& client) {
+        has_process = &client.session() == &session && WebView::Application::process_manager().find_child(client.child_id()).has_value();
+        return has_process ? IterationDecision::Break : IterationDecision::Continue;
+    });
+    return has_process;
+}
+
+// A page whose service worker is busy: it still installs, or it handles an event that never ends.
+constexpr auto page_with_service_worker = R"html(<!DOCTYPE html><script>
+navigator.serviceWorker.register("/worker.js" + location.search).then(registration => {
+    if (location.search === "?installs")
+        document.title = "ready";
+});
+navigator.serviceWorker.ready.then(registration => {
+    navigator.serviceWorker.onmessage = () => { document.title = "ready"; };
+    registration.active.postMessage("");
+});
+</script>)html"sv;
+constexpr auto busy_service_worker = R"js(
+if (location.search === "?installs")
+    oninstall = event => event.waitUntil(new Promise(() => {}));
+onmessage = event => {
+    event.waitUntil(new Promise(() => {}));
+    event.source.postMessage("");
+};
+)js"sv;
+
+// Loads the page in a tab of the container, and closes the tab once the service worker runs.
+ErrorOr<WeakPtr<WebView::BrowsingSession>> leave_service_worker_in(WebView::ContainerId const& container_id, Test::PageServer const& server, StringView query)
+{
+    auto view = TRY(WebView::HeadlessWebView::try_create(TRY(load_test_theme()), { 800, 600 }, container_id));
+    view->load_from_browser_ui(server.url("127.0.0.1"sv, ByteString::formatted("/{}", query)));
+    if (!Test::spin_until([&] { return view->title() == "ready"sv; }))
+        return Error::from_string_literal("The service worker did not run");
+    return view->session().make_weak_ptr<WebView::BrowsingSession>();
+}
+
+}
+
+TEST_CASE(v9_remove_container_ends_its_service_workers)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv, 120 };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    // NB: Test mode ends busy workers, and those without clients, much sooner than the browser does.
+    WebView::ServiceWorkerRegistry::set_time_limit_for_testing(AK::Duration::from_seconds(600));
+    Test::PageServer server { [](StringView path) {
+        if (path.starts_with("/worker.js"sv))
+            return Test::PageResponse { .content_type = "text/javascript"sv, .body = busy_service_worker };
+        return Test::PageResponse { .body = page_with_service_worker };
+    } };
+    auto containers = WebView::Application::containers();
+
+    size_t index = 0;
+    for (auto query : { "?runs"sv, "?installs"sv }) {
+        auto container_id = containers[index++].id;
+        auto session = TRY_OR_FAIL(leave_service_worker_in(container_id, server, query));
+        VERIFY(session);
+        EXPECT(has_web_content_process_of(*session));
+
+        EXPECT(TRY_OR_FAIL(remove_container(*app, container_id)) == WebView::RemoveContainerResult::Removed);
+        EXPECT(!session);
+        EXPECT(!FileSystem::exists(WebView::ContainerSessions::container_directory(app->profile().paths().data, container_id)));
+    }
+    WebView::ServiceWorkerRegistry::set_time_limit_for_testing({});
 }
 
 TEST_CASE(v9_remove_container_whose_session_stays_held_is_deferred)
