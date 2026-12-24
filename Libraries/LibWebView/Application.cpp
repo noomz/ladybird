@@ -4869,6 +4869,18 @@ static bool has_running_web_content_process_of(BrowsingSession const& session)
     return has_process;
 }
 
+static void end_web_content_processes_of(BrowsingSession const& session)
+{
+    Vector<u64> child_ids;
+    WebContentClient::for_each_client([&](WebContentClient& client) {
+        if (&client.session() == &session)
+            child_ids.append(client.child_id());
+        return IterationDecision::Continue;
+    });
+    for (auto child_id : child_ids)
+        (void)Application::process_manager().terminate_child(child_id, Core::Process::TerminationMode::Forceful);
+}
+
 void Application::when_web_content_of_session_exits(BrowsingSession& session, Function<void(ExitWaitOutcome)> done)
 {
     auto has_running_process = [weak_session = session.make_weak_ptr()] {
@@ -5104,8 +5116,12 @@ NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_contai
             // NB: The container can be used meanwhile, and nothing is cleared under a tab that opened since.
             if (container_tabs(id).size() > 0)
                 return end(Error::from_string_literal("Container has open tabs"));
-            if (page_processes == ExitWaitOutcome::TimedOut)
+            // NB: No tab of the container is left, so a process that still runs has no page to show. It is ended, so
+            //     that the next try does not fail for the same reason.
+            if (page_processes == ExitWaitOutcome::TimedOut) {
+                end_web_content_processes_of(*session);
                 return end(Error::from_string_literal("A page of the container has not stopped"));
+            }
 
             m_file_downloader.stop_downloads_of(*session);
             // NB: A RequestServer that is launched for the session from now on is not waited for, as it would not exit.
@@ -5131,6 +5147,13 @@ NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_contai
                             // NB: Nothing else runs from this check until the stores are wiped, so no tab opens in between.
                             if (container_tabs(id).size() > 0)
                                 return end(Error::from_string_literal("Container has open tabs"));
+                            // NB: A process that started for the container since the waits began was not waited for,
+                            //     also one whose tab or RequestServer is gone again. It can still write, so nothing
+                            //     is wiped under it. The next try waits for it.
+                            if (has_running_web_content_process_of(*session))
+                                return end(Error::from_string_literal("A page of the container started while it was cleared"));
+                            if (m_request_server_manager->has_running_process_of(session->id()))
+                                return end(Error::from_string_literal("A RequestServer of the container started while it was cleared"));
                             // NB: A RequestServer can store a response after it has cleared its cache, so the caches
                             //     are deleted once none of them runs.
                             if (auto deleted = m_request_server_manager->delete_caches_of_session(*session); deleted.is_error())

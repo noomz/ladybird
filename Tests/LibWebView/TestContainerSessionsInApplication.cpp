@@ -1589,7 +1589,9 @@ TEST_CASE(v15_clear_that_a_page_process_outlives_gives_an_error)
         VERIFY(stopped);
         view.clear();
         EXPECT(clear_container_data(*app, container_id).is_error());
-        EXPECT(has_web_content_process_of(session));
+        // NB: The process is stopped, so it does not exit by itself. The clear ends it, so that trying again does not
+        //     fail for the same reason. A process whose tab has closed is ended in any case, but only after 5 s.
+        EXPECT(Test::spin_until([&] { return !has_web_content_process_of(session); }, AK::Duration::from_seconds(2)));
         // What the page still asks for is not cut off by a clear that does not happen.
         EXPECT(!request_server->is_retired());
     }
@@ -1875,6 +1877,88 @@ TEST_CASE(v15_clear_has_the_ui_drop_page_state_before_it_wipes)
         EXPECT(clearing.result == WebView::ClearContainerDataResult::Cleared);
         EXPECT(!FileSystem::exists(WebView::ContainerSessions::container_directory(app->profile().paths().data, unused_container_id)));
     }
+}
+
+// What starts for the container while a clear waits is not among what the clear waited for.
+TEST_CASE(v15_clear_is_refused_while_a_process_that_started_meanwhile_runs)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplicationWithUI>());
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = "<!DOCTYPE html><title>loaded</title>"sv }; } };
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    auto& manager = WebView::Application::request_server_manager();
+    put_data_in(session);
+
+    // The clear waits for the UI, with every process of the container gone.
+    auto start_clear = [&](ThroughTheUI<WebView::ClearContainerDataResult>& clearing) {
+        app->asked_to_drop_page_state.clear();
+        clearing.watch(app->clear_container_data(container_id));
+        VERIFY(Test::spin_until([&] { return !app->asked_to_drop_page_state.is_empty() || clearing.rejected || clearing.result.has_value(); }));
+        VERIFY(app->asked_to_drop_page_state.size() == 1);
+        VERIFY(!has_web_content_process_of(session) && !manager.has_running_process_of(session->id()));
+        return app->asked_to_drop_page_state[0].request_id;
+    };
+    auto clear_with_ui = [&] {
+        ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+        auto request_id = start_clear(clearing);
+        app->did_drop_page_state_in_ui(request_id, true);
+        clearing.wait();
+        return clearing.result == WebView::ClearContainerDataResult::Cleared;
+    };
+
+    // A RequestServer that started and was retired again still runs.
+    {
+        ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+        auto request_id = start_clear(clearing);
+        RefPtr<WebView::RequestServerInstance> instance = TRY_OR_FAIL(manager.instance_for_site(session, "https://clear.example.test"_utf16));
+        auto stopped = make<StoppedProcess>(pid_of(*instance));
+        manager.retire_session(session);
+        instance = nullptr;
+        VERIFY(manager.has_running_process_of(session->id()));
+
+        app->did_drop_page_state_in_ui(request_id, true);
+        clearing.wait();
+        EXPECT(clearing.rejected);
+        EXPECT_EQ(data_left_in(session).size(), DATA_KIND_COUNT);
+        EXPECT(!is_pending_clear(*app, container_id));
+    }
+    EXPECT(clear_with_ui());
+    EXPECT_EQ(data_left_in(session), Vector<StringView> {});
+
+    // The process of a tab that opened and closed again still runs.
+    put_data_in(session);
+    {
+        ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+        auto request_id = start_clear(clearing);
+        OwnPtr<WebView::HeadlessWebView> view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, container_id));
+        view->load_from_browser_ui(server.url("127.0.0.1"sv, "/"sv));
+        VERIFY(Test::spin_until([&] { return view->title() == "loaded"sv; }));
+        OwnPtr<StoppedProcess> stopped;
+        WebView::WebContentClient::for_each_client([&](WebView::WebContentClient& client) {
+            if (&client.session() == session.ptr())
+                stopped = make<StoppedProcess>(WebView::Application::process_manager().find_child(client.child_id())->pid());
+            return IterationDecision::Continue;
+        });
+        VERIFY(stopped);
+        view.clear();
+        // NB: Its RequestServers are gone, so that only the process of the page is in the way. One that the stopped
+        //     process is a client of would wait for it.
+        manager.retire_session(session);
+        for (auto child_id : manager.running_processes_of(session->id()))
+            TRY_OR_FAIL(WebView::Application::process_manager().terminate_child(child_id, Core::Process::TerminationMode::Forceful));
+        VERIFY(Test::spin_until([&] { return !manager.has_running_process_of(session->id()); }));
+        VERIFY(has_web_content_process_of(session));
+
+        app->did_drop_page_state_in_ui(request_id, true);
+        clearing.wait();
+        EXPECT(clearing.rejected);
+        EXPECT_EQ(data_left_in(session).size(), DATA_KIND_COUNT);
+    }
+    EXPECT(Test::spin_until([&] { return !has_web_content_process_of(session); }));
+    EXPECT(clear_with_ui());
+    EXPECT_EQ(data_left_in(session), Vector<StringView> {});
 }
 
 TEST_CASE(v15_clear_that_a_quit_interrupts_is_left_to_the_next_start)
