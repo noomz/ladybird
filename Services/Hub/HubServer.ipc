@@ -162,7 +162,7 @@ endpoint HubServer
 
     // The containers and their sites, which the UI asks for once and then hears of with containers_changed. A change
     // that fails is logged, and the containers stay as they were.
-    container_state() => (Vector<WebView::Container> containers, Vector<WebView::SiteAssignment> site_assignments, bool is_read_only)
+    container_state() => (Vector<WebView::Container> containers, Vector<WebView::SiteAssignment> site_assignments, bool is_read_only, Vector<WebView::ContainerId> cleared_at_start)
     create_container(String name, WebView::ContainerColor color, WebView::ContainerIcon icon, bool is_isolated) =|
     // The UI gets the container at once, to open a tab in it, or nothing if it could not be created.
     create_temporary_container() => (Optional<WebView::Container> container)

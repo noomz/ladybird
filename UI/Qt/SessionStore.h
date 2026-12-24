@@ -222,6 +222,9 @@ public:
     bool has_unrestored_tab_in(WebView::ContainerId const&) const;
     ErrorOr<Optional<ClosedSessionUnit>> take_closed_unit(SessionWindowId);
     ErrorOr<void> remove_entries_accessed_since(UnixDateTime);
+    // Drops what the pages of the container kept with their history entries, in every tab that is stored, open or
+    // closed, so that such a tab comes back with its URLs alone.
+    ErrorOr<void> drop_page_state_of(WebView::ContainerId const&);
 
     // The windows startup recovery kept open, in activation order with the frontmost last. It's handed over once.
     Vector<RestoredSessionWindow> take_launch_plan();
@@ -294,6 +297,7 @@ private:
         Database::StatementID delete_empty_sessions;
         Database::StatementID select_lifecycle;
         Database::StatementID write_lifecycle;
+        Database::StatementID drop_page_state_of_container;
         SessionHistorySnapshotStatements snapshot_statements;
     };
 
@@ -481,6 +485,7 @@ private:
         ErrorOr<void> prune_closed_units(UnitKind, u32 max_units);
         ErrorOr<void> write_lifecycle(bool clean_exit, u32 consecutive_unclean_exits, bool restart = false);
         ErrorOr<void> forget_all_but_pinned_tabs();
+        ErrorOr<void> drop_page_state_of(WebView::ContainerId const&);
 
         ErrorOr<IdAllocators> create_id_allocators();
         ErrorOr<WebView::SessionHistorySnapshot> load_tab_snapshot(SessionTabId, size_t current_used_step_index);
@@ -576,6 +581,7 @@ private:
         Optional<ClosedUnit> take_closed_unit(SessionWindowId);
         void prune_closed_units(UnitKind, u32 max_units);
         Vector<SessionWindowId> remove_closed_units_since(UnixDateTime);
+        void drop_page_state_of(WebView::ContainerId const&);
 
         Optional<SessionWindowId> default_window;
 

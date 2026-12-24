@@ -85,11 +85,10 @@ void ConnectionFromUI::remove_temporary_container(WebView::ContainerId container
     };
     // NB: The container is no longer listed once its removal has begun.
     auto const was_listed = is_listed();
-    Application::the().remove_temporary_container(container_id)
-        ->when_resolved([container_id](WebView::RemoveContainerResult result) {
-            if (auto* ui = ConnectionFromUI::the())
-                ui->send<Messages::HubClient::ContainerRemoved>(container_id, Optional<String> {}, result == WebView::RemoveContainerResult::Deferred);
-        })
+    Application::the().remove_temporary_container(container_id)->when_resolved([container_id](WebView::RemoveContainerResult result) {
+                                                                   if (auto* ui = ConnectionFromUI::the())
+                                                                       ui->send<Messages::HubClient::ContainerRemoved>(container_id, Optional<String> {}, result == WebView::RemoveContainerResult::Deferred);
+                                                               })
         .when_rejected([container_id, is_listed, was_listed](Error& error) {
             // NB: The UI does not know all that uses the container, so a refusal, which leaves it listed, is no failure.
             if (was_listed && !is_listed())
@@ -104,8 +103,9 @@ void ConnectionFromUI::clear_container_data(WebView::ContainerId container_id)
     auto& app = Application::the();
     app.clear_container_data(container_id, app.close_tabs_in_ui(true))
         ->when_resolved([container_id](WebView::ClearContainerDataResult result) {
-            if (auto* ui = ConnectionFromUI::the())
-                ui->send<Messages::HubClient::ContainerDataCleared>(container_id, Optional<String> {}, result == WebView::ClearContainerDataResult::Deferred);
+            // NB: The UI has heard of a clear that is done, see Application::did_clear_container_data().
+            if (auto* ui = ConnectionFromUI::the(); ui && result == WebView::ClearContainerDataResult::Deferred)
+                ui->send<Messages::HubClient::ContainerDataCleared>(container_id, Optional<String> {}, true);
         })
         .when_rejected([container_id](Error& error) {
             warnln("Unable to clear the data of container {}: {}", container_id, error);

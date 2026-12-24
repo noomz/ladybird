@@ -36,6 +36,7 @@ public:
     View* create_view_for_new_tab(View::InitialState);
     void destroy_view(u64 view_id);
     virtual CloseTabs close_tabs_in_ui(bool keep_for_reopening) override;
+    virtual void did_clear_container_data(WebView::ContainerId const&) override;
     // Calls back once each of the views is destroyed, or once the UI says it keeps one, and returns the ID to say so with.
     u64 wait_for_tabs_to_close(ContainerTabs const&, Function<void()>);
     void stop_waiting_for_tabs_to_close(u64 request_id);

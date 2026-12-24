@@ -546,7 +546,8 @@ endpoint HubClient
     // Asks for the tabs of these views and these unloaded tabs to close, as their container is removed or what it keeps is
     // cleared.
     close_container_tabs(u64 request_id, Vector<u64> view_ids, Vector<u64> unloaded_tab_ids, bool keep_for_reopening) =|
-    // A deferred change is finished by the next browser that starts with the profile to itself.
+    // A deferred change is finished by the next browser that starts with the profile to itself. The UI hears of a clear
+    // that is done whoever asked for it, as it drops what it keeps of the pages of the container's closed tabs.
     container_removed(WebView::ContainerId container_id, Optional<String> error, bool is_deferred) =|
     container_data_cleared(WebView::ContainerId container_id, Optional<String> error, bool is_deferred) =|
     private_host_settings_forgotten() =|

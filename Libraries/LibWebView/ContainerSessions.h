@@ -77,6 +77,10 @@ public:
     //     profile to itself, so the removal is deferred.
     ErrorOr<RemoveContainerResult> finish_removal(ContainerId const&);
 
+    // The containers that this start cleared for an earlier run, which did not get to it. What the UI keeps of their
+    // tabs is not in their directories, so it is the UI's to drop.
+    Vector<ContainerId> const& containers_cleared_at_start() const { return m_containers_cleared_at_start; }
+
     // Whether another browser may be using the profile, so that nothing of it is deleted now.
     bool defers_deleting_data() const;
 
@@ -104,6 +108,7 @@ private:
     ByteString m_data_directory;
     PersistentSessionOptions m_options;
     HashMap<ContainerId, NonnullRefPtr<BrowsingSession>> m_sessions;
+    Vector<ContainerId> m_containers_cleared_at_start;
 };
 
 }

@@ -390,6 +390,9 @@ public:
     // a tab that is still open makes what was asked for fail.
     using CloseTabs = Function<void(ContainerTabs, Function<void()> done)>;
     virtual CloseTabs close_tabs_in_ui(bool keep_for_reopening);
+    // The data of the container was cleared, whoever asked for it. The UI keeps more of the tabs of a container than
+    // this process knows of.
+    virtual void did_clear_container_data(ContainerId const&) { }
     // The tabs of the container that wait to load, which only the UI knows of. There are none without one.
     virtual Vector<u64> unloaded_tab_ids(ContainerId const&) const { return {}; }
     // The same, after the open tabs of the container are closed through the UI, which is skipped when it has none.
@@ -412,6 +415,8 @@ public:
     static ErrorOr<void> remove_site_association(StringView site);
     // A containers file that could not be read is left alone, and nothing is changed until it is fixed.
     static bool containers_are_read_only();
+    // See ContainerSessions::containers_cleared_at_start().
+    static Vector<ContainerId> const& containers_cleared_at_start();
     ContainerConfirmations& container_confirmations() { return m_container_confirmations; }
     // Called after each change to the containers or their sites, also one that another browser on the profile made and
     // this one read, and when they become read-only.

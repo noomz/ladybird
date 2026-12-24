@@ -319,6 +319,7 @@ TEST_CASE(v15_shared_profile_defers_clear_to_next_exclusive_start)
         auto shared_again = sessions_in(directory);
         EXPECT(FileSystem::exists(work_directory));
         EXPECT_EQ(shared_again.registry().pending_clear().size(), 1u);
+        EXPECT(shared_again.containers_cleared_at_start().is_empty());
     }
 
     auto exclusive_options = test_options();
@@ -329,6 +330,8 @@ TEST_CASE(v15_shared_profile_defers_clear_to_next_exclusive_start)
     EXPECT(!exclusive.registry().find(id(deleted_id)).has_value());
     EXPECT(exclusive.registry().pending_clear().is_empty());
     EXPECT(exclusive.registry().find(id(work_id)).has_value());
+    // The UI keeps the page state of closed tabs elsewhere, and has to hear of the clearing to drop it.
+    EXPECT_EQ(exclusive.containers_cleared_at_start(), Vector { id(work_id) });
     auto assignment = exclusive.registry().assignment_for(URL::Parser::basic_parse("https://clear.example.test/"sv).release_value());
     EXPECT(assignment.has_value() && assignment->container == id(work_id));
 

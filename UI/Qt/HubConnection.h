@@ -42,6 +42,11 @@ public:
     Function<void()> fetch_search_suggestions(String engine_name, String query, WebView::IsPrivate, Function<void(Hub::RequestResponse)>);
     Function<void()> post_report(URL::URL const&, Vector<HTTP::Header>, ByteString body, Function<void(Hub::RequestResponse)>);
 
+    // How the removal of a container ended that the Hub was asked for, and how a clear of the data of a container ended,
+    // whoever asked for it.
+    Function<void(WebView::ContainerId const&, Optional<String> const& error, bool is_deferred)> on_container_removed;
+    Function<void(WebView::ContainerId const&, Optional<String> const& error, bool is_deferred)> on_container_data_cleared;
+
     // What the Hub decided about the GPU and media platform features, as a report describes it.
     void fetch_platform_features_description(Function<void(ByteString)>);
 

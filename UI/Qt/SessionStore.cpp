@@ -421,6 +421,7 @@ ErrorOr<SessionStore::PersistedStorage> SessionStore::PersistedStorage::create(D
     statements.delete_empty_sessions = TRY(database.prepare_statement("DELETE FROM Sessions WHERE NOT EXISTS (SELECT 1 FROM SessionTabs WHERE session_id = Sessions.id);"sv));
     statements.select_lifecycle = TRY(database.prepare_statement("SELECT clean_exit, consecutive_unclean_exits, restart FROM SessionLifecycle WHERE id = 1;"sv));
     statements.write_lifecycle = TRY(database.prepare_statement("INSERT INTO SessionLifecycle (id, clean_exit, consecutive_unclean_exits, restart) VALUES (1, :clean_exit, :consecutive_unclean_exits, :restart) ON CONFLICT (id) DO UPDATE SET clean_exit = excluded.clean_exit, consecutive_unclean_exits = excluded.consecutive_unclean_exits, restart = excluded.restart;"sv));
+    statements.drop_page_state_of_container = TRY(database.prepare_statement("UPDATE SessionEntries SET classic_state = :classic_state, navigation_state = :navigation_state WHERE history_id IN (SELECT SessionHistories.id FROM SessionHistories INNER JOIN SessionTabs ON SessionHistories.tab_id = SessionTabs.id WHERE SessionTabs.container_id = :container_id);"sv));
     statements.snapshot_statements = TRY(prepare_session_history_snapshot_statements(database));
 
     return PersistedStorage { database, move(statements) };
@@ -661,6 +662,32 @@ void SessionStore::TransientStorage::mark_window_metadata_clean(SessionWindowId 
     if (window == m_windows.end())
         return;
     window->value.metadata_dirty = false;
+}
+
+static void drop_page_state(Vector<Web::HTML::SessionHistoryEntryDescriptor>& entries)
+{
+    for (auto& entry : entries) {
+        entry.classic_history_api_state = Web::HTML::storage_serialization_record_for_null();
+        entry.navigation_api_state = Web::HTML::storage_serialization_record_for_undefined();
+        for (auto& nested_history : entry.document_state.nested_histories)
+            drop_page_state(nested_history.entries);
+    }
+}
+
+static void drop_page_state_of_tab(auto& tab, WebView::ContainerId const& container_id)
+{
+    if (tab.container_id == container_id && tab.history.has_value())
+        drop_page_state(tab.history->entries);
+}
+
+void SessionStore::TransientStorage::drop_page_state_of(WebView::ContainerId const& container_id)
+{
+    for (auto& tab : m_tabs)
+        drop_page_state_of_tab(tab.value, container_id);
+    for (auto& unit : m_closed_units) {
+        for (auto& tab : unit.tabs)
+            drop_page_state_of_tab(tab, container_id);
+    }
 }
 
 void SessionStore::TransientStorage::set_closed_units(Vector<ClosedUnit> closed_units)
@@ -965,6 +992,17 @@ ErrorOr<void> SessionStore::PersistedStorage::write_session_geometry(SessionWind
         TRY(bind("maximized"sv, i64 { geometry.maximized ? 1 : 0 }));
         TRY(bind("id"sv, window_id));
         return {};
+    });
+}
+
+ErrorOr<void> SessionStore::PersistedStorage::drop_page_state_of(WebView::ContainerId const& container_id)
+{
+    auto classic_state = Web::HTML::storage_serialization_record_for_null();
+    auto navigation_state = Web::HTML::storage_serialization_record_for_undefined();
+    return database->try_execute_bound_statement(statements.drop_page_state_of_container, [&](auto& bind) -> ErrorOr<void> {
+        TRY(bind("classic_state"sv, classic_state.data.bytes()));
+        TRY(bind("navigation_state"sv, navigation_state.data.bytes()));
+        return bind("container_id"sv, container_id.to_string());
     });
 }
 
@@ -2703,6 +2741,21 @@ ErrorOr<void> SessionStore::remove_entries_accessed_since(UnixDateTime since)
     }
 
     return retry_pending_clear_closed_units();
+}
+
+ErrorOr<void> SessionStore::drop_page_state_of(WebView::ContainerId const& container_id)
+{
+    m_transient_storage.drop_page_state_of(container_id);
+    // NB: A close whose write failed is written again from its copy.
+    for (auto& pending : m_pending_tab_closes)
+        drop_page_state_of_tab(pending.tab, container_id);
+    for (auto& pending : m_pending_window_closes) {
+        for (auto& member : pending.members)
+            drop_page_state_of_tab(member.tab, container_id);
+    }
+    if (!m_persisted_storage.has_value())
+        return {};
+    return m_persisted_storage->drop_page_state_of(container_id);
 }
 
 ErrorOr<void> SessionStore::retry_pending_clear_closed_units()

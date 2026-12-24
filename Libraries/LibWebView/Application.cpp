@@ -2335,6 +2335,11 @@ ErrorOr<void> Application::remove_site_association(StringView site)
     return the().m_container_sessions->registry().remove_site_association(site);
 }
 
+Vector<ContainerId> const& Application::containers_cleared_at_start()
+{
+    return the().m_container_sessions->containers_cleared_at_start();
+}
+
 bool Application::containers_are_read_only()
 {
     return the().m_container_sessions->registry().is_read_only();
@@ -5012,7 +5017,11 @@ NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_contai
         promise->reject(begun.release_error());
         return promise;
     }
-    auto end = [this, id, promise](ErrorOr<ClearContainerDataResult> result) { end_container_operation(id, *promise, move(result)); };
+    auto end = [this, id, promise](ErrorOr<ClearContainerDataResult> result) {
+        if (!result.is_error() && result.value() == ClearContainerDataResult::Cleared)
+            did_clear_container_data(id);
+        end_container_operation(id, *promise, move(result));
+    };
 
     close_tabs_of_container(id, move(close_tabs), [this, id, end](ErrorOr<void> closed) {
         if (closed.is_error())

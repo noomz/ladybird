@@ -6171,12 +6171,39 @@ static WebView::ContainerId create_container(StringView name)
     return find()->id;
 }
 
+// What the Hub answers once the change that is asked of it has ended: the error, if there is one.
+static Optional<String> answer_of_hub(Function<void(WebView::ContainerId const&, Optional<String> const&, bool)>& on_answer, WebView::ContainerId const& id, Function<void()> ask)
+{
+    Optional<Optional<String>> answer;
+    on_answer = [&](auto const& answered_id, auto const& error, bool is_deferred) {
+        if (answered_id == id)
+            answer = is_deferred ? Optional<String> { "It is deferred"_string } : error;
+    };
+    ask();
+    VERIFY(QTest::qWaitFor([&] { return answer.has_value(); }, 30000));
+    on_answer = nullptr;
+    return answer.release_value();
+}
+
+static Optional<String> clear_and_wait(WebView::ContainerId const& id)
+{
+    auto& hub = HubConnection::the();
+    return answer_of_hub(hub.on_container_data_cleared, id, [&] { hub.async_clear_container_data(id); });
+}
+
+static Optional<String> remove_and_wait(WebView::ContainerId const& id)
+{
+    auto& hub = HubConnection::the();
+    return answer_of_hub(hub.on_container_removed, id, [&] { hub.async_remove_container(id); });
+}
+
+// NB: A clear has ended when this returns, with its data cleared, so that the container can be changed again.
 static void remove_or_clear(WebView::ContainerId const& id, bool removes)
 {
     if (removes)
         HubConnection::the().async_remove_container(id);
     else
-        HubConnection::the().async_clear_container_data(id);
+        EXPECT_EQ(clear_and_wait(id), Optional<String> {});
 }
 
 TEST_CASE(v9_v15_unloaded_tabs_close_with_their_container)
@@ -6265,6 +6292,48 @@ TEST_CASE(v15_unloaded_tab_that_is_reopened_after_the_clearing_has_lost_its_sess
     EXPECT(is_removed(id));
 }
 
+// What a page kept with its history entries is in the UI's session store, where a clear of the Hub does not reach.
+TEST_CASE(v15_tab_that_is_reopened_after_the_clearing_has_lost_its_history_state)
+{
+    Test::PageServer server { [](StringView) {
+        return Test::PageResponse { .body = "<!DOCTYPE html><script>document.title = history.state ?? 'none'; history.replaceState('kept', '')</script>"sv };
+    } };
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto id = create_container("History"sv);
+    WebView::SessionKey const container { id };
+    auto shows = [&](QString const& title) {
+        return QTest::qWaitFor([&] { return window.tab_count() == 2 && window.tab_at(1)->is_loaded() && window.tab_at(1)->title() == title && !window.tab_at(1)->view().is_loading(); });
+    };
+    auto close_and_keep = [&] {
+        QPointer<Tab> closed = window.tab_at(1);
+        VERIFY(window.close_tab(1, SessionStore::KeepForReopening::Yes));
+        VERIFY(QTest::qWaitFor([&] { return !closed; }));
+    };
+    auto reopen = [&] {
+        auto* reopened = Application::the().reopen_recently_closed_tab(&window);
+        VERIFY(reopened && reopened->session_key() == container);
+    };
+
+    // The tab is closed by the clear, then before it.
+    for (auto closes_before_the_clear : { false, true }) {
+        window.new_tab_from_url(server.url("127.0.0.1"sv, "/"sv), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), container);
+        VERIFY(shows("none"));
+        // A tab that is closed and reopened has its state, or this would show nothing.
+        close_and_keep();
+        reopen();
+        VERIFY(shows("kept"));
+        if (closes_before_the_clear)
+            close_and_keep();
+
+        EXPECT_EQ(clear_and_wait(id), Optional<String> {});
+        EXPECT(QTest::qWaitFor([&] { return window.tab_count() == 1; }));
+        reopen();
+        EXPECT(shows("none"));
+        close_tab_and_wait(window, *window.tab_at(1));
+    }
+    EXPECT_EQ(remove_and_wait(id), Optional<String> {});
+}
+
 TEST_CASE(v9_v15_containers_page_counts_unloaded_tabs)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });
@@ -6280,10 +6349,16 @@ TEST_CASE(v9_v15_containers_page_counts_unloaded_tabs)
     window.create_deferred_tab(unreachable_url("one"sv), BrowserWindow::TabLocation::end(), container);
     window.create_deferred_tab(unreachable_url("two"sv), BrowserWindow::TabLocation::end(), container);
     // NB: The page lists the containers a moment after it has loaded.
-    run(MUST(String::formatted("setInterval(() => {{ const clear = document.querySelector('[data-id=\"{}\"] .clear'); if (clear && !window.clicked) {{ window.clicked = true; clear.click(); }} document.title = document.querySelector('%23tab-count').textContent; }}, 10)", id)));
+    run(MUST(String::formatted("setInterval(() => {{ const clear = document.querySelector('[data-id=\"{}\"] .clear'); if (clear && !window.clicked) {{ window.clicked = true; clear.click(); }} document.title = document.querySelector('%23result').textContent || document.querySelector('%23tab-count').textContent; }}, 10)", id)));
     EXPECT(QTest::qWaitFor([&] { return page.title() == "This will close 3 open tabs in this container."; }));
+    // The UI hears of a clear that the page asked for.
+    auto ui_heard_of_the_clear = false;
+    HubConnection::the().on_container_data_cleared = [&](auto const& cleared_id, auto const& error, bool) { ui_heard_of_the_clear = cleared_id == id && !error.has_value(); };
     run("document.querySelector('%23confirm-action').click()"sv);
     EXPECT(QTest::qWaitFor([&] { return window.tab_count() == 2; }));
+    EXPECT(QTest::qWaitFor([&] { return page.title() == QString::fromUtf8("Cleared data for “Counted”."); }, 30000));
+    EXPECT(ui_heard_of_the_clear);
+    HubConnection::the().on_container_data_cleared = nullptr;
     remove_or_clear(id, true);
     EXPECT(is_removed(id));
 }

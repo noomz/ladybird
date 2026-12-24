@@ -3009,3 +3009,49 @@ TEST_CASE(v18_missing_container_tab_is_dropped_from_closed_and_recovery_units)
     EXPECT(store->recently_closed_units(10).is_empty());
     EXPECT(!TRY_OR_FAIL(store->take_most_recently_closed()).has_value());
 }
+
+// What a page kept with its history entries is page state, which a container that was cleared does not get back.
+TEST_CASE(dropping_the_page_state_of_a_container_keeps_the_urls_of_its_tabs)
+{
+    auto cleared = ContainerId::generate();
+    auto kept = ContainerId::generate();
+    auto no_classic_state = Web::HTML::storage_serialization_record_for_null().data;
+    auto no_navigation_state = Web::HTML::storage_serialization_record_for_undefined().data;
+
+    for (auto persists : { true, false }) {
+        auto database = create_session_database();
+        auto store = persists ? TRY_OR_FAIL(SessionStore::create(*database)) : SessionStore::create();
+        auto window = TRY_OR_FAIL(store->window_opened());
+        auto open_tab_in = [&](Optional<ContainerId> container_id) {
+            auto tab = MUST(store->tab_opened({ .window_id = window, .initial_url = parse_url("about:blank"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = move(container_id) }));
+            store->update_tab_state({ .tab_id = tab, .history = make_snapshot({ "https://a.example/"sv, "https://b.example/"sv }), .url = parse_url("https://b.example/"sv) });
+            return tab;
+        };
+        auto closed_tab = open_tab_in(cleared);
+        auto flushed_tab = open_tab_in(cleared);
+        store->flush_dirty_state();
+        auto tab_that_waits_to_be_flushed = open_tab_in(cleared);
+        auto tab_of_other_container = open_tab_in(kept);
+        auto tab_of_no_container = open_tab_in({});
+        TRY_OR_FAIL(store->tab_closed({ .tab_id = closed_tab, .closed_at = UnixDateTime::now() }));
+
+        TRY_OR_FAIL(store->drop_page_state_of(cleared));
+        store->flush_dirty_state();
+
+        auto has_page_state = [&](Optional<SessionHistorySnapshot> const& history) {
+            VERIFY(history.has_value());
+            EXPECT_EQ(history->entries.size(), 2uz);
+            EXPECT_EQ(history->entries[1].url.serialize(), "https://b.example/"sv);
+            return any_of(history->entries, [&](auto const& entry) {
+                return entry.classic_history_api_state.data != no_classic_state || entry.navigation_api_state.data != no_navigation_state;
+            });
+        };
+        EXPECT(!has_page_state(store->load_tab_history(flushed_tab)));
+        EXPECT(!has_page_state(store->load_tab_history(tab_that_waits_to_be_flushed)));
+        EXPECT(has_page_state(store->load_tab_history(tab_of_other_container)));
+        EXPECT(has_page_state(store->load_tab_history(tab_of_no_container)));
+        auto unit = TRY_OR_FAIL(store->take_most_recently_closed());
+        VERIFY(unit.has_value());
+        EXPECT(!has_page_state(unit->tabs[0].history));
+    }
+}

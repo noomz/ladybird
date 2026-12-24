@@ -1053,6 +1053,8 @@ void HubConnection::close_container_tabs(u64 request_id, Vector<u64> view_ids, V
 // NB: The UI has no place for containers until about:containers (SPEC T35), so how a change ended is only logged.
 void HubConnection::container_removed(WebView::ContainerId container_id, Optional<String> error, bool is_deferred)
 {
+    if (on_container_removed)
+        on_container_removed(container_id, error, is_deferred);
     // NB: The Hub refuses to remove a temporary container that is still in use, which is no failure.
     if (TemporaryContainers::the().did_answer_removal(container_id, !error.has_value()))
         return;
@@ -1064,6 +1066,12 @@ void HubConnection::container_removed(WebView::ContainerId container_id, Optiona
 
 void HubConnection::container_data_cleared(WebView::ContainerId container_id, Optional<String> error, bool is_deferred)
 {
+    // NB: What the session store keeps of the pages of the container's tabs is not in the Hub's hands. A clear that is
+    //     deferred leaves it to the start that clears the container.
+    if (!error.has_value() && !is_deferred)
+        Application::the().drop_page_state_of_container(container_id);
+    if (on_container_data_cleared)
+        on_container_data_cleared(container_id, error, is_deferred);
     if (error.has_value())
         warnln("Unable to clear the data of container {}: {}", container_id, *error);
     else if (is_deferred)

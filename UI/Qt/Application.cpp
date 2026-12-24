@@ -817,6 +817,10 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     auto container_state = m_hub_connection->container_state();
     RemoteContainers::the().set_state(container_state.take_containers(), container_state.take_site_assignments(), container_state.is_read_only());
     create_session_store(state.data_directory, state.persists_sessions);
+    // NB: The Hub has cleared these containers for an earlier run, which leaves what the session store keeps of their
+    //     tabs. No tab is restored before this.
+    for (auto const& container_id : container_state.cleared_at_start())
+        drop_page_state_of_container(container_id);
     create_history_store(state.data_directory, state.uses_sql_database);
     m_bookmark_store = make<BookmarkStore>(BookmarkStore::create(LexicalPath::join(state.config_directory, "Bookmarks.json"sv).string(), *m_favicon_store));
 
@@ -1650,6 +1654,12 @@ void Application::create_hidden_container_tabs(RefPtr<Database::Database> sessio
     };
     forget_tabs_of_missing_containers();
     QObject::connect(&RemoteContainers::the(), &RemoteContainers::containers_changed, qApp, forget_tabs_of_missing_containers);
+}
+
+void Application::drop_page_state_of_container(WebView::ContainerId const& container_id)
+{
+    if (auto result = m_session_store->drop_page_state_of(container_id); result.is_error())
+        warnln("Unable to drop what the closed tabs of container {} kept of their pages: {}", container_id, result.error());
 }
 
 SessionStore& Application::session_store(WebView::IsPrivate is_private)

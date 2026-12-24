@@ -1419,34 +1419,51 @@ TEST_CASE(v15_nothing_that_a_closing_page_writes_outlives_the_clearing)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
     auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
-    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = R"html(<!DOCTYPE html><script>
+    // NB: The page is busy for as long as it is told that its tab is open, which it asks without giving up its script.
+    size_t times_asked = 0;
+    auto tab_is_closed = false;
+    Test::PageServer server { [&](StringView path) {
+        if (path.starts_with("/closed"sv)) {
+            ++times_asked;
+            return Test::PageResponse { .content_type = "text/plain"sv, .body = tab_is_closed ? "yes"sv : "no"sv };
+        }
+        return Test::PageResponse { .body = R"html(<!DOCTYPE html><script>
         localStorage.setItem("marker", "early");
         const opening = indexedDB.open("database");
         opening.onupgradeneeded = () => opening.result.createObjectStore("store");
         opening.onsuccess = () => {
-            document.title = "busy";
             setTimeout(() => {
-                const end = performance.now() + 1500;
-                while (performance.now() < end) { }
+                for (;;) {
+                    const request = new XMLHttpRequest();
+                    try {
+                        request.open("GET", "/closed", false);
+                        request.send();
+                    } catch {
+                        break;
+                    }
+                    if (request.responseText !== "no")
+                        break;
+                }
                 localStorage.setItem("marker", "late");
                 opening.result.transaction("store", "readwrite").objectStore("store").put("late", "marker");
-            }, 100);
+            }, 0);
         };
-    </script>)html"sv }; } };
+    </script>)html"sv };
+    } };
     auto container_id = WebView::Application::containers()[0].id;
     auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
 
     OwnPtr<WebView::HeadlessWebView> view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(TRY_OR_FAIL(load_test_theme()), { 800, 600 }, container_id));
     auto url = server.url("127.0.0.1"sv, "/"sv);
     view->load_from_browser_ui(url);
-    EXPECT(Test::spin_until([&] { return view->title() == "busy"sv; }));
-    auto waited = false;
-    auto timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(300), [&] { waited = true; });
-    timer->start();
-    Core::EventLoop::current().spin_until([&] { return waited; });
+    EXPECT(Test::spin_until([&] { return times_asked > 0; }));
     view.clear();
 
-    EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Cleared);
+    ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+    clearing.watch(app->clear_container_data(container_id));
+    tab_is_closed = true;
+    clearing.wait();
+    EXPECT(clearing.result == WebView::ClearContainerDataResult::Cleared);
     // Nothing is left that could write.
     EXPECT(!has_web_content_process_of(session));
     EXPECT(Test::spin_until([&] { return !has_web_content_process_of(session); }));

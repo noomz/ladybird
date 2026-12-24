@@ -59,6 +59,7 @@ void ContainerSessions::finish_pending_clears()
         auto directory = container_directory(m_data_directory, id);
         if (FileSystem::exists(directory))
             TRY(FileSystem::remove(directory, FileSystem::RecursionMode::Allowed));
+        m_containers_cleared_at_start.append(id);
         return {};
     });
     if (result.is_error())
