@@ -42,7 +42,8 @@ public:
     struct State {
         Vector<Container> containers;
         Vector<SiteAssignment> assignments;
-        // NB: Pending deletes belong to later work. They are kept as they are on every write.
+        // Containers that are being deleted. They are no longer shown and get no session, and the next browser that has
+        // the profile to itself deletes what is left of them.
         Vector<ContainerId> pending_delete;
         // Containers whose data a browser that may share the profile was asked to clear. The next browser that has the
         // profile to itself clears it before it loads any container.
@@ -86,7 +87,8 @@ public:
     ErrorOr<void> mark_pending_delete(ContainerId const&);
     ErrorOr<void> move_container(ContainerId const&, size_t index);
 
-    // A host key has at most one assignment. Assigning it again replaces the assignment where it is in the list.
+    // A host key has at most one assignment for each path, and one without a path. Assigning the same again replaces the
+    // assignment where it is in the list.
     ErrorOr<void> set_assignment(StringView host_key, ContainerId const&, bool never_ask, Optional<String> const& path = {});
     ErrorOr<void> remove_assignment(StringView host_key, Optional<String> const& path = {}, Optional<ContainerId> expected_container = {});
 
