@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AnyOf.h>
 #include <Hub/Application.h>
 #include <Hub/ConnectionFromUI.h>
 
@@ -26,6 +27,16 @@ void ConnectionFromUI::create_container(String name, WebView::ContainerColor col
 {
     if (auto result = Application::create_container(move(name), color, icon, is_isolated); result.is_error())
         warnln("Unable to create container: {}", result.error());
+}
+
+Optional<WebView::Container> ConnectionFromUI::create_temporary_container()
+{
+    auto container = Application::create_temporary_container();
+    if (container.is_error()) {
+        warnln("Unable to create temporary container: {}", container.error());
+        return {};
+    }
+    return container.release_value();
 }
 
 void ConnectionFromUI::update_container(WebView::Container container)
@@ -62,6 +73,27 @@ void ConnectionFromUI::remove_container(WebView::ContainerId container_id)
         })
         .when_rejected([container_id](Error& error) {
             warnln("Unable to remove container {}: {}", container_id, error);
+            if (auto* ui = ConnectionFromUI::the())
+                ui->send<Messages::HubClient::ContainerRemoved>(container_id, describe(error), false);
+        });
+}
+
+void ConnectionFromUI::remove_temporary_container(WebView::ContainerId container_id)
+{
+    auto is_listed = [container_id] {
+        return any_of(Application::containers(), [&](auto const& container) { return container.id == container_id; });
+    };
+    // NB: The container is no longer listed once its removal has begun.
+    auto const was_listed = is_listed();
+    Application::the().remove_temporary_container(container_id)
+        ->when_resolved([container_id](WebView::RemoveContainerResult result) {
+            if (auto* ui = ConnectionFromUI::the())
+                ui->send<Messages::HubClient::ContainerRemoved>(container_id, Optional<String> {}, result == WebView::RemoveContainerResult::Deferred);
+        })
+        .when_rejected([container_id, is_listed, was_listed](Error& error) {
+            // NB: The UI does not know all that uses the container, so a refusal, which leaves it listed, is no failure.
+            if (was_listed && !is_listed())
+                warnln("Unable to remove temporary container {}: {}", container_id, error);
             if (auto* ui = ConnectionFromUI::the())
                 ui->send<Messages::HubClient::ContainerRemoved>(container_id, describe(error), false);
         });

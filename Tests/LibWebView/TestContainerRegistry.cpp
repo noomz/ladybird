@@ -153,6 +153,84 @@ TEST_CASE(v14_crud_round_trips_through_the_file)
     EXPECT_EQ(reloaded.containers()[0], updated);
 }
 
+TEST_CASE(v34_temporary_containers_take_the_lowest_free_number)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    auto registry = ContainerRegistry::load(config_directory(directory));
+
+    Vector<WebView::Container> created;
+    for (size_t i = 0; i < 9; ++i)
+        created.append(TRY_OR_FAIL(registry.create_temporary_container()));
+    EXPECT_EQ(created[0].name, "Temporary 1"sv);
+    EXPECT_EQ(created[1].name, "Temporary 2"sv);
+    EXPECT_EQ(created[8].name, "Temporary 9"sv);
+    for (auto const& container : created) {
+        EXPECT(container.is_temporary);
+        EXPECT_EQ(container.icon, ContainerIcon::Circle);
+        EXPECT(container.color != ContainerColor::Toolbar);
+    }
+    EXPECT(created[0].color != created[1].color);
+    EXPECT_EQ(created[0].color, created[8].color);
+    EXPECT_EQ(registry.containers().last(), created[8]);
+
+    // The name of a container that is gone or being deleted is free again, with its color.
+    TRY_OR_FAIL(registry.remove_container(created[2].id));
+    TRY_OR_FAIL(registry.mark_pending_delete(created[1].id));
+    auto second = TRY_OR_FAIL(registry.create_temporary_container());
+    EXPECT_EQ(second.name, "Temporary 2"sv);
+    EXPECT_EQ(second.color, created[1].color);
+    EXPECT(second.id != created[1].id);
+    EXPECT_EQ(TRY_OR_FAIL(registry.create_temporary_container()).name, "Temporary 3"sv);
+    EXPECT_EQ(TRY_OR_FAIL(registry.create_temporary_container()).name, "Temporary 10"sv);
+}
+
+TEST_CASE(v34_temporary_flag_survives_a_reload_and_an_edit)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    // Files written before containers could be temporary have no flag, and those of other containers stay that way.
+    auto seeded_file = read_file(containers_path(directory));
+    EXPECT(!StringView { seeded_file.bytes() }.contains("is_temporary"sv));
+
+    auto created = TRY_OR_FAIL(registry.create_temporary_container());
+    auto reloaded = ContainerRegistry::load(config_directory(directory));
+    EXPECT_EQ(reloaded.load_result(), ContainerRegistry::LoadResult::Loaded);
+    EXPECT_EQ(reloaded.find(created.id).value(), created);
+    EXPECT(!reloaded.containers()[0].is_temporary);
+
+    // The editor of about:containers sends what its form holds, which has no flag.
+    auto edited = created;
+    edited.name = "Shopping trip"_string;
+    edited.is_temporary = false;
+    TRY_OR_FAIL(reloaded.update_container(edited));
+    EXPECT_EQ(reloaded.find(created.id)->name, "Shopping trip"sv);
+    EXPECT(reloaded.find(created.id)->is_temporary);
+
+    // Nor does an edit make a container temporary.
+    auto ordinary = reloaded.containers()[0];
+    ordinary.is_temporary = true;
+    TRY_OR_FAIL(reloaded.update_container(ordinary));
+    EXPECT(!reloaded.find(ordinary.id)->is_temporary);
+
+    auto json = created.to_json();
+    json.set("is_temporary"sv, "true"sv);
+    EXPECT(WebView::Container::from_json(json).is_error());
+}
+
+TEST_CASE(v34_read_only_registry_creates_no_temporary_container)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), "broken"sv);
+    auto broken_file = read_file(containers_path(directory));
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    EXPECT(registry.is_read_only());
+    auto count = registry.containers().size();
+
+    EXPECT(registry.create_temporary_container().is_error());
+    EXPECT_EQ(registry.containers().size(), count);
+    EXPECT_EQ(read_file(containers_path(directory)), broken_file);
+}
+
 TEST_CASE(v14_invalid_changes_are_rejected)
 {
     Test::TemporaryDirectory directory { "TestContainerRegistry"sv };

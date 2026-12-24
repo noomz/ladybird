@@ -54,10 +54,12 @@ public:
     // The requests of the UI about containers, to which generate_bindings.py binds the messages of the same names.
     // NB: These live in ConnectionFromUIContainers.cpp.
     static void create_container(String name, WebView::ContainerColor, WebView::ContainerIcon, bool is_isolated);
+    static Optional<WebView::Container> create_temporary_container();
     static void update_container(WebView::Container);
     static void set_site_assignment(String host_key, Optional<String> path, WebView::ContainerId, bool never_ask);
     static void remove_site_assignment(String host_key, Optional<String> path);
     static void remove_container(WebView::ContainerId);
+    static void remove_temporary_container(WebView::ContainerId);
     static void clear_container_data(WebView::ContainerId);
     static void container_views_kept_open(u64 request_id);
     static void open_context_menu_link_in_container(u64 view_id, u64 context_menu_id, WebView::ContainerId);

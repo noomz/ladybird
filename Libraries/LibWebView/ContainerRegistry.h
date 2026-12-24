@@ -79,6 +79,9 @@ public:
     // Each change takes the lock, reads the file again, changes what it read, and writes it back, so that another
     // browser that shares the profile does not lose its changes.
     ErrorOr<Container> create_container(String name, ContainerColor, ContainerIcon, bool is_isolated, Optional<HTTP::Proxy> proxy = {});
+    // Adds a container that is called "Temporary n", with the lowest n that is free and a color that follows from it.
+    ErrorOr<Container> create_temporary_container();
+    // NB: Whether a container is temporary never changes, so the flag that is passed here is ignored.
     ErrorOr<void> update_container(Container const&);
     // The last step of a removal: drops the container, its sites, and what is pending for it.
     ErrorOr<void> remove_container(ContainerId const&);

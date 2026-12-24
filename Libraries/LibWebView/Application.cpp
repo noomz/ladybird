@@ -2276,6 +2276,11 @@ ErrorOr<Container> Application::create_container(String name, ContainerColor col
     return the().m_container_sessions->registry().create_container(move(name), color, icon, is_isolated, move(proxy));
 }
 
+ErrorOr<Container> Application::create_temporary_container()
+{
+    return the().m_container_sessions->registry().create_temporary_container();
+}
+
 ErrorOr<void> Application::update_container(Container const& container)
 {
     return the().m_container_sessions->registry().update_container(container);
@@ -4984,14 +4989,20 @@ Application::CloseViews Application::close_views_in_ui(bool)
     return [](Vector<u64>, Function<void()> done) { done(); };
 }
 
-template<typename Result>
-static NonnullRefPtr<Core::Promise<Result>> after_closing_views(Vector<u64> view_ids, Application::CloseViews close_views, Function<NonnullRefPtr<Core::Promise<Result>>()> then)
+template<typename Result, typename OnSettled>
+static NonnullRefPtr<Core::Promise<Result>> after_closing_views(Vector<u64> view_ids, Application::CloseViews close_views, Function<NonnullRefPtr<Core::Promise<Result>>()> then, OnSettled on_settled)
 {
     auto promise = Core::Promise<Result>::construct();
-    auto run = [promise, then = move(then)] {
+    auto run = [promise, then = move(then), on_settled] {
         then()
-            ->when_resolved([promise](Result result) { promise->resolve(move(result)); })
-            .when_rejected([promise](Error& error) { promise->reject(move(error)); });
+            ->when_resolved([promise, on_settled](Result result) {
+                on_settled();
+                promise->resolve(move(result));
+            })
+            .when_rejected([promise, on_settled](Error& error) {
+                on_settled();
+                promise->reject(move(error));
+            });
     };
     if (view_ids.is_empty())
         run();
@@ -5002,16 +5013,43 @@ static NonnullRefPtr<Core::Promise<Result>> after_closing_views(Vector<u64> view
 
 NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_container_data(ContainerId const& id, CloseViews close_views)
 {
-    return after_closing_views<ClearContainerDataResult>(container_view_ids(id), move(close_views), [this, id] {
-        return clear_container_data(id);
-    });
+    m_containers_closing_views.set(id);
+    return after_closing_views<ClearContainerDataResult>(
+        container_view_ids(id), move(close_views),
+        [this, id] { return clear_container_data(id); },
+        [this, id] { m_containers_closing_views.remove(id); });
 }
 
 NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_container(ContainerId const& id, CloseViews close_views)
 {
-    return after_closing_views<RemoveContainerResult>(container_view_ids(id), move(close_views), [this, id] {
-        return remove_container(id);
-    });
+    m_containers_closing_views.set(id);
+    return after_closing_views<RemoveContainerResult>(
+        container_view_ids(id), move(close_views),
+        [this, id] { return remove_container(id); },
+        [this, id] { m_containers_closing_views.remove(id); });
+}
+
+NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_temporary_container(ContainerId const& id)
+{
+    // NB: All of this is checked before the container is marked as being deleted. remove_container() checks for views.
+    auto check = [&]() -> ErrorOr<void> {
+        auto is_listed = any_of(containers(), [&](auto const& container) { return container.id == id && container.is_temporary; });
+        if (!is_listed)
+            return Error::from_string_literal("Temporary container does not exist");
+        if (m_containers_closing_views.contains(id))
+            return Error::from_string_literal("Container is already being removed or cleared");
+        if (m_container_sessions->defers_deleting_data())
+            return Error::from_string_literal("Another browser may be using the container");
+        auto has_active_download = any_of(m_file_downloader.downloads(), [&](auto const& download) {
+            return FileDownloader::status_is_active(download.status) && download.session_key == SessionKey { id };
+        });
+        if (has_active_download)
+            return Error::from_string_literal("Container has an active download");
+        return {};
+    };
+    if (auto result = check(); result.is_error())
+        return Core::Promise<RemoveContainerResult>::rejected(result.release_error());
+    return remove_container(id);
 }
 
 void Application::for_each_live_session(Function<void(BrowsingSession&)> const& callback)

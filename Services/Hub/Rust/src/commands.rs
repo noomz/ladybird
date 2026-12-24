@@ -346,6 +346,13 @@ impl Handler for Rc<Service> {
         Ok(message.apply())
     }
 
+    fn create_temporary_container(
+        &mut self,
+        message: messages::CreateTemporaryContainer,
+    ) -> Result<messages::CreateTemporaryContainerResponse, Misbehavior> {
+        Ok(message.apply())
+    }
+
     fn view_session_key(
         &mut self,
         message: messages::ViewSessionKey,
@@ -581,6 +588,7 @@ impl Handler for Rc<Service> {
         set_site_assignment => SetSiteAssignment,
         remove_site_assignment => RemoveSiteAssignment,
         remove_container => RemoveContainer,
+        remove_temporary_container => RemoveTemporaryContainer,
         clear_container_data => ClearContainerData,
         container_views_kept_open => ContainerViewsKeptOpen,
         open_context_menu_link_in_container => OpenContextMenuLinkInContainer,

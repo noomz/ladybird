@@ -55,6 +55,8 @@ public:
     static RemoteContainers& the();
 
     void set_state(Vector<WebView::Container>, Vector<WebView::SiteAssignment>, bool is_read_only);
+    // Shows a container that the Hub has just created, for which the list that holds it is still on its way.
+    void add_container(WebView::Container);
     State const& state_for(WebView::IsPrivate) const;
     Optional<WebView::Container const&> container_for(WebView::SessionKey const&) const;
 

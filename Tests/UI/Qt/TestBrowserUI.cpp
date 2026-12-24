@@ -13,6 +13,7 @@
 #include <LibCore/File.h>
 #include <LibCore/Process.h>
 #include <LibCore/Promise.h>
+#include <LibDatabase/Database.h>
 #include <LibGfx/Bitmap.h>
 #include <LibIPC/ThreadSafeMessagePoster.h>
 #include <LibTest/TemporaryDirectory.h>
@@ -40,10 +41,13 @@
 #include <UI/Qt/LadybirdButton.h>
 #include <UI/Qt/PermissionPromptPopover.h>
 #include <UI/Qt/Popover.h>
+#include <UI/Qt/RemoteContainers.h>
 #include <UI/Qt/RemoteDownloads.h>
 #include <UI/Qt/RemoteView.h>
+#include <UI/Qt/SessionStore.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Tab.h>
+#include <UI/Qt/TemporaryContainers.h>
 #include <UI/Qt/VerticalTextCursor.h>
 #include <UI/Qt/WebContentView.h>
 #include <UI/Qt/WindowControlButton.h>
@@ -1132,13 +1136,15 @@ TEST_CASE(v24_file_menu_opens_the_chosen_container_in_the_same_window)
     EXPECT(menu->menuAction()->isVisible());
     menu->popup(window.mapToGlobal(QPoint {}));
     auto actions = menu->actions();
-    VERIFY(static_cast<size_t>(actions.size()) == containers.size());
+    // The containers, then "New Temporary Container".
+    VERIFY(static_cast<size_t>(actions.size()) == containers.size() + 1);
     for (size_t i = 0; i < containers.size(); ++i) {
         EXPECT(unescape_ampersands(actions.at(i)->text()) == qstring_from_ak_string(containers[i].name));
         EXPECT(!actions.at(i)->icon().isNull());
     }
+    EXPECT_EQ(actions.last()->text(), "New Temporary Container");
     menu->hide();
-    actions.last()->trigger();
+    actions.at(static_cast<qsizetype>(containers.size()) - 1)->trigger();
     EXPECT_EQ(window.tab_count(), 3);
     auto& tab = *window.current_tab();
     WebView::SessionKey chosen { containers.last().id };
@@ -5944,4 +5950,341 @@ TEST_CASE(v10_private_window_does_not_move_container_tabs)
     window.move_container_tabs_to_new_window(*window.current_tab());
     EXPECT_EQ(window.tab_count(), 2);
     EXPECT_EQ(browser_windows().size(), window_count);
+}
+
+static bool is_listed(WebView::ContainerId const& id)
+{
+    return RemoteContainers::the().container_for(id).has_value();
+}
+
+static WebView::ContainerId create_temporary_container()
+{
+    auto container = HubConnection::the().create_temporary_container();
+    VERIFY(container.has_value());
+    VERIFY(QTest::qWaitFor([&] { return is_listed(container->id); }));
+    return container->id;
+}
+
+static Tab& add_tab(BrowserWindow& window, WebView::ContainerId const& id)
+{
+    return window.new_tab_from_url(URL::about_blank(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), WebView::SessionKey { id });
+}
+
+static void close_tab_and_wait(BrowserWindow& window, Tab& tab)
+{
+    QPointer<Tab> closed = &tab;
+    window.close_tab_without_keeping_it(window.tab_index(&tab));
+    VERIFY(QTest::qWaitFor([&] { return !closed; }));
+}
+
+static void close_window_and_wait(BrowserWindow& window)
+{
+    QPointer<BrowserWindow> closed = &window;
+    // NB: Another test may have hidden the window. One that is closing is hidden too, and must not be closed again.
+    window.show();
+    VERIFY(QTest::qWaitFor([&] {
+        // NB: A page that starts to load while the window asks its pages whether they may close calls the close off.
+        if (closed && closed->isVisible())
+            closed->close();
+        return !closed;
+    }));
+}
+
+// Whether the container is still there after the UI looked at what uses it and the Hub answered what the UI asked.
+static bool is_kept(WebView::ContainerId const& id)
+{
+    // NB: What was queued before this runs first, and the Hub answers in order, so nothing is waited for by time.
+    auto checks_are_done = false;
+    QTimer::singleShot(0, qApp, [&] { checks_are_done = true; });
+    VERIFY(QTest::qWaitFor([&] { return checks_are_done; }));
+    auto state = HubConnection::the().container_state();
+    return any_of(state.containers(), [&](auto const& container) { return container.id == id; });
+}
+
+static bool is_removed(WebView::ContainerId const& id)
+{
+    return QTest::qWaitFor([&] { return !is_listed(id); });
+}
+
+TEST_CASE(v34_temporary_container_goes_with_its_last_tab)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto id = create_temporary_container();
+    auto other_id = create_temporary_container();
+    auto& first = add_tab(window, id);
+    auto& second = add_tab(window, id);
+
+    close_tab_and_wait(window, first);
+    EXPECT(is_kept(id));
+    close_tab_and_wait(window, second);
+    EXPECT(is_removed(id));
+
+    // A container that has had no tab yet waits for its first one.
+    EXPECT(is_kept(other_id));
+    close_tab_and_wait(window, add_tab(window, other_id));
+    EXPECT(is_removed(other_id));
+}
+
+TEST_CASE(v34_ordinary_container_outlives_its_last_tab)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto id = first_container(window).get<WebView::ContainerId>();
+    close_tab_and_wait(window, add_tab(window, id));
+    EXPECT(is_kept(id));
+}
+
+TEST_CASE(v34_tab_that_has_not_loaded_keeps_its_container)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto id = create_temporary_container();
+    auto& waiting = window.create_deferred_tab(unreachable_url("waiting"sv), BrowserWindow::TabLocation::end(), WebView::SessionKey { id });
+    auto& loaded = add_tab(window, id);
+    // NB: Closing the current tab would select its neighbor, which loads it.
+    window.activate_tab(0);
+    close_tab_and_wait(window, loaded);
+    EXPECT(!waiting.is_loaded());
+    EXPECT(is_kept(id));
+    close_tab_and_wait(window, waiting);
+    EXPECT(is_removed(id));
+}
+
+TEST_CASE(v34_hidden_tabs_keep_their_container)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto id = create_temporary_container();
+    QPointer<Tab> tab = &window.create_deferred_tab(unreachable_url("hidden"sv), BrowserWindow::TabLocation::end(), WebView::SessionKey { id });
+    window.hide_container_tabs(id);
+    VERIFY(QTest::qWaitFor([&] { return !tab; }));
+    EXPECT(is_kept(id));
+
+    window.show_hidden_container_tabs(id);
+    VERIFY(window.tab_count() == 2);
+    EXPECT(is_kept(id));
+    close_tab_and_wait(window, *window.tab_at(1));
+    EXPECT(is_removed(id));
+}
+
+TEST_CASE(v34_tab_that_moves_to_another_window_keeps_its_container)
+{
+    auto& target = Application::the().new_window({ URL::about_blank() });
+    QPointer<BrowserWindow> window = &Application::the().new_window({ URL::about_blank() });
+    auto id = create_temporary_container();
+    auto& tab = add_tab(*window, id);
+    close_tab_and_wait(*window, *window->tab_at(0));
+
+    window->move_tab_to_window(0, target, 1);
+    EXPECT(QTest::qWaitFor([&] { return !window; }));
+    EXPECT(is_kept(id));
+    VERIFY(target.tab_index(&tab) == 1);
+
+    close_tab_and_wait(target, tab);
+    EXPECT(is_removed(id));
+}
+
+TEST_CASE(v34_reopening_the_only_tab_in_another_container_removes_the_first)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto id = create_temporary_container();
+    auto& tab = window.create_deferred_tab(unreachable_url("moved"sv), BrowserWindow::TabLocation::end(), WebView::SessionKey { id });
+    auto other_container = first_container(window);
+    window.reopen_tab_in_session(tab, other_container);
+    EXPECT(is_removed(id));
+    VERIFY(window.tab_count() == 2);
+    EXPECT(window.tab_at(1)->session_key() == other_container);
+}
+
+TEST_CASE(v34_closing_a_window_removes_the_containers_that_only_it_used)
+{
+    auto& other_window = Application::the().new_window({ URL::about_blank() });
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto id = create_temporary_container();
+    auto shared_id = create_temporary_container();
+    add_tab(window, id);
+    add_tab(window, id);
+    add_tab(window, shared_id);
+    auto& kept_tab = add_tab(other_window, shared_id);
+
+    close_window_and_wait(window);
+    EXPECT(is_removed(id));
+    EXPECT(is_kept(shared_id));
+    close_tab_and_wait(other_window, kept_tab);
+    EXPECT(is_removed(shared_id));
+}
+
+static void close_all_ordinary_windows()
+{
+    for (auto* window : browser_windows()) {
+        if (window->is_private() == WebView::IsPrivate::No)
+            close_window_and_wait(*window);
+    }
+}
+
+TEST_CASE(v34_last_ordinary_window_keeps_its_containers_until_another_opens)
+{
+    // NB: A private window keeps the browser running, but it does not count as another window.
+    auto& private_window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+    close_all_ordinary_windows();
+
+    // The window closes with its tabs, or because its only tab does.
+    for (auto closes_tab : { false, true }) {
+        QPointer<BrowserWindow> window = &Application::the().new_window({ URL::about_blank() });
+        auto id = create_temporary_container();
+        auto& tab = add_tab(*window, id);
+        close_tab_and_wait(*window, *window->tab_at(0));
+        if (closes_tab) {
+            window->close_tab_without_keeping_it(window->tab_index(&tab));
+            VERIFY(QTest::qWaitFor([&] { return !window; }));
+        } else {
+            close_window_and_wait(*window);
+        }
+        EXPECT(is_kept(id));
+
+        Application::the().new_window({ URL::about_blank() });
+        EXPECT(is_removed(id));
+        close_all_ordinary_windows();
+    }
+    private_window.close();
+}
+
+// A view that no tab shows. Only the Hub knows of it, as it does of the container of a download.
+static u64 create_view_without_tab(WebView::ContainerId const& id)
+{
+    auto view_id = HubConnection::the().create_view({
+                                                        .session_key = WebView::SessionKey { id },
+                                                        .device_pixel_ratio = 1,
+                                                        .maximum_frames_per_second = 60,
+                                                        .display_id = {},
+                                                        .high_dynamic_range_headroom = {},
+                                                        .system_theme = {},
+                                                        .screen_rects = {},
+                                                        .owner_view_id = {},
+                                                        .page_host_id = {},
+                                                        .websites_prefer_dark = false,
+                                                        .is_tab = false,
+                                                    })
+                       .view_id();
+    VERIFY(view_id != 0);
+    return view_id;
+}
+
+TEST_CASE(v34_view_that_outlives_its_tab_frees_the_container_when_it_goes)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto id = create_temporary_container();
+    auto& tab = add_tab(window, id);
+    auto* view = new WebContentView(&window, create_view_without_tab(id));
+    close_tab_and_wait(window, tab);
+    EXPECT(is_kept(id));
+    delete view;
+    EXPECT(is_removed(id));
+}
+
+TEST_CASE(v34_container_that_the_hub_keeps_is_tried_again_when_a_download_ends)
+{
+    for (auto is_removed_from_list : { false, true }) {
+        auto& window = Application::the().new_window({ URL::about_blank() });
+        auto id = create_temporary_container();
+        auto& tab = add_tab(window, id);
+        auto& hub = HubConnection::the();
+        auto view_id = create_view_without_tab(id);
+        close_tab_and_wait(window, tab);
+        EXPECT(is_kept(id));
+
+        hub.async_destroy_view(view_id);
+        Hub::DownloadState download;
+        download.id = NumericLimits<u64>::max();
+        download.status = WebView::FileDownloader::DownloadStatus::InProgress;
+        RemoteDownloads::the().did_add(download);
+        RemoteDownloads::the().did_update(download);
+        EXPECT(is_kept(id));
+
+        if (!is_removed_from_list) {
+            download.status = WebView::FileDownloader::DownloadStatus::Completed;
+            RemoteDownloads::the().did_update(download);
+            EXPECT(is_removed(id));
+        }
+        RemoteDownloads::the().did_remove(download.id, WebView::IsPrivate::No);
+        EXPECT(is_removed(id));
+    }
+}
+
+TEST_CASE(v34_start_removes_temporary_containers_that_nothing_uses)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto unused_id = create_temporary_container();
+    auto waiting_id = create_temporary_container();
+    auto hidden_id = create_temporary_container();
+    auto ordinary_id = first_container(window).get<WebView::ContainerId>();
+    auto& waiting = window.create_deferred_tab(unreachable_url("restored"sv), BrowserWindow::TabLocation::end(), WebView::SessionKey { waiting_id });
+    MUST(Application::hidden_container_tabs().add(hidden_id, { { { .url = unreachable_url("hidden"sv) } } }));
+    auto& temporary_containers = TemporaryContainers::the();
+
+    // A session store that keeps nothing does not know the tabs of the last run.
+    temporary_containers.remove_unused_after_start(*SessionStore::create());
+    EXPECT(is_kept(unused_id));
+
+    // After a crash, the user may still restore them.
+    auto database = MUST(Database::Database::create_memory_backed({ .foreign_keys = Database::Database::ForeignKeys::Yes }));
+    MUST(SessionStore::migrate_schema(database));
+    (void)MUST(SessionStore::create(database));
+    auto store_after_crash = MUST(SessionStore::create(database));
+    VERIFY(store_after_crash->is_persistent() && store_after_crash->consecutive_unclean_exits() == 1);
+    temporary_containers.remove_unused_after_start(*store_after_crash);
+    EXPECT(is_kept(unused_id));
+
+    temporary_containers.remove_unused_after_start(Application::session_store(WebView::IsPrivate::No));
+    EXPECT(is_removed(unused_id));
+    for (auto const& id : { waiting_id, hidden_id, ordinary_id })
+        EXPECT(is_kept(id));
+
+    window.show_hidden_container_tabs(hidden_id);
+    close_tab_and_wait(window, *window.tab_at(2));
+    close_tab_and_wait(window, waiting);
+    EXPECT(is_removed(hidden_id));
+    EXPECT(is_removed(waiting_id));
+}
+
+static QAction& new_temporary_container_action(BrowserWindow& window)
+{
+    auto* menu = file_container_menu(window);
+    VERIFY(menu);
+    menu->popup(window.mapToGlobal(QPoint {}));
+    menu->hide();
+    return action_with_text(*menu, "New Temporary Container");
+}
+
+TEST_CASE(v34_menu_opens_one_tab_in_a_new_temporary_container)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto containers = window.container_state().containers;
+    auto& action = new_temporary_container_action(window);
+    EXPECT(action.isEnabled());
+    EXPECT_EQ(file_container_menu(window)->actions().indexOf(&action), static_cast<qsizetype>(containers.size()));
+    action.trigger();
+
+    VERIFY(window.container_state().containers.size() == containers.size() + 1);
+    auto container = window.container_state().containers.last();
+    EXPECT(container.is_temporary);
+    EXPECT(!containers.contains([&](auto const& other) { return other.id == container.id; }));
+    VERIFY(window.tab_count() == 2);
+    auto& tab = *window.current_tab();
+    EXPECT(tab.session_key() == WebView::SessionKey { container.id });
+    EXPECT(session_in_hub(tab) == WebView::SessionKey { container.id });
+    auto* label = tab.location_edit().findChild<QLabel*>("LadybirdLocationContainer");
+    VERIFY(label);
+    EXPECT(label->isVisible());
+    EXPECT(label->text() == qstring_from_ak_string(container.name));
+
+    close_tab_and_wait(window, tab);
+    EXPECT(is_removed(container.id));
+}
+
+TEST_CASE(v34_read_only_containers_disable_the_menu_item)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto state = window.container_state();
+    RemoteContainers::the().set_state(state.containers, state.site_assignments, true);
+    EXPECT(!new_temporary_container_action(window).isEnabled());
+    RemoteContainers::the().set_state(state.containers, state.site_assignments, false);
+    EXPECT(new_temporary_container_action(window).isEnabled());
 }

@@ -38,6 +38,9 @@ public:
     // NB: The Sessions database may hold this store beside the session store, as each counts its own schema versions.
     static ErrorOr<NonnullOwnPtr<HiddenContainerTabs>> create(Database::Database&);
 
+    // Whether the tabs that an earlier run hid are known here too.
+    bool is_persistent() const { return m_database->database_path().has_value(); }
+
     // Adds all of the tabs after those already hidden, or none of them if that fails.
     ErrorOr<void> add(WebView::ContainerId const&, ReadonlySpan<HiddenTab>);
     // The hidden tabs of the container, in the order they were hidden.

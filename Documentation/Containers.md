@@ -8,7 +8,7 @@ This document is for people who change the code. It covers the model, where the 
 
 | Type | What it is |
 | --- | --- |
-| `WebView::Container` | What the user sees and edits: a name, a color, an icon, whether it is isolated, and an optional proxy |
+| `WebView::Container` | What the user sees and edits: a name, a color, an icon, whether it is isolated, an optional proxy, and whether it is temporary |
 | `WebView::ContainerId` | A random UUID that names the container. It is made once, stays the same across restarts, and is never used again |
 | `WebView::SiteAssignment` | A site that opens in a container, see [Which session a page opens in](#which-session-a-page-opens-in) |
 | `WebView::BrowsingSession` | The stores that pages use. The default session, the private session and each container have one |
@@ -62,7 +62,7 @@ The file has a `version`, the lists `containers` and `assignments`, and the list
 
 Two browsers may use one profile, so `ContainerRegistry` never writes what it has in memory. For each change it takes the lock, reads the file again, applies the change, writes a temporary file, and renames that over the old one.
 
-The file is parsed strictly. If any part of it is wrong, the whole file counts as malformed. It is then left as it is, and the registry is read-only: containers and assignments cannot be changed, and sessions made from then on keep everything in memory. If this happens at startup, the browser runs with the default containers under new IDs. When you add a member to the file, let it be missing, or every older file becomes malformed. `proxy`, `path` and `pending_clear` do this.
+The file is parsed strictly. If any part of it is wrong, the whole file counts as malformed. It is then left as it is, and the registry is read-only: containers and assignments cannot be changed, and sessions made from then on keep everything in memory. If this happens at startup, the browser runs with the default containers under new IDs. When you add a member to the file, let it be missing, or every older file becomes malformed. `proxy`, `is_temporary`, `path` and `pending_clear` do this.
 
 ### Startup
 
@@ -140,6 +140,20 @@ If the profile may be shared, it adds the container to `pending_clear` instead, 
 
 Because the first step is written to disk, a crash at any later point is safe: the sweep of the next start finishes the job. The same happens on purpose if something still holds the session in step 4, or if the profile may be shared. The result is then `Deferred` instead of `Removed`.
 
+### Temporary containers
+
+A temporary container is an ordinary one that is removed once nothing uses it. **New Temporary Container** in **File > New Container Tab**, which is also the menu of the New Tab button, creates one. That menu is hidden if there are no containers.
+
+**Hub** cannot tell on its own that a container is unused, because it has no view for a tab that has not loaded, and does not know about hidden tabs. So `TemporaryContainers` in **UI** decides, and asks **Hub** to remove the container. **Hub** refuses if the container still has a view or an active download, or if the profile may be shared. The container then stays as it was, and **UI** asks again after the next event that may have freed it.
+
+- The check runs after a tab is destroyed, not when it is closed. Until then its view exists, and **Hub** would refuse. It also runs after a view is destroyed, because a Picture-in-Picture window may outlive its tab.
+- Only containers that lost a tab in this run are checked. A new container has no tab for a moment, and must not go.
+- Nothing is removed while the browser quits, or while no ordinary window is open, because the next start may restore those tabs.
+- After a crash, tabs that the user may still restore count as use, until the next start.
+- After a start has restored its windows, every unused temporary container is removed. This is skipped after a crash, because the user may still restore the tabs, and if the saved or hidden tabs of the last run could not be read.
+
+An edit never changes whether a container is temporary.
+
 ## Proxies
 
 A container with a proxy uses it for all of its HTTP and WebSocket connections, instead of the proxy settings of the browser. If the proxy cannot be reached, the load fails. It never falls back to a direct connection. WebRTC could not go through the proxy, so it gets no network access in such a container.
@@ -189,6 +203,7 @@ The numbers are those of the rules in [SPEC.md](../SPEC.md).
 | `about:containers` and `about:container-confirm` | `ContainersUI`, `ContainerConfirmUI` in `Libraries/LibWebView/WebUI`, pages in `Base/res/ladybird/about-pages` |
 | IPC between **Hub** and **UI** | `Services/Hub/ConnectionFromUIContainers.cpp`, `Libraries/LibWebView/ContainerIPC.h` |
 | Colors, icons and the copy of the list in **UI** | `ContainerAppearance`, `RemoteContainers` in `UI/Qt` |
+| Removing unused temporary containers | `TemporaryContainers` in `UI/Qt` |
 | Hiding, sorting and moving the tabs of a container | `HiddenContainerTabs`, `ContainerTabOrder`, `ContainerTabMove` in `UI/Qt` |
 
 Most tests are in `Tests/LibWebView/TestContainer*.cpp` and `Tests/UI/Qt/TestBrowserUI.cpp`. `Tests/LibWebView/test-webdriver-containers.py` covers `about:containers`. [Testing](Testing.md) explains how to run them.

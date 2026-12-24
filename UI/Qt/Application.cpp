@@ -87,6 +87,7 @@
 #include <UI/Qt/SessionStore.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Tab.h>
+#include <UI/Qt/TemporaryContainers.h>
 #include <UI/Qt/Theme.h>
 #include <UI/Qt/VersionPage.h>
 #include <UI/Qt/WebContentView.h>
@@ -1469,6 +1470,8 @@ void Application::present_window(BrowserWindow& window, WindowConfiguration cons
         if (m_active_window == window)
             m_active_window = nullptr;
     });
+    if (window.is_private() == WebView::IsPrivate::No)
+        TemporaryContainers::the().window_opened();
 
     window.set_window_rect(configuration.x, configuration.y, configuration.width, configuration.height);
     if (show_window == ShowWindow::Yes) {

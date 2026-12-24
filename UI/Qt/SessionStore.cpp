@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AnyOf.h>
 #include <AK/Array.h>
 #include <AK/Checked.h>
 #include <AK/NumericLimits.h>
@@ -2603,6 +2604,14 @@ Vector<RecentlyClosedSessionUnit> SessionStore::recently_closed_units(size_t lim
         });
     }
     return units;
+}
+
+bool SessionStore::has_unrestored_tab_in(WebView::ContainerId const& container_id) const
+{
+    return any_of(m_transient_storage.closed_units(), [&](auto const& unit) {
+        return unit.origin == ClosedSessionUnit::Origin::StartupRecovery
+            && any_of(unit.tabs, [&](auto const& tab) { return tab.container_id == container_id; });
+    });
 }
 
 ErrorOr<Optional<ClosedSessionUnit>> SessionStore::take_closed_unit(SessionWindowId unit_id)

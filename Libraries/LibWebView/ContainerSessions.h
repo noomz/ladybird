@@ -72,6 +72,9 @@ public:
     //     profile to itself, so the removal is deferred.
     ErrorOr<RemoveContainerResult> finish_removal(ContainerId const&);
 
+    // Whether another browser may be using the profile, so that nothing of it is deleted now.
+    bool defers_deleting_data() const;
+
     // Wipes what each store of the session keeps, in memory and on disk. The disk cache is left to its RequestServers.
     static void wipe_stores(BrowsingSession&);
 
@@ -89,7 +92,6 @@ public:
 
 private:
     bool keeps_data_in_memory_only() const;
-    bool defers_deleting_data() const;
     void sweep();
     void finish_pending_clears();
 

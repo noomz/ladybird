@@ -383,6 +383,10 @@ public:
     NonnullRefPtr<Core::Promise<ClearContainerDataResult>> clear_container_data(ContainerId const&, CloseViews);
     NonnullRefPtr<Core::Promise<RemoveContainerResult>> remove_container(ContainerId const&, CloseViews);
     static ErrorOr<Container> create_container(String name, ContainerColor, ContainerIcon, bool is_isolated, Optional<HTTP::Proxy> proxy = {});
+    static ErrorOr<Container> create_temporary_container();
+    // Removes a temporary container that nothing uses. While something does, or while another browser may, it fails and
+    // leaves the container as it was.
+    NonnullRefPtr<Core::Promise<RemoveContainerResult>> remove_temporary_container(ContainerId const&);
     // NB: A container that is being deleted can be neither changed nor given sites.
     static ErrorOr<void> update_container(Container const&);
     static ErrorOr<void> move_container(ContainerId const&, size_t index);
@@ -1076,6 +1080,8 @@ private:
     RefPtr<BrowsingSession> m_default_session;
     WeakPtr<BrowsingSession> m_private_session;
     OwnPtr<ContainerSessions> m_container_sessions;
+    // The containers whose views are being closed to remove them or to clear what they keep, until that is done.
+    HashTable<ContainerId> m_containers_closing_views;
     // The containers as extensions last heard of them, from which the next change tells what changed.
     Vector<Container> m_containers_known_to_extensions;
     ContainerConfirmations m_container_confirmations;

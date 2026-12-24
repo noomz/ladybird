@@ -170,6 +170,32 @@ def v31_editor_keeps_and_checks_the_proxy(webdriver_binary):
             assert proxies() == [None] * 4 + ["http://127.0.0.1:3128"]
 
 
+def v34_page_shows_a_temporary_container_and_an_edit_keeps_it_so(webdriver_binary):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "config" / "Containers.json"
+
+        with open_containers(webdriver_binary, directory) as script:
+            assert not script('return rows().some(row => row.textContent.includes("Temporary"))')
+
+        state = json.loads(path.read_text())
+        state["containers"][1]["is_temporary"] = True
+        path.write_text(json.dumps(state))
+
+        with open_containers(webdriver_binary, directory) as script:
+            details = script('return rows().map(row => row.querySelector(".description").textContent)')
+            assert ["Temporary" in detail for detail in details] == [False, True, False, False]
+            assert script("""
+                rows()[1].querySelector(".edit").click();
+                const saved = nextMessage("containerSaved");
+                document.querySelector("#name").value = "Renamed";
+                document.querySelector("#save").click();
+                return saved;
+            """)
+            edited = json.loads(path.read_text())["containers"][1]
+            assert edited["name"] == "Renamed"
+            assert edited["is_temporary"] is True
+
+
 def v12_manage_sites_in_the_selected_container(webdriver_binary):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "config" / "Containers.json"
@@ -442,6 +468,7 @@ if __name__ == "__main__":
     binary = parser.parse_args().webdriver_binary
     v8_edit_and_reorder_keep_container_ids(binary)
     v31_editor_keeps_and_checks_the_proxy(binary)
+    v34_page_shows_a_temporary_container_and_an_edit_keeps_it_so(binary)
     v27_reopen_sites_before_close_event(binary)
     v12_manage_sites_in_the_selected_container(binary)
     v9_v15_confirm_container_actions_in_a_shared_profile(binary)

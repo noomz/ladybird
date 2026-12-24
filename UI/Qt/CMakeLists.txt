@@ -89,6 +89,7 @@ add_library(ladybird_impl STATIC
     SystemIdleTime.cpp
     Tab.cpp
     TabBar.cpp
+    TemporaryContainers.cpp
     Theme.cpp
     VersionPage.cpp
     WaylandPointerLock.cpp

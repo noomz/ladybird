@@ -20,6 +20,7 @@
 #include <UI/Qt/HubConnection.h>
 #include <UI/Qt/InputMethodModules.h>
 #include <UI/Qt/SystemAppearance.h>
+#include <UI/Qt/TemporaryContainers.h>
 #if defined(LADYBIRD_QT_HAVE_POSITIONING)
 #    include <UI/Qt/GeolocationProviderQt.h>
 #endif
@@ -250,6 +251,8 @@ ErrorOr<int> ladybird_main(Main::Arguments arguments)
             window.setWindowTitle(BROWSER_PRODUCT_NAME);
             app->offer_to_restore_unexpectedly_closed_tabs();
         }
+
+        Ladybird::TemporaryContainers::the().remove_unused_after_start(Ladybird::Application::session_store(WebView::IsPrivate::No));
     }
 
     // NB: Messages to the Hub arrive in order, so this comes after whatever these windows have asked to show.

@@ -115,6 +115,7 @@ CONTAINER_METHODS = {
     "set_site_assignment",
     "remove_site_assignment",
     "remove_container",
+    "remove_temporary_container",
     "clear_container_data",
     "container_views_kept_open",
     "open_context_menu_link_in_container",

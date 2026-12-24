@@ -217,6 +217,9 @@ public:
     ErrorOr<Optional<ClosedSessionUnit>> take_most_recently_closed();
     // The closed units, most recently closed first.
     Vector<RecentlyClosedSessionUnit> recently_closed_units(size_t limit) const;
+    // Whether a tab of the container was open when the last run ended and did not come back by itself, so that the user
+    // may still restore it.
+    bool has_unrestored_tab_in(WebView::ContainerId const&) const;
     ErrorOr<Optional<ClosedSessionUnit>> take_closed_unit(SessionWindowId);
     ErrorOr<void> remove_entries_accessed_since(UnixDateTime);
 

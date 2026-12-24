@@ -720,6 +720,15 @@ void BrowserWindow::initialize_application_menu()
             add_container_actions(*container_menu, container_state().containers, [this](auto const& id) {
                 open_new_tab(TabLocation::end(), id);
             });
+            auto* new_temporary_container_action = add_menu_action(*container_menu, "New Temporary Container"sv, [this] {
+                auto container = HubConnection::the().create_temporary_container();
+                if (!container.has_value())
+                    return;
+                auto id = container->id;
+                RemoteContainers::the().add_container(container.release_value());
+                open_new_tab(TabLocation::end(), AK::move(id));
+            });
+            new_temporary_container_action->setEnabled(!container_state().is_read_only);
             add_show_hidden_tabs_actions(*container_menu);
             add_sort_tabs_by_container_action(*container_menu);
         });

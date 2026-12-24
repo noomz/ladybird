@@ -959,6 +959,112 @@ TEST_CASE(v9_remove_container_of_shared_profile_is_deferred)
     EXPECT(!next_exclusive_start.registry().find(container_id).has_value());
 }
 
+namespace {
+
+ErrorOr<WebView::RemoveContainerResult> remove_temporary_container(WebView::Application& app, WebView::ContainerId const& id)
+{
+    Optional<WebView::RemoveContainerResult> result;
+    auto rejected = false;
+    app.remove_temporary_container(id)
+        ->when_resolved([&](WebView::RemoveContainerResult removed) { result = removed; })
+        .when_rejected([&](Error&) { rejected = true; });
+    Core::EventLoop::current().spin_until([&] { return rejected || result.has_value(); });
+    if (rejected)
+        return Error::from_string_literal("Removing the temporary container failed");
+    return *result;
+}
+
+// A refusal leaves the container listed, and a later start does not delete it either.
+void expect_refusal(WebView::Application& app, WebView::ContainerId const& id)
+{
+    EXPECT(remove_temporary_container(app, id).is_error());
+    EXPECT(lists_container(id));
+    EXPECT(WebView::ContainerRegistry::load(app.profile().paths().config).pending_delete().is_empty());
+}
+
+}
+
+TEST_CASE(v34_unused_temporary_container_is_removed_with_its_data)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto ordinary_id = WebView::Application::containers()[0].id;
+    auto id = TRY_OR_FAIL(WebView::Application::create_temporary_container()).id;
+    auto directory = WebView::ContainerSessions::container_directory(app->profile().paths().data, id);
+    put_data_in(*TRY_OR_FAIL(WebView::Application::session_for(id)));
+    EXPECT(FileSystem::exists(directory));
+
+    expect_refusal(*app, ordinary_id);
+    EXPECT(remove_temporary_container(*app, WebView::ContainerId::generate()).is_error());
+
+    EXPECT(TRY_OR_FAIL(remove_temporary_container(*app, id)) == WebView::RemoveContainerResult::Removed);
+    EXPECT(!lists_container(id));
+    EXPECT(!FileSystem::exists(directory));
+    EXPECT(remove_temporary_container(*app, id).is_error());
+}
+
+TEST_CASE(v34_temporary_container_with_a_view_is_kept)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto id = TRY_OR_FAIL(WebView::Application::create_temporary_container()).id;
+
+    OwnPtr<ViewWithoutPage> view = TRY_OR_FAIL(ViewWithoutPage::create(theme, id));
+    expect_refusal(*app, id);
+
+    view.clear();
+    EXPECT(TRY_OR_FAIL(remove_temporary_container(*app, id)) == WebView::RemoveContainerResult::Removed);
+}
+
+TEST_CASE(v34_temporary_container_with_an_active_download_is_kept)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto id = TRY_OR_FAIL(WebView::Application::create_temporary_container()).id;
+    auto other_id = TRY_OR_FAIL(WebView::Application::create_temporary_container()).id;
+    auto url = URL::Parser::basic_parse("http://127.0.0.1:1/file"sv).release_value();
+    auto destination = LexicalPath { LexicalPath::join(app->profile().paths().data, "file.bin"sv).string() };
+
+    auto& downloader = app->file_downloader();
+    auto download_id = downloader.start_download(WebView::SessionKey { id }, url, destination, 100);
+    EXPECT(downloader.download(download_id)->status == WebView::FileDownloader::DownloadStatus::InProgress);
+    expect_refusal(*app, id);
+    // The download is in the way of its own container alone.
+    EXPECT(TRY_OR_FAIL(remove_temporary_container(*app, other_id)) == WebView::RemoveContainerResult::Removed);
+
+    downloader.cancel_download(download_id);
+    EXPECT(TRY_OR_FAIL(remove_temporary_container(*app, id)) == WebView::RemoveContainerResult::Removed);
+}
+
+TEST_CASE(v34_temporary_container_of_a_shared_profile_is_kept)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<PersistentTestApplication>());
+    auto id = TRY_OR_FAIL(WebView::Application::create_temporary_container()).id;
+    expect_refusal(*app, id);
+}
+
+TEST_CASE(v34_container_whose_tabs_the_user_has_closed_to_remove_it_is_removed_once)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto id = TRY_OR_FAIL(WebView::Application::create_temporary_container()).id;
+    OwnPtr<ViewWithoutPage> view = TRY_OR_FAIL(ViewWithoutPage::create(theme, id));
+
+    ThroughTheUI<WebView::RemoveContainerResult> removal;
+    removal.watch(app->remove_container(id, removal.close_views()));
+    view.clear();
+    // The UI asks as soon as the last tab is gone, while the removal that closed the tab has yet to go on.
+    expect_refusal(*app, id);
+
+    removal.done();
+    removal.wait();
+    EXPECT(removal.result == WebView::RemoveContainerResult::Removed);
+    EXPECT(!lists_container(id));
+}
+
 TEST_CASE(v9_remove_container_drops_session_that_has_no_request_server)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };

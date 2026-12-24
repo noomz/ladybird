@@ -42,6 +42,7 @@
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/SuggestionProvider.h>
 #include <UI/Qt/SystemAppearance.h>
+#include <UI/Qt/TemporaryContainers.h>
 #include <UI/Qt/Theme.h>
 
 #include <QAction>
@@ -687,6 +688,8 @@ void Tab::create_tab_context_menu()
 // The window's toolbar can hold the address field while the tab goes away with the window.
 Tab::~Tab()
 {
+    // NB: The view goes right after this, so the Hub hears of that before it is asked to remove the container.
+    TemporaryContainers::the().tab_or_view_destroyed(session_key());
     if (m_deferred_tab.has_value() && m_deferred_tab->discarded_tab_state_id.has_value())
         WebContentView::forget_state_of_discarded_tab(*m_deferred_tab->discarded_tab_state_id);
     if (m_deferred_tab.has_value()) {

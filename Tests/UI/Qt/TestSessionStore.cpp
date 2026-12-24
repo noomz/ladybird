@@ -2930,6 +2930,32 @@ TEST_CASE(v18_missing_container_tab_is_dropped_on_restore)
     EXPECT_EQ(select_i64(*database, "SELECT COUNT(*) FROM SessionTabs;"_string), 2);
 }
 
+TEST_CASE(v34_tabs_that_a_crash_left_to_restore_are_known_by_container)
+{
+    auto database = create_session_database();
+    auto waiting = ContainerId::generate();
+    auto closed = ContainerId::generate();
+    {
+        auto store = TRY_OR_FAIL(SessionStore::create(*database));
+        auto window = TRY_OR_FAIL(store->window_opened());
+        auto open_in = [&](Optional<ContainerId> id, SessionStore::IsActive is_active) {
+            return MUST(store->tab_opened({ .window_id = window, .initial_url = parse_url("https://a.example/"sv), .insertion_index = {}, .is_active = is_active, .container_id = move(id) }));
+        };
+        // NB: The tab is not the active one, whose container is that of the whole window in the list of closed windows.
+        (void)open_in({}, SessionStore::IsActive::Yes);
+        (void)open_in(waiting, SessionStore::IsActive::No);
+        TRY_OR_FAIL(store->tab_closed({ .tab_id = open_in(closed, SessionStore::IsActive::No), .closed_at = UnixDateTime::now() }));
+        EXPECT(!store->has_unrestored_tab_in(waiting));
+        // Destroyed without mark_clean_exit(): a crash.
+    }
+
+    auto store = TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::PinnedOnly, [](ContainerId const&) { return true; }));
+    EXPECT(store->has_unrestored_tab_in(waiting));
+    EXPECT(!store->has_unrestored_tab_in(closed));
+    while (TRY_OR_FAIL(store->take_most_recently_closed()).has_value()) { }
+    EXPECT(!store->has_unrestored_tab_in(waiting));
+}
+
 TEST_CASE(v18_missing_container_tab_is_dropped_from_closed_and_recovery_units)
 {
     auto database = create_session_database();

@@ -366,7 +366,7 @@ T45|x|Proxy per container: `Container.proxy` reaches the RequestServer instances
 T46|x|WebExtension `contextualIdentities` and a real `cookieStoreId` in cookies, tabs and windows. Content scripts, webRequest and messages in container tabs. Test|I.ext,V7,V22,V24,V25
 T47|x|Setting: pick a container for every new tab. Test|V33,V10,V13,V24,I.ui-qt,I.webui
 T48|x|Docs: `Documentation/Containers.md` (model, directories, invariants)|-
-T49|.|Temporary containers, deleted automatically when their last tab closes. Test|V34,V9,V14,V18,V28,I.container-model,I.hub-ipc,I.ui-qt
+T49|x|Temporary containers, deleted automatically when their last tab closes. Test|V34,V9,V14,V18,V28,I.container-model,I.hub-ipc,I.ui-qt
 T50|x|Wildcard and subdomain assignments per V12 (asked for in #6048): parse and match host_key, add in about:containers, name the covering rule in the URL-bar item. Test|V12,V14,I.site-assignment,I.webui,I.ui-qt
 T51|-|Sync containers and assignments. Dropped: there is no account system|-
 T54|x|Path prefix assignments per V12, after T50: `path` in model and JSON, match, set and remove by (host_key, path) over IPC, add in about:containers, name the covering rule in the URL-bar item. Test|V12,V14,I.site-assignment,I.hub-ipc,I.webui,I.ui-qt

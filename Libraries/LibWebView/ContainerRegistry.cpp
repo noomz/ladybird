@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AnyOf.h>
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
 #include <AK/LexicalPath.h>
@@ -333,6 +334,16 @@ static Optional<size_t> index_of(ContainerRegistry::State const& state, Containe
     return state.containers.find_first_index_if([&](auto const& container) { return container.id == id; });
 }
 
+static ContainerId generate_unused_id(ContainerRegistry::State const& state)
+{
+    auto id = ContainerId::generate();
+
+    // NB: An ID is never used twice, not even the ID of a container that is being deleted.
+    while (index_of(state, id).has_value() || state.pending_delete.contains_slow(id))
+        id = ContainerId::generate();
+    return id;
+}
+
 ErrorOr<Container> ContainerRegistry::create_container(String name, ContainerColor color, ContainerIcon icon, bool is_isolated, Optional<HTTP::Proxy> proxy)
 {
     if (name.is_empty())
@@ -341,13 +352,40 @@ ErrorOr<Container> ContainerRegistry::create_container(String name, ContainerCol
     Optional<Container> created;
 
     TRY(mutate([&](State& state) -> ErrorOr<void> {
-        auto id = ContainerId::generate();
+        created = Container { .id = generate_unused_id(state), .name = name, .color = color, .icon = icon, .is_isolated = is_isolated, .proxy = proxy };
+        state.containers.append(*created);
+        return {};
+    }));
 
-        // NB: An ID is never used twice, not even the ID of a container that is being deleted.
-        while (index_of(state, id).has_value() || state.pending_delete.contains_slow(id))
-            id = ContainerId::generate();
+    return created.release_value();
+}
 
-        created = Container { .id = move(id), .name = name, .color = color, .icon = icon, .is_isolated = is_isolated, .proxy = proxy };
+ErrorOr<Container> ContainerRegistry::create_temporary_container()
+{
+    // NB: The last color is that of the toolbar, which does not make the tabs of a container stand out.
+    static constexpr auto color_count = to_underlying(ContainerColor::Toolbar);
+
+    Optional<Container> created;
+
+    TRY(mutate([&](State& state) -> ErrorOr<void> {
+        // NB: A container that is being deleted is no longer listed, so its name is free.
+        auto is_taken = [&](String const& name) {
+            return any_of(state.containers, [&](auto const& container) {
+                return container.name == name && !state.pending_delete.contains_slow(container.id);
+            });
+        };
+        size_t number = 1;
+        auto name = MUST(String::formatted("Temporary {}", number));
+        while (is_taken(name))
+            name = MUST(String::formatted("Temporary {}", ++number));
+
+        created = Container {
+            .id = generate_unused_id(state),
+            .name = move(name),
+            .color = static_cast<ContainerColor>((number - 1) % color_count),
+            .icon = ContainerIcon::Circle,
+            .is_temporary = true,
+        };
         state.containers.append(*created);
         return {};
     }));
@@ -366,7 +404,11 @@ ErrorOr<void> ContainerRegistry::update_container(Container const& container)
         if (!index.has_value() || state.pending_delete.contains_slow(container.id))
             return Error::from_string_literal("Container does not exist");
 
-        state.containers[*index] = container;
+        // NB: An editor may not know of the flag, and dropping it would keep the container for good.
+        auto& stored = state.containers[*index];
+        auto is_temporary = stored.is_temporary;
+        stored = container;
+        stored.is_temporary = is_temporary;
         return {};
     });
 }

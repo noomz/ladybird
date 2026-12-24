@@ -23,6 +23,14 @@ void RemoteContainers::set_state(Vector<WebView::Container> containers, Vector<W
         emit containers_changed();
 }
 
+void RemoteContainers::add_container(WebView::Container container)
+{
+    if (container_for(container.id).has_value())
+        return;
+    m_state.containers.append(move(container));
+    emit containers_changed();
+}
+
 Optional<WebView::Container const&> RemoteContainers::container_for(WebView::SessionKey const& key) const
 {
     auto* id = key.get_pointer<WebView::ContainerId>();

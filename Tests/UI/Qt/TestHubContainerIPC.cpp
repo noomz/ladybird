@@ -103,6 +103,22 @@ TEST_CASE(hub_ipc_container_changes_reach_the_hub)
     EXPECT(!unassigned->path().has_value());
 }
 
+TEST_CASE(v34_hub_ipc_temporary_container_round_trip)
+{
+    auto container = test_container();
+    container.is_temporary = true;
+
+    using Response = Messages::HubServer::CreateTemporaryContainerResponse;
+    auto created = receive_as<Response, HubServerEndpoint>(bytes_of(MUST(Response::static_encode(Optional<WebView::Container> { container }))));
+    EXPECT(created->container() == container);
+    auto refused = receive_as<Response, HubServerEndpoint>(bytes_of(MUST(Response::static_encode(Optional<WebView::Container> {}))));
+    EXPECT(!refused->container().has_value());
+
+    using Request = Messages::HubServer::RemoveTemporaryContainer;
+    auto removed = receive_as<Request, HubServerEndpoint>(bytes_of(MUST(Request::static_encode(container.id))));
+    EXPECT(removed->container_id() == container.id);
+}
+
 TEST_CASE(hub_ipc_container_removal_closes_tabs_and_reports_back)
 {
     auto id = test_container().id;

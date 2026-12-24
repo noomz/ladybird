@@ -154,6 +154,15 @@ ErrorOr<Container> Container::from_json(JsonObject const& object)
         proxy = TRY(parse_container_proxy(*proxy_string));
     }
 
+    // NB: Files written before containers could be temporary have no such flag.
+    auto is_temporary = false;
+    if (object.has("is_temporary"sv)) {
+        auto temporary_flag = object.get_bool("is_temporary"sv);
+        if (!temporary_flag.has_value())
+            return Error::from_string_literal("Container temporary flag is not a boolean");
+        is_temporary = *temporary_flag;
+    }
+
     return Container {
         .id = id.release_value(),
         .name = *name,
@@ -161,6 +170,7 @@ ErrorOr<Container> Container::from_json(JsonObject const& object)
         .icon = *icon,
         .is_isolated = *is_isolated,
         .proxy = move(proxy),
+        .is_temporary = is_temporary,
     };
 }
 
@@ -174,6 +184,8 @@ JsonObject Container::to_json() const
     object.set("is_isolated"sv, is_isolated);
     if (proxy.has_value())
         object.set("proxy"sv, serialize_container_proxy(*proxy));
+    if (is_temporary)
+        object.set("is_temporary"sv, true);
     return object;
 }
 

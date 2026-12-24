@@ -28,6 +28,7 @@
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/SystemIdleTime.h>
 #include <UI/Qt/Tab.h>
+#include <UI/Qt/TemporaryContainers.h>
 #include <UI/Qt/WebContentView.h>
 #include <UI/Qt/WebUIPage.h>
 #include <UI/Qt/WindowToolbar.h>
@@ -1042,6 +1043,9 @@ void HubConnection::close_container_views(u64 request_id, Vector<u64> view_ids, 
 // NB: The UI has no place for containers until about:containers (SPEC T35), so how a change ended is only logged.
 void HubConnection::container_removed(WebView::ContainerId container_id, Optional<String> error, bool is_deferred)
 {
+    // NB: The Hub refuses to remove a temporary container that is still in use, which is no failure.
+    if (TemporaryContainers::the().did_answer_removal(container_id, !error.has_value()))
+        return;
     if (error.has_value())
         warnln("Unable to remove container {}: {}", container_id, *error);
     else if (is_deferred)

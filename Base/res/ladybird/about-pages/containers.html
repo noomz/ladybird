@@ -539,6 +539,7 @@
                     showIcon(row, container.color, container.icon);
                     const details = [label(container.color), label(container.icon)];
                     if (container.is_isolated) details.push("Isolated mode");
+                    if (container.is_temporary) details.push("Temporary");
                     if (container.proxy) details.push(`Proxy ${container.proxy}`);
                     row.querySelector(".description").textContent = details.join(" · ");
                     const up = row.querySelector(".up");

@@ -24,6 +24,7 @@
 #include <UI/Qt/Menu.h>
 #include <UI/Qt/RemoteView.h>
 #include <UI/Qt/StringUtils.h>
+#include <UI/Qt/TemporaryContainers.h>
 #include <UI/Qt/Theme.h>
 
 #include <QMenu>
@@ -186,8 +187,10 @@ RemoteView::~RemoteView()
         forget_state_of_discarded_tab(*m_discarded_tab_state_id_once_opened);
     if (m_view_id != 0) {
         s_views.remove(m_view_id);
-        if (auto* hub = HubConnection::the_if_connected())
+        if (auto* hub = HubConnection::the_if_connected()) {
             hub->async_destroy_view(m_view_id);
+            TemporaryContainers::the().tab_or_view_destroyed(m_session_key);
+        }
     }
 
     m_replies.cancel_all();
