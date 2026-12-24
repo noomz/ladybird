@@ -6288,3 +6288,25 @@ TEST_CASE(v34_read_only_containers_disable_the_menu_item)
     RemoteContainers::the().set_state(state.containers, state.site_assignments, false);
     EXPECT(new_temporary_container_action(window).isEnabled());
 }
+
+TEST_CASE(v28_new_tab_page_of_an_extension_is_not_hidden)
+{
+    auto original = Application::settings().new_tab_page_url();
+    ScopeGuard restore([&] { set_new_tab_page(original); });
+    set_new_tab_page(URL::about_newtab());
+
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    auto id = container.get<WebView::ContainerId>();
+    window.open_new_tab(BrowserWindow::TabLocation::end(), container);
+    VERIFY(QTest::qWaitFor([&] { return window.current_tab()->title() == "Extension new tab"; }));
+    EXPECT(session_in_hub(*window.current_tab()) == container);
+    window.create_deferred_tab(unreachable_url("kept"sv), BrowserWindow::TabLocation::end(), container);
+
+    window.hide_container_tabs(id);
+    EXPECT_EQ(window.tab_count(), 1);
+    auto hidden_tabs = MUST(Application::hidden_container_tabs().tabs_of(id));
+    VERIFY(hidden_tabs.size() == 1);
+    EXPECT(hidden_tabs.first().url == unreachable_url("kept"sv));
+    MUST(Application::hidden_container_tabs().remove_tabs_of(id));
+}
