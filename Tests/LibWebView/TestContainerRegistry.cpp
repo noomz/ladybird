@@ -1085,3 +1085,69 @@ TEST_CASE(v9_sweep_never_runs_on_a_file_that_is_gone)
     EXPECT(result.is_error());
     EXPECT(!file_exists(containers_path(directory)));
 }
+
+// A start that could not clear one container kept every mark, also those of the containers that it had cleared, and
+// the next start deleted what the user had saved in them since.
+TEST_CASE(v15_each_pending_clear_is_finished_by_itself)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    auto cleared = registry.containers()[0].id;
+    auto failing = registry.containers()[1].id;
+    auto being_deleted = registry.containers()[2].id;
+    for (auto const& container_id : { cleared, failing, being_deleted })
+        EXPECT(TRY_OR_FAIL(registry.mark_pending_clear(container_id)));
+    TRY_OR_FAIL(registry.mark_pending_delete(being_deleted));
+
+    auto expect_pending = [&](Vector<WebView::ContainerId> const& clear, Vector<WebView::ContainerId> const& page_state) {
+        // NB: What is in the file is what the next start reads.
+        auto written = ContainerRegistry::load(config_directory(directory));
+        EXPECT_EQ(registry.pending_clear(), clear);
+        EXPECT_EQ(written.pending_clear(), clear);
+        EXPECT_EQ(registry.pending_page_state(), page_state);
+        EXPECT_EQ(written.pending_page_state(), page_state);
+    };
+
+    Vector<WebView::ContainerId> asked;
+    auto fails = true;
+    Function<ErrorOr<void>(WebView::ContainerId const&)> clear_data = [&](WebView::ContainerId const& container_id) -> ErrorOr<void> {
+        asked.append(container_id);
+        if (fails && container_id == failing)
+            return Error::from_string_literal("disk");
+        return {};
+    };
+    TRY_OR_FAIL(registry.finish_pending_clears(clear_data));
+    // The data of a container that is being deleted is left to its removal.
+    EXPECT_EQ(asked, (Vector { cleared, failing }));
+    expect_pending({ failing }, { cleared });
+
+    asked.clear();
+    fails = false;
+    TRY_OR_FAIL(registry.finish_pending_clears(clear_data));
+    EXPECT_EQ(asked, (Vector { failing }));
+    expect_pending({}, { cleared, failing });
+
+    TRY_OR_FAIL(registry.unmark_pending_page_state(cleared));
+    expect_pending({}, { failing });
+    TRY_OR_FAIL(registry.remove_container(failing));
+    expect_pending({}, {});
+}
+
+TEST_CASE(v15_containers_file_from_before_pending_page_state_stays_valid)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    write_file(containers_path(directory), file_for_sweep);
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    EXPECT(!registry.is_read_only());
+    EXPECT(registry.pending_page_state().is_empty());
+
+    // It is always written.
+    TRY_OR_FAIL(registry.mark_pending_clear(registry.containers()[0].id));
+    auto written = TRY_OR_FAIL(JsonValue::from_string(read_text(containers_path(directory))));
+    EXPECT(written.as_object().get_array("pending_page_state"sv).has_value());
+
+    auto with_invalid_id = read_text(containers_path(directory)).replace("\"pending_page_state\":[]"sv, "\"pending_page_state\":[\"work\"]"sv, ReplaceMode::FirstOnly);
+    VERIFY(with_invalid_id != read_text(containers_path(directory)));
+    write_file(containers_path(directory), with_invalid_id);
+    EXPECT(ContainerRegistry::load(config_directory(directory)).is_read_only());
+}

@@ -161,8 +161,10 @@ endpoint HubServer
     reset_private_browsing_session() =|
 
     // The containers and their sites, which the UI asks for once and then hears of with containers_changed. A change
-    // that fails is logged, and the containers stay as they were.
-    container_state() => (Vector<WebView::Container> containers, Vector<WebView::SiteAssignment> site_assignments, bool is_read_only, Vector<WebView::ContainerId> cleared_at_start)
+    // that fails is logged, and the containers stay as they were. The UI drops what it keeps of the pages of the tabs of
+    // each container in pending_page_state before it restores a tab, and says so with did_drop_pending_page_state.
+    container_state() => (Vector<WebView::Container> containers, Vector<WebView::SiteAssignment> site_assignments, bool is_read_only, Vector<WebView::ContainerId> pending_page_state)
+    did_drop_pending_page_state(WebView::ContainerId container_id) =|
     create_container(String name, WebView::ContainerColor color, WebView::ContainerIcon icon, bool is_isolated) =|
     // The UI gets the container at once, to open a tab in it, or nothing if it could not be created.
     create_temporary_container() => (Optional<WebView::Container> container)

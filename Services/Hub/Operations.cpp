@@ -249,7 +249,7 @@ void hub_view_description(View* view, void* reply)
 
 void hub_container_state(void* reply)
 {
-    return respond(reply, Application::containers(), Application::site_assignments(), Application::containers_are_read_only(), Application::containers_cleared_at_start());
+    return respond(reply, Application::containers(), Application::site_assignments(), Application::containers_are_read_only(), Application::containers_with_pending_page_state());
 }
 
 void hub_create_temporary_container(void* reply)

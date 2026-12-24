@@ -1703,6 +1703,31 @@ TEST_CASE(v15_container_is_pending_clear_until_its_clear_has_ended)
     EXPECT(!is_pending_clear(*app, container_id));
 }
 
+// A mark that stayed would make the next start delete what the user keeps in the container from now on.
+TEST_CASE(v15_clear_that_is_done_leaves_no_mark_and_one_that_fails_takes_back_only_its_own)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto container_id = WebView::Application::containers()[0].id;
+    OwnPtr<ViewWithoutPage> view = TRY_OR_FAIL(ViewWithoutPage::create(theme, container_id));
+
+    // NB: The mark of something else: of a clear that could not take its own back, or of another browser.
+    EXPECT(TRY_OR_FAIL(WebView::ContainerRegistry::load(app->profile().paths().config).mark_pending_clear(container_id)));
+    {
+        ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+        clearing.watch(app->clear_container_data(container_id, clearing.close_tabs()));
+        clearing.done();
+        clearing.wait();
+        EXPECT(clearing.rejected);
+        EXPECT(is_pending_clear(*app, container_id));
+    }
+
+    view.clear();
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Cleared);
+    EXPECT(!is_pending_clear(*app, container_id));
+}
+
 TEST_CASE(v15_clear_that_a_quit_interrupts_is_left_to_the_next_start)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };

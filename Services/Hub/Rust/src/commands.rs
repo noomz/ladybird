@@ -591,6 +591,7 @@ impl Handler for Rc<Service> {
         remove_temporary_container => RemoveTemporaryContainer,
         clear_container_data => ClearContainerData,
         container_tabs_kept_open => ContainerTabsKeptOpen,
+        did_drop_pending_page_state => DidDropPendingPageState,
         add_unloaded_container_tab => AddUnloadedContainerTab,
         remove_unloaded_container_tab => RemoveUnloadedContainerTab,
         open_context_menu_link_in_container => OpenContextMenuLinkInContainer,

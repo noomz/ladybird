@@ -63,6 +63,9 @@ public:
     // disk is not marked.
     ErrorOr<bool> mark_pending_clear(ContainerId const&);
     ErrorOr<void> unmark_pending_clear(ContainerId const&);
+    // The UI has dropped what it keeps of the pages of the tabs of a container that a start cleared for an earlier run
+    // (see ContainerRegistry::State::pending_page_state), so the container is no longer one that waits for it.
+    ErrorOr<void> did_drop_pending_page_state(ContainerId const&);
 
     // What removing a container needs: the session to stop, if it was created. The container is marked as being deleted
     // first, so that it gets no session from now on, and a later start finishes what this run does not.
@@ -76,10 +79,6 @@ public:
     // NB: Data that is still in use, or that another browser may be using, is deleted on the next start that has the
     //     profile to itself, so the removal is deferred.
     ErrorOr<RemoveContainerResult> finish_removal(ContainerId const&);
-
-    // The containers that this start cleared for an earlier run, which did not get to it. What the UI keeps of their
-    // tabs is not in their directories, so it is the UI's to drop.
-    Vector<ContainerId> const& containers_cleared_at_start() const { return m_containers_cleared_at_start; }
 
     // Whether another browser may be using the profile, so that nothing of it is deleted now.
     bool defers_deleting_data() const;
@@ -108,7 +107,6 @@ private:
     ByteString m_data_directory;
     PersistentSessionOptions m_options;
     HashMap<ContainerId, NonnullRefPtr<BrowsingSession>> m_sessions;
-    Vector<ContainerId> m_containers_cleared_at_start;
 };
 
 }

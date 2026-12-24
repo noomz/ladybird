@@ -319,7 +319,7 @@ TEST_CASE(v15_shared_profile_defers_clear_to_next_exclusive_start)
         auto shared_again = sessions_in(directory);
         EXPECT(FileSystem::exists(work_directory));
         EXPECT_EQ(shared_again.registry().pending_clear().size(), 1u);
-        EXPECT(shared_again.containers_cleared_at_start().is_empty());
+        EXPECT(shared_again.registry().pending_page_state().is_empty());
     }
 
     auto exclusive_options = test_options();
@@ -331,12 +331,20 @@ TEST_CASE(v15_shared_profile_defers_clear_to_next_exclusive_start)
     EXPECT(exclusive.registry().pending_clear().is_empty());
     EXPECT(exclusive.registry().find(id(work_id)).has_value());
     // The UI keeps the page state of closed tabs elsewhere, and has to hear of the clearing to drop it.
-    EXPECT_EQ(exclusive.containers_cleared_at_start(), Vector { id(work_id) });
+    EXPECT_EQ(exclusive.registry().pending_page_state(), Vector { id(work_id) });
     auto assignment = exclusive.registry().assignment_for(URL::Parser::basic_parse("https://clear.example.test/"sv).release_value());
     EXPECT(assignment.has_value() && assignment->container == id(work_id));
 
-    // The clearing is written down as done.
+    // The clearing is written down as done, and the page state as still to be dropped, until the UI has dropped it. A
+    // browser without a UI leaves that to a later start.
     EXPECT(ContainerRegistry::load(config_directory(directory)).pending_clear().is_empty());
+    EXPECT_EQ(ContainerRegistry::load(config_directory(directory)).pending_page_state(), Vector { id(work_id) });
+    {
+        auto later_start = sessions_in(directory, exclusive_options);
+        EXPECT_EQ(later_start.registry().pending_page_state(), Vector { id(work_id) });
+    }
+    TRY_OR_FAIL(exclusive.did_drop_pending_page_state(id(work_id)));
+    EXPECT(ContainerRegistry::load(config_directory(directory)).pending_page_state().is_empty());
 }
 
 TEST_CASE(v15_clearing_container_without_data_creates_no_directory)

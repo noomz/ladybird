@@ -120,6 +120,7 @@ CONTAINER_METHODS = {
     "remove_temporary_container",
     "clear_container_data",
     "container_tabs_kept_open",
+    "did_drop_pending_page_state",
     "open_context_menu_link_in_container",
 }
 

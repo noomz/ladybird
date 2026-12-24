@@ -155,6 +155,12 @@ TEST_CASE(hub_ipc_container_removal_closes_tabs_and_reports_back)
     EXPECT(!deferred->error().has_value());
     EXPECT(deferred->is_deferred());
 
+    // The UI says which container it has dropped the page state of, after a start has cleared it for an earlier run.
+    auto dropped = receive_as<Messages::HubServer::DidDropPendingPageState, HubServerEndpoint>(bytes_of(MUST(Messages::HubServer::DidDropPendingPageState::static_encode(id))));
+    EXPECT(dropped->container_id() == id);
+    auto state = receive_as<Messages::HubServer::ContainerStateResponse, HubServerEndpoint>(bytes_of(MUST(Messages::HubServer::ContainerStateResponse::static_encode({}, {}, false, Vector { id }))));
+    EXPECT_EQ(state->pending_page_state(), Vector { id });
+
     // A container ID that is not a canonical UUID never reaches the Hub.
     auto removed = bytes_of(MUST(Messages::HubServer::RemoveContainer::static_encode(id)));
     EXPECT(!receive<HubServerEndpoint>(removed).is_error());

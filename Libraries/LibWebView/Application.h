@@ -415,8 +415,10 @@ public:
     static ErrorOr<void> remove_site_association(StringView site);
     // A containers file that could not be read is left alone, and nothing is changed until it is fixed.
     static bool containers_are_read_only();
-    // See ContainerSessions::containers_cleared_at_start().
-    static Vector<ContainerId> const& containers_cleared_at_start();
+    // The containers that a start has cleared for an earlier run, and of whose tabs the UI still keeps the page state
+    // (SPEC V15). The UI drops it before it restores a tab, and then says so.
+    static Vector<ContainerId> const& containers_with_pending_page_state();
+    static ErrorOr<void> did_drop_pending_page_state(ContainerId const&);
     ContainerConfirmations& container_confirmations() { return m_container_confirmations; }
     // Called after each change to the containers or their sites, also one that another browser on the profile made and
     // this one read, and when they become read-only.
@@ -1116,7 +1118,8 @@ private:
             Removal,
         };
         Kind kind;
-        // Whether it marked the container as one whose data is still to be cleared, which it takes back as it ends.
+        // Whether it marked the container as one whose data is still to be cleared. One that fails takes back only a mark
+        // of its own. One that is done takes the mark back whoever made it.
         bool marked_pending_clear { false };
     };
     HashMap<ContainerId, ContainerOperation> m_container_operations;

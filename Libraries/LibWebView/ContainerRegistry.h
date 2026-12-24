@@ -48,6 +48,9 @@ public:
         // Containers whose data a browser that may share the profile was asked to clear. The next browser that has the
         // profile to itself clears it before it loads any container.
         Vector<ContainerId> pending_clear;
+        // Containers that a start has cleared for an earlier run. What the UI keeps of the pages of their tabs is not in
+        // their directories, so it is still to be dropped.
+        Vector<ContainerId> pending_page_state;
 
         bool operator==(State const&) const = default;
     };
@@ -73,6 +76,7 @@ public:
     Vector<SiteAssignment> const& assignments() const { return m_state.assignments; }
     Vector<ContainerId> const& pending_delete() const { return m_state.pending_delete; }
     Vector<ContainerId> const& pending_clear() const { return m_state.pending_clear; }
+    Vector<ContainerId> const& pending_page_state() const { return m_state.pending_page_state; }
     Optional<Container const&> find(ContainerId const&) const;
 
     // NB: The sites of a container that is being deleted no longer apply.
@@ -105,9 +109,11 @@ public:
     // A container that is being deleted cannot have its data cleared. Tells whether the container was not marked yet.
     ErrorOr<bool> mark_pending_clear(ContainerId const&);
     ErrorOr<void> unmark_pending_clear(ContainerId const&);
-    // Calls the function with each container whose data is still to be cleared, under the lock, and forgets them once
-    // it succeeded for all of them. A failure leaves the file as it was, so that the next start tries again.
+    // Calls the function with each container whose data is still to be cleared, under the lock. Each container that it
+    // succeeds for is from then on one whose page state is still to be dropped. One that it fails for stays as it is,
+    // for the next start to try again, and does not hold up the others.
     ErrorOr<void> finish_pending_clears(Function<ErrorOr<void>(ContainerId const&)> const& clear_data);
+    ErrorOr<void> unmark_pending_page_state(ContainerId const&);
 
     // Calls the function, under the lock, with each container directory that is no container's or whose container is
     // being deleted, then drops the containers that were being deleted. Only a file that is there and parses is swept,

@@ -119,6 +119,13 @@ void ConnectionFromUI::container_tabs_kept_open(u64 request_id)
     Application::the().stop_waiting_for_tabs_to_close(request_id);
 }
 
+void ConnectionFromUI::did_drop_pending_page_state(WebView::ContainerId container_id)
+{
+    // NB: A container that still waits is one whose page state the next start drops.
+    if (auto result = Application::did_drop_pending_page_state(container_id); result.is_error())
+        warnln("Unable to record that the page state of container {} was dropped: {}", container_id, result.error());
+}
+
 void ConnectionFromUI::open_context_menu_link_in_container(u64 view_id, u64 context_menu_id, WebView::ContainerId container_id)
 {
     auto* ui = ConnectionFromUI::the();

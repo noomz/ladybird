@@ -2335,9 +2335,14 @@ ErrorOr<void> Application::remove_site_association(StringView site)
     return the().m_container_sessions->registry().remove_site_association(site);
 }
 
-Vector<ContainerId> const& Application::containers_cleared_at_start()
+Vector<ContainerId> const& Application::containers_with_pending_page_state()
 {
-    return the().m_container_sessions->containers_cleared_at_start();
+    return the().m_container_sessions->registry().pending_page_state();
+}
+
+ErrorOr<void> Application::did_drop_pending_page_state(ContainerId const& id)
+{
+    return the().m_container_sessions->did_drop_pending_page_state(id);
 }
 
 bool Application::containers_are_read_only()
@@ -4977,9 +4982,11 @@ void Application::end_container_operation(ContainerId const& id, Core::Promise<R
     if (auto session = m_container_sessions->loaded_session(id))
         session->service_worker_registry->allow_running_service_workers();
 
-    // NB: A mark that stayed would make the next start delete what the user keeps in the container from now on.
+    // NB: A mark that stayed would make the next start delete what the user keeps in the container from now on. So a
+    //     clear that is done leaves none, also not one of an earlier clear that could not take its own back.
     auto is_deferred = !result.is_error() && result.value() == Result::Deferred;
-    if (operation->marked_pending_clear && !is_deferred) {
+    auto is_done_clear = operation->kind == ContainerOperation::Kind::Clear && !result.is_error() && !is_deferred;
+    if ((operation->marked_pending_clear && !is_deferred) || is_done_clear) {
         if (auto unmarked = m_container_sessions->unmark_pending_clear(id); unmarked.is_error() && !result.is_error())
             result = unmarked.release_error();
     }

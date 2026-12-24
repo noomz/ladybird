@@ -57,10 +57,12 @@ void ContainerSessions::finish_pending_clears()
 {
     auto result = m_registry.finish_pending_clears([&](ContainerId const& id) -> ErrorOr<void> {
         auto directory = container_directory(m_data_directory, id);
-        if (FileSystem::exists(directory))
-            TRY(FileSystem::remove(directory, FileSystem::RecursionMode::Allowed));
-        m_containers_cleared_at_start.append(id);
-        return {};
+        if (!FileSystem::exists(directory))
+            return {};
+        auto removed = FileSystem::remove(directory, FileSystem::RecursionMode::Allowed);
+        if (removed.is_error())
+            warnln("Unable to clear the data of container {}, whose clearing was deferred: {}", id, removed.error());
+        return removed;
     });
     if (result.is_error())
         warnln("Unable to clear the data of containers whose clearing was deferred: {}", result.error());
@@ -167,7 +169,15 @@ ErrorOr<bool> ContainerSessions::mark_pending_clear(ContainerId const& id)
 
 ErrorOr<void> ContainerSessions::unmark_pending_clear(ContainerId const& id)
 {
+    // NB: A container that keeps nothing on disk was not cleared there, so a mark that an earlier run left stays.
+    if (keeps_data_in_memory_only())
+        return {};
     return m_registry.unmark_pending_clear(id);
+}
+
+ErrorOr<void> ContainerSessions::did_drop_pending_page_state(ContainerId const& id)
+{
+    return m_registry.unmark_pending_page_state(id);
 }
 
 ErrorOr<ContainerSessions::Removal> ContainerSessions::prepare_to_remove(ContainerId const& id)

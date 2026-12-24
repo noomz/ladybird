@@ -6445,6 +6445,19 @@ TEST_CASE(v9_v18_closed_tabs_of_a_container_are_deleted_when_it_is_gone_and_kept
     EXPECT_EQ(remove_and_wait(id), Optional<String> {});
 }
 
+// NB: A container is on that list only after a start has cleared it, which no test of the UI gets to.
+TEST_CASE(v15_hub_takes_the_answer_that_pending_page_state_was_dropped)
+{
+    auto id = create_container("Page state dropped"sv);
+    auto& hub = HubConnection::the();
+    EXPECT(hub.container_state().pending_page_state().is_empty());
+    hub.async_did_drop_pending_page_state(id);
+    // The Hub answers in order, so it has taken the message by now.
+    EXPECT(hub.container_state().pending_page_state().is_empty());
+    EXPECT(is_listed(id));
+    EXPECT_EQ(remove_and_wait(id), Optional<String> {});
+}
+
 TEST_CASE(v34_temporary_container_goes_with_its_last_tab)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });
