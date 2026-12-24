@@ -1728,6 +1728,155 @@ TEST_CASE(v15_clear_that_is_done_leaves_no_mark_and_one_that_fails_takes_back_on
     EXPECT(!is_pending_clear(*app, container_id));
 }
 
+namespace {
+
+// A browser that has the profile to itself, and a UI that is asked to drop page state and answers when the test says.
+class TestApplicationWithUI : public Test::HeadlessApplication {
+    WEB_VIEW_APPLICATION(TestApplicationWithUI)
+
+public:
+    explicit TestApplicationWithUI(Optional<ByteString> ladybird_binary_path)
+        : Test::HeadlessApplication(move(ladybird_binary_path))
+    {
+    }
+
+    struct Asked {
+        u64 request_id { 0 };
+        WebView::ContainerId container_id;
+    };
+    Vector<Asked> asked_to_drop_page_state;
+    Function<void()> on_asked_to_drop_page_state;
+
+private:
+    virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions&, WebView::WebContentOptions& web_content_options) override
+    {
+        browser_options.headless_mode.clear();
+        browser_options.disable_sql_database = WebView::DisableSQLDatabase::No;
+        web_content_options.is_test_mode = WebView::IsTestMode::Yes;
+    }
+
+    virtual bool ask_ui_to_drop_page_state(u64 request_id, WebView::ContainerId const& container_id) override
+    {
+        asked_to_drop_page_state.append({ request_id, container_id });
+        if (on_asked_to_drop_page_state)
+            on_asked_to_drop_page_state();
+        return true;
+    }
+};
+
+}
+
+// The UI keeps the state of the pages of the container's tabs. A clear that is done has left none of it, so the UI
+// drops it before the data of the container goes, and a clear that the UI does not answer is no clear.
+TEST_CASE(v15_clear_has_the_ui_drop_page_state_before_it_wipes)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplicationWithUI>());
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = "<!DOCTYPE html><title>loaded</title>"sv }; } };
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    auto load_a_page_and_close_it = [&] {
+        OwnPtr<WebView::HeadlessWebView> view = MUST(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, container_id));
+        view->load_from_browser_ui(server.url("127.0.0.1"sv, "/"sv));
+        VERIFY(Test::spin_until([&] { return view->title() == "loaded"sv; }));
+    };
+    auto start_clear = [&](ThroughTheUI<WebView::ClearContainerDataResult>& clearing) {
+        app->asked_to_drop_page_state.clear();
+        clearing.watch(app->clear_container_data(container_id));
+        VERIFY(Test::spin_until([&] { return !app->asked_to_drop_page_state.is_empty() || clearing.rejected || clearing.result.has_value(); }));
+        VERIFY(app->asked_to_drop_page_state.size() == 1);
+        EXPECT(app->asked_to_drop_page_state[0].container_id == container_id);
+        return app->asked_to_drop_page_state[0].request_id;
+    };
+
+    // The UI is asked once the processes of the container have exited, and the data stays until it has answered.
+    load_a_page_and_close_it();
+    put_data_in(session);
+    auto processes_ran_when_asked = false;
+    app->on_asked_to_drop_page_state = [&] {
+        processes_ran_when_asked = has_web_content_process_of(session) || !WebView::Application::request_server_manager().running_processes_of(session->id()).is_empty();
+    };
+    {
+        ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+        auto request_id = start_clear(clearing);
+        EXPECT(!processes_ran_when_asked);
+        Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
+        EXPECT(!clearing.rejected && !clearing.result.has_value());
+        EXPECT_EQ(data_left_in(session).size(), DATA_KIND_COUNT);
+        EXPECT(is_pending_clear(*app, container_id));
+
+        // The UI could not drop it.
+        app->did_drop_page_state_in_ui(request_id, false);
+        clearing.wait();
+        EXPECT(clearing.rejected);
+        EXPECT_EQ(data_left_in(session).size(), DATA_KIND_COUNT);
+        EXPECT(!is_pending_clear(*app, container_id));
+    }
+    app->on_asked_to_drop_page_state = nullptr;
+
+    // The UI does not answer in time, and what it answers later is an answer to nothing.
+    {
+        ShortProcessExitTimeLimit time_limit;
+        ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+        auto request_id = start_clear(clearing);
+        clearing.wait();
+        EXPECT(clearing.rejected);
+        EXPECT_EQ(data_left_in(session).size(), DATA_KIND_COUNT);
+        app->did_drop_page_state_in_ui(request_id, true);
+        Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
+        EXPECT_EQ(data_left_in(session).size(), DATA_KIND_COUNT);
+    }
+
+    // The UI is gone.
+    {
+        ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+        (void)start_clear(clearing);
+        app->ui_is_gone();
+        clearing.wait();
+        EXPECT(clearing.rejected);
+        EXPECT_EQ(data_left_in(session).size(), DATA_KIND_COUNT);
+    }
+
+    // A tab opens while the UI is asked.
+    {
+        ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+        auto request_id = start_clear(clearing);
+        auto view = TRY_OR_FAIL(ViewWithoutPage::create(theme, container_id));
+        app->did_drop_page_state_in_ui(request_id, true);
+        clearing.wait();
+        EXPECT(clearing.rejected);
+        EXPECT_EQ(data_left_in(session).size(), DATA_KIND_COUNT);
+    }
+
+    // The UI has dropped it.
+    {
+        ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+        auto request_id = start_clear(clearing);
+        app->did_drop_page_state_in_ui(request_id, true);
+        clearing.wait();
+        EXPECT(clearing.result == WebView::ClearContainerDataResult::Cleared);
+        EXPECT_EQ(data_left_in(session), Vector<StringView> {});
+        EXPECT(!is_pending_clear(*app, container_id));
+    }
+
+    // A container that keeps nothing here may have tabs in the UI all the same.
+    {
+        auto unused_container_id = WebView::Application::containers()[1].id;
+        ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+        app->asked_to_drop_page_state.clear();
+        clearing.watch(app->clear_container_data(unused_container_id));
+        VERIFY(app->asked_to_drop_page_state.size() == 1);
+        EXPECT(app->asked_to_drop_page_state[0].container_id == unused_container_id);
+        Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
+        EXPECT(!clearing.rejected && !clearing.result.has_value());
+        app->did_drop_page_state_in_ui(app->asked_to_drop_page_state[0].request_id, true);
+        clearing.wait();
+        EXPECT(clearing.result == WebView::ClearContainerDataResult::Cleared);
+        EXPECT(!FileSystem::exists(WebView::ContainerSessions::container_directory(app->profile().paths().data, unused_container_id)));
+    }
+}
+
 TEST_CASE(v15_clear_that_a_quit_interrupts_is_left_to_the_next_start)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };

@@ -80,6 +80,8 @@ ConnectionFromUI::~ConnectionFromUI()
     browser_process.on_new_window = nullptr;
     WebView::ExtensionTabs::set_ui_tab_successor_handler({});
     stop_observing_containers();
+    // NB: A clear that waits for this UI to drop page state would wait until its time is up.
+    Application::the().ui_is_gone();
     WebView::ExtensionTabs::set_ui_window_request_handler({});
     WebView::ExtensionIdle::set_ui({});
     WebView::ExtensionPlaces::set_ui({});

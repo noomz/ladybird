@@ -1675,10 +1675,9 @@ void Application::create_hidden_container_tabs(RefPtr<Database::Database> sessio
     QObject::connect(&RemoteContainers::the(), &RemoteContainers::containers_changed, qApp, forget_tabs_of_missing_containers);
 }
 
-void Application::drop_page_state_of_container(WebView::ContainerId const& container_id)
+bool Application::drop_page_state_of_container(WebView::ContainerId const& container_id)
 {
-    if (auto result = m_session_store->drop_page_state_of(container_id); result.is_error())
-        warnln("Unable to drop what the closed tabs of container {} kept of their pages: {}", container_id, result.error());
+    return !m_session_store->drop_page_state_of(container_id).is_error();
 }
 
 SessionStore& Application::session_store(WebView::IsPrivate is_private)

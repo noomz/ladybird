@@ -165,6 +165,7 @@ endpoint HubServer
     // each container in pending_page_state before it restores a tab, and says so with did_drop_pending_page_state.
     container_state() => (Vector<WebView::Container> containers, Vector<WebView::SiteAssignment> site_assignments, bool is_read_only, Vector<WebView::ContainerId> pending_page_state)
     did_drop_pending_page_state(WebView::ContainerId container_id) =|
+    did_drop_container_page_state(u64 request_id, bool dropped) =|
     create_container(String name, WebView::ContainerColor color, WebView::ContainerIcon icon, bool is_isolated) =|
     // The UI gets the container at once, to open a tab in it, or nothing if it could not be created.
     create_temporary_container() => (Optional<WebView::Container> container)

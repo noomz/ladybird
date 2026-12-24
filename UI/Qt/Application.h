@@ -116,8 +116,9 @@ public:
 
     // The windows and tabs of each kind of window, which this run keeps for the next one unless they are private.
     static SessionStore& session_store(WebView::IsPrivate);
-    // Drops what the session store keeps of the pages of the container's tabs, which a clear of its data leaves there.
-    void drop_page_state_of_container(WebView::ContainerId const&);
+    // Drops what the session store keeps of the pages of the container's tabs, as a step of the clear of its data, and
+    // tells whether it could.
+    bool drop_page_state_of_container(WebView::ContainerId const&);
     static HiddenContainerTabs& hidden_container_tabs() { return *s_the->m_hidden_container_tabs; }
 
     // Browsing history and the favicons it, the bookmarks and the open tabs show. Private windows keep no history.

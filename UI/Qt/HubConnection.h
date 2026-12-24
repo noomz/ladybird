@@ -168,6 +168,7 @@ private:
     virtual void close_container_tabs(u64 request_id, Vector<u64> view_ids, Vector<u64> unloaded_tab_ids, bool keep_for_reopening) override;
     virtual void container_removed(WebView::ContainerId, Optional<String> error, bool is_deferred) override;
     virtual void container_data_cleared(WebView::ContainerId, Optional<String> error, bool is_deferred) override;
+    virtual void drop_container_page_state(u64 request_id, WebView::ContainerId) override;
     virtual void private_host_settings_forgotten() override;
     virtual void web_ui_opened(u64 web_ui_id, String host, WebView::IsPrivate is_private) override;
     virtual void web_ui_message(u64 web_ui_id, String name, JsonValue data) override;

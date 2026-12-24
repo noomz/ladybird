@@ -631,11 +631,20 @@ Application::CloseTabs Application::close_tabs_in_ui(bool keep_for_reopening)
     };
 }
 
-// NB: The UI hears of it also when a page asked for it, as what the UI keeps of the pages of closed tabs goes with it.
+// NB: The UI hears of it also when a page asked for it.
 void Application::did_clear_container_data(WebView::ContainerId const& container_id)
 {
     if (auto* ui = ConnectionFromUI::the())
         ui->send<Messages::HubClient::ContainerDataCleared>(container_id, Optional<String> {}, false);
+}
+
+bool Application::ask_ui_to_drop_page_state(u64 request_id, WebView::ContainerId const& container_id)
+{
+    auto* ui = ConnectionFromUI::the();
+    if (!ui)
+        return false;
+    ui->send<Messages::HubClient::DropContainerPageState>(request_id, container_id);
+    return true;
 }
 
 u64 Application::wait_for_tabs_to_close(ContainerTabs const& tabs, Function<void()> done)

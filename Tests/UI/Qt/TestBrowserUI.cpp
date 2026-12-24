@@ -6296,7 +6296,7 @@ TEST_CASE(v15_unloaded_tab_that_is_reopened_after_the_clearing_has_lost_its_sess
 TEST_CASE(v15_tab_that_is_reopened_after_the_clearing_has_lost_its_history_state)
 {
     Test::PageServer server { [](StringView) {
-        return Test::PageResponse { .body = "<!DOCTYPE html><script>document.title = history.state ?? 'none'; history.replaceState('kept', '')</script>"sv };
+        return Test::PageResponse { .body = "<!DOCTYPE html><script>document.title = (history.state ?? 'none') + ' ' + (window.name || 'none'); history.replaceState('kept', ''); window.name = 'kept'</script>"sv };
     } };
     auto& window = Application::the().new_window({ URL::about_blank() });
     auto id = create_container("History"sv);
@@ -6317,18 +6317,18 @@ TEST_CASE(v15_tab_that_is_reopened_after_the_clearing_has_lost_its_history_state
     // The tab is closed by the clear, then before it.
     for (auto closes_before_the_clear : { false, true }) {
         window.new_tab_from_url(server.url("127.0.0.1"sv, "/"sv), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), container);
-        VERIFY(shows("none"));
-        // A tab that is closed and reopened has its state, or this would show nothing.
+        VERIFY(shows("none none"));
+        // A tab that is closed and reopened has its state and the name of its window, or this would show nothing.
         close_and_keep();
         reopen();
-        VERIFY(shows("kept"));
+        VERIFY(shows("kept kept"));
         if (closes_before_the_clear)
             close_and_keep();
 
         EXPECT_EQ(clear_and_wait(id), Optional<String> {});
         EXPECT(QTest::qWaitFor([&] { return window.tab_count() == 1; }));
         reopen();
-        EXPECT(shows("none"));
+        EXPECT(shows("none none"));
         close_tab_and_wait(window, *window.tab_at(1));
     }
     EXPECT_EQ(remove_and_wait(id), Optional<String> {});

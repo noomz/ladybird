@@ -390,9 +390,15 @@ public:
     // a tab that is still open makes what was asked for fail.
     using CloseTabs = Function<void(ContainerTabs, Function<void()> done)>;
     virtual CloseTabs close_tabs_in_ui(bool keep_for_reopening);
-    // The data of the container was cleared, whoever asked for it. The UI keeps more of the tabs of a container than
-    // this process knows of.
+    // The data of the container was cleared, whoever asked for it.
     virtual void did_clear_container_data(ContainerId const&) { }
+    // The UI keeps the page state of the stored tabs of a container, open or closed, where this process does not reach
+    // (SPEC V15). A clear asks the UI to drop it, and takes no answer within the time limit for one that it could not.
+    // Whether there is a UI to ask, which answers with did_drop_page_state_in_ui(). Without one there is nothing to drop.
+    virtual bool ask_ui_to_drop_page_state([[maybe_unused]] u64 request_id, ContainerId const&) { return false; }
+    void did_drop_page_state_in_ui(u64 request_id, bool dropped);
+    // The UI answers nothing that it was asked from now on.
+    void ui_is_gone();
     // The tabs of the container that wait to load, which only the UI knows of. There are none without one.
     virtual Vector<u64> unloaded_tab_ids(ContainerId const&) const { return {}; }
     // The same, after the open tabs of the container are closed through the UI, which is skipped when it has none.
@@ -1130,6 +1136,15 @@ private:
     void end_container_operation(ContainerId const&, Core::Promise<Result>&, ErrorOr<Result>);
     // Calls back once the tabs of the container were asked to close, with an error if one is still open.
     void close_tabs_of_container(ContainerId const&, CloseTabs, Function<void(ErrorOr<void>)>);
+    // Calls back once the UI has dropped the page state of the container's stored tabs, or with why it has not.
+    void drop_page_state_in_ui(ContainerId const&, Function<void(ErrorOr<void>)>);
+    void finish_page_state_drop(u64 request_id, ErrorOr<void>);
+    struct PageStateDrop {
+        Function<void(ErrorOr<void>)> done;
+        RefPtr<Core::Timer> time_limit;
+    };
+    HashMap<u64, PageStateDrop> m_page_state_drops;
+    u64 m_next_page_state_drop_id { 1 };
     // Calls back once these RequestServer processes, by child ID, have exited. Those that are still there after the time
     // limit are ended.
     void when_request_servers_exit(Vector<u64> processes, Function<void(ExitWaitOutcome)>);

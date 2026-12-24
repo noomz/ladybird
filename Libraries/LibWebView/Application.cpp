@@ -5012,6 +5012,51 @@ void Application::close_tabs_of_container(ContainerId const& id, CloseTabs close
         close_tabs(move(tabs), move(closed));
 }
 
+void Application::drop_page_state_in_ui(ContainerId const& id, Function<void(ErrorOr<void>)> done)
+{
+    auto request_id = m_next_page_state_drop_id++;
+    auto time_limit = Core::Timer::create_single_shot(m_process_exit_time_limit, [this, request_id] {
+        finish_page_state_drop(request_id, Error::from_string_literal("The browser window has not dropped what the tabs of the container kept of their pages"));
+    });
+    // NB: The UI may answer before it is done being asked.
+    m_page_state_drops.set(request_id, { .done = move(done), .time_limit = time_limit });
+    if (ask_ui_to_drop_page_state(request_id, id))
+        time_limit->start();
+    else
+        finish_page_state_drop(request_id, {});
+}
+
+void Application::did_drop_page_state_in_ui(u64 request_id, bool dropped)
+{
+    if (dropped)
+        finish_page_state_drop(request_id, {});
+    else
+        finish_page_state_drop(request_id, Error::from_string_literal("The browser window could not drop what the tabs of the container kept of their pages"));
+}
+
+void Application::ui_is_gone()
+{
+    for (auto request_id : m_page_state_drops.keys())
+        finish_page_state_drop(request_id, Error::from_string_literal("The browser window is gone, with what the tabs of the container kept of their pages"));
+}
+
+void Application::finish_page_state_drop(u64 request_id, ErrorOr<void> result)
+{
+    // NB: An answer that comes after the time limit is one to nothing.
+    auto drop = m_page_state_drops.take(request_id);
+    if (!drop.has_value())
+        return;
+    drop->time_limit->stop();
+    // NB: What waits runs outside the handler of the UI's message.
+    auto error = result.is_error() ? Optional<Error> { result.release_error() } : Optional<Error> {};
+    Core::deferred_invoke([done = move(drop->done), error = move(error)]() mutable {
+        if (error.has_value())
+            done(error.release_value());
+        else
+            done({});
+    });
+}
+
 NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_container_data(ContainerId const& id)
 {
     return clear_container_data(id, {});
@@ -5037,8 +5082,16 @@ NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_contai
         if (data.is_error())
             return end(data.release_error());
         auto session = data.value().session;
-        if (!session)
-            return end(data.value().result);
+        if (!session) {
+            // NB: A container that keeps nothing here may still have tabs in the UI, which keep the state of their pages.
+            if (data.value().result != ClearContainerDataResult::Cleared)
+                return end(data.value().result);
+            return drop_page_state_in_ui(id, [end](ErrorOr<void> dropped) {
+                if (dropped.is_error())
+                    return end(dropped.release_error());
+                end(ClearContainerDataResult::Cleared);
+            });
+        }
 
         // NB: What writes the data of the session is stopped before the stores are wiped. The process of a tab that just
         //     closed exits a moment later, and what its page wrote still arrives until then.
@@ -5067,15 +5120,24 @@ NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_contai
                             return end(Error::from_string_literal("Container was removed"));
                         if (request_servers == ExitWaitOutcome::TimedOut)
                             return end(Error::from_string_literal("A RequestServer of the container has not stopped"));
-                        // NB: Nothing else runs from this check until the stores are wiped, so no tab opens in between.
-                        if (container_tabs(id).size() > 0)
-                            return end(Error::from_string_literal("Container has open tabs"));
-                        // NB: A RequestServer can store a response after it has cleared its cache, so the caches are
-                        //     deleted once none of them runs.
-                        if (auto deleted = m_request_server_manager->delete_caches_of_session(*session); deleted.is_error())
-                            return end(deleted.release_error());
-                        ContainerSessions::wipe_stores(*session);
-                        end(ClearContainerDataResult::Cleared);
+                        // NB: The UI keeps the state of the pages of the container's tabs. It drops it before the data
+                        //     goes, so that a clear that is done has left none of it.
+                        drop_page_state_in_ui(id, [this, id, end](ErrorOr<void> dropped) {
+                            if (dropped.is_error())
+                                return end(dropped.release_error());
+                            auto session = m_container_sessions->loaded_session(id);
+                            if (!session)
+                                return end(Error::from_string_literal("Container was removed"));
+                            // NB: Nothing else runs from this check until the stores are wiped, so no tab opens in between.
+                            if (container_tabs(id).size() > 0)
+                                return end(Error::from_string_literal("Container has open tabs"));
+                            // NB: A RequestServer can store a response after it has cleared its cache, so the caches
+                            //     are deleted once none of them runs.
+                            if (auto deleted = m_request_server_manager->delete_caches_of_session(*session); deleted.is_error())
+                                return end(deleted.release_error());
+                            ContainerSessions::wipe_stores(*session);
+                            end(ClearContainerDataResult::Cleared);
+                        });
                     });
                 });
             });

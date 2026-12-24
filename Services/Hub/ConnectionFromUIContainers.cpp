@@ -126,6 +126,11 @@ void ConnectionFromUI::did_drop_pending_page_state(WebView::ContainerId containe
         warnln("Unable to record that the page state of container {} was dropped: {}", container_id, result.error());
 }
 
+void ConnectionFromUI::did_drop_container_page_state(u64 request_id, bool dropped)
+{
+    Application::the().did_drop_page_state_in_ui(request_id, dropped);
+}
+
 void ConnectionFromUI::open_context_menu_link_in_container(u64 view_id, u64 context_menu_id, WebView::ContainerId container_id)
 {
     auto* ui = ConnectionFromUI::the();

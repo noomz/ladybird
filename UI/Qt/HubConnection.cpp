@@ -1125,12 +1125,15 @@ void HubConnection::container_removed(WebView::ContainerId container_id, Optiona
         dbgln("Container {} is deleted once no other browser uses the profile", container_id);
 }
 
+// NB: What the session store keeps of the pages of the container's tabs is not in the Hub's hands. The Hub clears the
+//     container only once this is dropped, and gives an error if it is not.
+void HubConnection::drop_container_page_state(u64 request_id, WebView::ContainerId container_id)
+{
+    async_did_drop_container_page_state(request_id, Application::the().drop_page_state_of_container(container_id));
+}
+
 void HubConnection::container_data_cleared(WebView::ContainerId container_id, Optional<String> error, bool is_deferred)
 {
-    // NB: What the session store keeps of the pages of the container's tabs is not in the Hub's hands. A clear that is
-    //     deferred leaves it to the start that clears the container.
-    if (!error.has_value() && !is_deferred)
-        Application::the().drop_page_state_of_container(container_id);
     if (on_container_data_cleared)
         on_container_data_cleared(container_id, error, is_deferred);
     if (error.has_value())
