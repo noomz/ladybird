@@ -188,7 +188,7 @@ id|status|task|cites
 T45|x|per-container proxy: `Container.proxy` → RequestServer instances of that session (`HelperProcess.cpp:729`), WebRTC, about:containers field. #6048 ask. test|V31,V14,I.container-model,I.containers-json,I.webui
 T46|x|WebExtension `contextualIdentities` + real `cookieStoreId` in cookies, tabs, windows; content scripts, webRequest, messages in container tabs. test|I.ext,V7,V22,V24,V25
 T47|x|setting: pick container for every new tab. test|V33,V10,V13,V24,I.ui-qt,I.webui
-T48|.|docs: `Documentation/Containers.md` (model, dirs, invariants)|-
+T48|x|docs: `Documentation/Containers.md` (model, dirs, invariants)|-
 T49|.|temporary containers (auto-delete on last tab close)|V9
 T50|x|wildcard / subdomain assignments per V12 (#6048 ask): host_key parse + match, about:containers add, URL-bar item names covering rule. test|V12,V14,I.site-assignment,I.webui,I.ui-qt
 T51|-|sync containers + assignments. dropped: no account system|-
