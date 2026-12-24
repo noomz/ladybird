@@ -125,6 +125,8 @@ static DownloadState state_of_download(WebView::FileDownloader::Download const& 
     DownloadState state;
     state.id = download.id;
     state.is_private = download.is_private();
+    if (auto const* container_id = download.session_key.get_pointer<WebView::ContainerId>())
+        state.container_id = *container_id;
     state.url = download.url;
     state.destination = download.destination.string();
     state.status = download.status;

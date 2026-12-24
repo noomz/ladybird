@@ -6208,6 +6208,21 @@ TEST_CASE(v34_container_that_the_hub_keeps_is_tried_again_when_a_download_ends)
     }
 }
 
+TEST_CASE(v21_quit_warning_counts_a_resumable_download_of_a_container)
+{
+    Hub::DownloadState download;
+    download.id = NumericLimits<u64>::max();
+    download.status = WebView::FileDownloader::DownloadStatus::InProgress;
+    download.can_resume = true;
+    RemoteDownloads::the().did_add(download);
+    EXPECT(!RemoteDownloads::the().has_unresumable_downloads());
+
+    download.container_id = RemoteContainers::the().state_for(WebView::IsPrivate::No).containers[0].id;
+    RemoteDownloads::the().did_update(download);
+    EXPECT(RemoteDownloads::the().has_unresumable_downloads());
+    RemoteDownloads::the().did_remove(download.id, WebView::IsPrivate::No);
+}
+
 TEST_CASE(v34_start_removes_temporary_containers_that_nothing_uses)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });

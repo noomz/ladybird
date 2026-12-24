@@ -207,6 +207,8 @@ struct WebView::FileDownloader::SegmentProgress {
 struct Hub::DownloadState {
     u64 id;
     WebView::IsPrivate is_private;
+    // The container whose session the download is in, if any.
+    Optional<WebView::ContainerId> container_id;
     URL::URL url;
     ByteString destination;
     WebView::FileDownloader::DownloadStatus status;

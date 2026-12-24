@@ -1581,6 +1581,28 @@ TEST_CASE(v9_v15_running_download_ends_with_the_data_of_its_container)
     }
 }
 
+// The store keeps the downloads of the default session only, so quitting loses one of a container.
+TEST_CASE(v21_container_download_does_not_count_as_resumable_after_quitting)
+{
+    Test::HeadlessTestEnvironment environment { "TestFileDownloader"sv, 120 };
+    signal(SIGPIPE, SIG_IGN);
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto body = make_body(12 * MiB);
+
+    for (auto const& key : { WebView::SessionKey { WebView::DefaultSession {} }, WebView::SessionKey { WebView::Application::containers()[0].id } }) {
+        TestHttpServer server { body, RangeSupport::Yes };
+        Optional<bool> is_unresumable;
+        (void)run_download(server, environment.directory(), key.has<WebView::DefaultSession>() ? "default.bin"sv : "container.bin"sv, [&](u64, DownloadWatcher& watcher) {
+            watcher.on_update = [&](auto const& download) {
+                if (download.can_resume && download.status == WebView::FileDownloader::DownloadStatus::InProgress)
+                    is_unresumable = !download.can_resume_after_quit();
+            }; },
+            key);
+        EXPECT(is_unresumable.has_value());
+        EXPECT_EQ(is_unresumable, !key.has<WebView::DefaultSession>());
+    }
+}
+
 TEST_CASE(v26_retry_after_delete_fails_closed)
 {
     Test::HeadlessTestEnvironment environment { "TestFileDownloader"sv };
