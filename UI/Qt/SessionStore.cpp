@@ -1274,8 +1274,13 @@ ErrorOr<SessionStore::RecoveryResult> SessionStore::PersistedStorage::recover_op
             auto recovered = TRY(read_recovered_tabs(candidate.id, containers));
             if (recovered.tabs_of_unknown_containers.is_empty())
                 return Optional<Vector<RecoveredTab>> { move(recovered.tabs) };
-            if (recovered.tabs.is_empty())
+            if (recovered.tabs.is_empty()) {
+                // NB: The last window closed is no longer marked as one, so it waits as the window left open that it
+                //     counts as. As a closed window, an exit that keeps the pinned tabs alone would delete it.
+                if (!candidate.was_open)
+                    TRY(reopen_session(candidate.id));
                 return Optional<Vector<RecoveredTab>> {};
+            }
             auto waiting_window_id = TRY(session_id_allocator.allocate());
             TRY(insert_open_window(waiting_window_id));
             TRY(reparent_tabs(waiting_window_id, recovered.tabs_of_unknown_containers));

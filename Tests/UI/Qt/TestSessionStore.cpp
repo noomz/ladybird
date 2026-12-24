@@ -3313,6 +3313,75 @@ TEST_CASE(v14_v18_reopening_a_closed_window_keeps_the_tabs_of_containers_that_ar
     }
 }
 
+// The last window closed counts as left open, also when it holds nothing but tabs of containers that are not known.
+TEST_CASE(v14_v18_the_last_window_closed_waits_until_its_containers_are_known_again)
+{
+    for (auto policy : { SessionLaunchPolicy::PinnedOnly, SessionLaunchPolicy::Everything }) {
+        auto after_exit = policy == SessionLaunchPolicy::PinnedOnly ? SessionStore::AfterExit::KeepPinnedTabs : SessionStore::AfterExit::KeepEverything;
+        auto database = create_session_database();
+        auto work = ContainerId::generate();
+        auto containers_are_known = true;
+        auto start = [&] {
+            return MUST(SessionStore::create(
+                *database, policy,
+                [&](ContainerId const& id) { return containers_are_known && id == work; },
+                [&] { return containers_are_known; }));
+        };
+        auto open_container_tab = [&](SessionStore& store, SessionWindowId window, StringView url) {
+            auto tab = MUST(store.tab_opened({ .window_id = window, .initial_url = parse_url(url), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = work }));
+            store.update_tab_state({ .tab_id = tab, .history = make_snapshot({ url }), .url = parse_url(url) });
+            return tab;
+        };
+
+        {
+            auto store = start();
+            auto window = TRY_OR_FAIL(store->window_opened());
+            auto pinned = open_container_tab(*store, window, "https://pinned.example/"sv);
+            (void)open_container_tab(*store, window, "https://unpinned.example/"sv);
+            TRY_OR_FAIL(store->tab_pinned_changed(pinned, true));
+            store->flush_dirty_state();
+            TRY_OR_FAIL(store->window_closing({ .window_id = window, .active_tab_index = 0, .closed_at = UnixDateTime::now() }));
+            store->mark_clean_exit(after_exit);
+        }
+
+        containers_are_known = false;
+        for (auto run = 0; run < 2; ++run) {
+            auto store = start();
+            Vector<SessionWindowId> windows;
+            for (auto const& window : store->take_launch_plan()) {
+                windows.append(window.window_id);
+                for (auto const& tab : window.tabs)
+                    EXPECT(!tab.container_id.has_value());
+            }
+            EXPECT(!store->has_closed_units());
+            windows.append(TRY_OR_FAIL(store->window_opened()));
+            (void)open_tab(*store, windows.last(), "https://later.example/"sv);
+            store->flush_dirty_state();
+            quit_cleanly(*store, windows, after_exit);
+        }
+
+        containers_are_known = true;
+        auto store = start();
+        Vector<ByteString> restored;
+        for (auto const& window : store->take_launch_plan()) {
+            for (auto const& tab : window.tabs) {
+                if (tab.container_id != Optional<ContainerId> { work })
+                    continue;
+                restored.append(tab.url.serialize().to_byte_string());
+                auto history = store->load_tab_history(tab.tab_id);
+                VERIFY(history.has_value());
+                EXPECT_EQ(history->entries[0].url, tab.url);
+            }
+        }
+        quick_sort(restored);
+        // NB: An exit that keeps the pinned tabs alone has forgotten the other tab in the run that closed the window.
+        if (policy == SessionLaunchPolicy::Everything)
+            EXPECT_EQ(restored, (Vector<ByteString> { "https://pinned.example/", "https://unpinned.example/" }));
+        else
+            EXPECT_EQ(restored, (Vector<ByteString> { "https://pinned.example/" }));
+    }
+}
+
 // A tab of a container that is gone cannot load again, so nothing of it stays stored (SPEC V9).
 TEST_CASE(v9_removing_a_container_deletes_every_stored_tab_of_it)
 {
