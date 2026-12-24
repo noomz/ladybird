@@ -1020,34 +1020,95 @@ void HubConnection::containers_changed(Vector<WebView::Container> containers, Ve
     RemoteContainers::the().set_state(move(containers), move(site_assignments), is_read_only);
 }
 
-// Closes the tab of any window that matches, and returns whether it closed, or nothing if there is none.
-static Optional<bool> close_tab_matching(Function<bool(Tab const&)> const& matches, SessionStore::KeepForReopening keep)
-{
-    // NB: Closing a tab may ask the user about downloads, while which other tabs and windows may go.
-    for (auto* widget : QApplication::topLevelWidgets()) {
-        auto* window = as_if<BrowserWindow>(widget);
-        for (int i = 0; window && i < window->tab_count(); ++i) {
-            if (matches(*window->tab_at(i)))
-                return window->close_tab(i, keep);
-        }
-    }
-    return {};
+namespace {
+
+struct ContainerTab {
+    QPointer<BrowserWindow> window;
+    QPointer<Tab> tab;
+
+    bool operator==(ContainerTab const&) const = default;
+};
+
 }
 
-// NB: The Hub waits for each tab to be gone, which happens once it is deleted, so only a tab that stays is reported, as
-//     is a view that has no tab to close.
+// The tabs that the Hub listed, or nothing if they cannot all close.
+static Optional<Vector<ContainerTab>> find_container_tabs(Vector<u64> const& view_ids, Vector<u64> const& unloaded_tab_ids)
+{
+    // NB: Closing the current tab selects a neighbor, which loads it, so the tabs that wait to load come first.
+    Vector<ContainerTab> unloaded_tabs;
+    Vector<ContainerTab> loaded_tabs;
+    Vector<Tab*> other_tabs;
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        auto* window = as_if<BrowserWindow>(widget);
+        auto other_tab_count = other_tabs.size();
+        for (int i = 0; window && i < window->tab_count(); ++i) {
+            auto* tab = window->tab_at(i);
+            if (auto tab_id = tab->unloaded_container_tab_id(); tab_id.has_value() && unloaded_tab_ids.contains_slow(*tab_id))
+                unloaded_tabs.append({ window, tab });
+            else if (tab->is_loaded() && view_ids.contains_slow(tab->view().view_id()))
+                loaded_tabs.append({ window, tab });
+            else
+                other_tabs.append(tab);
+        }
+        // NB: While a window asks the user about downloads, its last tab does not close.
+        if (window && window->is_deciding_on_downloads() && window->tab_count() > 0 && other_tabs.size() == other_tab_count)
+            return {};
+    }
+    // NB: A listed tab that waited to load and that no window has anymore is about to be deleted, of which the Hub
+    //     hears. A view that no tab shows cannot be closed here.
+    if (loaded_tabs.size() != view_ids.size())
+        return {};
+
+    auto tabs = move(unloaded_tabs);
+    tabs.extend(move(loaded_tabs));
+    // NB: A tab of the container that the Hub did not list would stay. It has opened since, or it waited to load when
+    //     the Hub listed it and has a view now, which the Hub did not ask to close.
+    if (!tabs.is_empty()) {
+        auto const& container = tabs.first().tab->session_key();
+        if (any_of(other_tabs, [&](auto const* tab) { return tab->session_key() == container; }))
+            return {};
+    }
+    return tabs;
+}
+
+// What stops the downloads if closing the tabs closes the last window, with which downloads end, or nothing if the user
+// keeps them going.
+static Function<void()> prepare_to_stop_downloads_by_closing(Vector<ContainerTab> const& tabs)
+{
+    if (!RemoteDownloads::the().has_active_downloads())
+        return [] { };
+    QWidget* last_window_to_close = nullptr;
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        if (!widget->isVisible() || !is<HubWindow>(*widget))
+            continue;
+        auto* window = as_if<BrowserWindow>(widget);
+        auto closes = window != nullptr;
+        for (int i = 0; closes && i < window->tab_count(); ++i)
+            closes = any_of(tabs, [&](auto const& closing) { return closing.tab == window->tab_at(i); });
+        if (!closes)
+            return [] { };
+        last_window_to_close = widget;
+    }
+    if (!last_window_to_close)
+        return [] { };
+    return Application::the().prepare_to_stop_active_downloads(last_window_to_close);
+}
+
+// NB: The Hub waits for each tab to be gone, which happens once it is deleted, so it only hears of it if they stay.
+//     What can keep a tab open is found out before the first one closes, so that all of them close or none does.
 void HubConnection::close_container_tabs(u64 request_id, Vector<u64> view_ids, Vector<u64> unloaded_tab_ids, bool keep_for_reopening)
 {
     auto keep = keep_for_reopening ? SessionStore::KeepForReopening::Yes : SessionStore::KeepForReopening::No;
-    auto all_closed = true;
-    // NB: Closing the current tab selects a neighbor, which loads it, so the tabs that wait to load close first. One that no
-    //     window has anymore is about to be deleted, of which the Hub hears.
-    for (auto tab_id : unloaded_tab_ids)
-        all_closed &= close_tab_matching([&](Tab const& tab) { return tab.unloaded_container_tab_id() == tab_id; }, keep).value_or(true);
-    for (auto view_id : view_ids)
-        all_closed &= close_tab_matching([&](Tab const& tab) { return tab.is_loaded() && tab.view().view_id() == view_id; }, keep).value_or(false);
-    if (!all_closed)
+    auto tabs = find_container_tabs(view_ids, unloaded_tab_ids);
+    // NB: The question about downloads runs an event loop of its own, in which tabs can load, open and close.
+    auto stop_downloads = tabs.has_value() ? prepare_to_stop_downloads_by_closing(*tabs) : Function<void()> {};
+    if (!stop_downloads || find_container_tabs(view_ids, unloaded_tab_ids) != tabs) {
         async_container_tabs_kept_open(request_id);
+        return;
+    }
+    stop_downloads();
+    for (auto const& [window, tab] : *tabs)
+        (void)window->close_tab(window->tab_index(tab), keep, BrowserWindow::AsksAboutDownloads::No);
 }
 
 // NB: The UI has no place for containers until about:containers (SPEC T35), so how a change ended is only logged.

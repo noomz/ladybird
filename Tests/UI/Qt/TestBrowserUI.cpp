@@ -6334,6 +6334,53 @@ TEST_CASE(v15_tab_that_is_reopened_after_the_clearing_has_lost_its_history_state
     EXPECT_EQ(remove_and_wait(id), Optional<String> {});
 }
 
+TEST_CASE(v9_removal_that_the_user_refuses_for_a_download_closes_no_tab)
+{
+    auto id = create_container("Refused"sv);
+    WebView::SessionKey const container { id };
+    QPointer<BrowserWindow> window = &Application::the().new_window({ URL::about_blank() });
+    window->new_tab_from_url(URL::about_blank(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), container);
+    close_tab_and_wait(*window, *window->tab_at(0));
+    QPointer<Tab> unloaded = &window->create_deferred_tab(unreachable_url("unloaded"sv), BrowserWindow::TabLocation::end(), container);
+
+    // The window has nothing but tabs of the container, so it would close with them, and end the download.
+    {
+        DownloadInLastWindow download { *window };
+        EXPECT(remove_and_wait(id).has_value());
+        EXPECT_EQ(download.questions(), 1);
+        EXPECT(window && window->tab_count() == 2);
+        EXPECT(unloaded && !unloaded->is_loaded());
+        EXPECT(is_listed(id));
+    }
+    EXPECT_EQ(remove_and_wait(id), Optional<String> {});
+    EXPECT(QTest::qWaitFor([&] { return !window; }));
+}
+
+// The Hub lists the tabs a moment before the UI closes them. One that loads meanwhile has a view that was not listed.
+TEST_CASE(v9_v15_tab_that_has_loaded_since_the_hub_listed_it_keeps_every_tab_open)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto id = create_container("Loaded since"sv);
+    WebView::SessionKey const container { id };
+    QPointer<Tab> listed = &window.create_deferred_tab(unreachable_url("listed"sv), BrowserWindow::TabLocation::end(), container);
+    QPointer<Tab> other = &window.create_deferred_tab(unreachable_url("other"sv), BrowserWindow::TabLocation::end(), container);
+
+    // NB: The Hub hears of the removal first, and so lists both tabs as waiting to load.
+    auto& hub = HubConnection::the();
+    auto error = answer_of_hub(hub.on_container_removed, id, [&] {
+        hub.async_remove_container(id);
+        window.activate_tab(window.tab_index(listed));
+    });
+    EXPECT(error.has_value());
+    EXPECT(listed && listed->is_loaded());
+    EXPECT(other && !other->is_loaded());
+    EXPECT_EQ(window.tab_count(), 3);
+    EXPECT(is_listed(id));
+
+    EXPECT_EQ(remove_and_wait(id), Optional<String> {});
+    EXPECT(QTest::qWaitFor([&] { return window.tab_count() == 1; }));
+}
+
 TEST_CASE(v9_v15_containers_page_counts_unloaded_tabs)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });

@@ -1635,7 +1635,7 @@ bool BrowserWindow::definitely_close_tab(int index)
 
 bool BrowserWindow::close_tab_for_extension(int index)
 {
-    return close_tab(index, SessionStore::KeepForReopening::Yes, CloseForExtension::Yes);
+    return close_tab(index, SessionStore::KeepForReopening::Yes, AsksAboutDownloads::Yes, CloseForExtension::Yes);
 }
 
 void BrowserWindow::close_tab_without_keeping_it(int index)
@@ -1643,7 +1643,7 @@ void BrowserWindow::close_tab_without_keeping_it(int index)
     (void)close_tab(index, SessionStore::KeepForReopening::No);
 }
 
-bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for_reopening, CloseForExtension for_extension)
+bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for_reopening, AsksAboutDownloads asks_about_downloads, CloseForExtension for_extension)
 {
     // The window's download prompt runs an event loop. Removing its last tab here
     // would leave an empty window if the user cancels the close.
@@ -1653,7 +1653,7 @@ bool BrowserWindow::close_tab(int index, SessionStore::KeepForReopening keep_for
     cancel_window_close_preflight();
 
     Function<void()> stop_downloads;
-    if (m_tabs_container->count() == 1) {
+    if (m_tabs_container->count() == 1 && asks_about_downloads == AsksAboutDownloads::Yes) {
         QPointer weak_this { this };
         QPointer<Tab> tab_to_close = m_tabs_container->tab(index);
         stop_downloads = confirm_stopping_downloads();
