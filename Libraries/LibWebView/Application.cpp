@@ -4872,14 +4872,28 @@ NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_contai
         return promise;
     }
 
-    // NB: What writes the data of the session is stopped before the stores are wiped.
+    // NB: What writes the data of the session is stopped before the stores are wiped. The process of a tab that just
+    //     closed exits a moment later, and what its page wrote still arrives until then.
     WorkerAgentManager::the().remove_workers_without_owners_of(*session);
     session->service_worker_registry->stop_running_service_workers();
-    m_file_downloader.stop_downloads_of(*session);
-    m_request_server_manager->clear_cache_of_session(*session)->when_resolved([promise, session = session.release_nonnull()](Empty) {
-        ContainerSessions::wipe_stores(*session);
-        session->service_worker_registry->allow_running_service_workers();
-        promise->resolve(ClearContainerDataResult::Cleared);
+    when_web_content_of_session_exits(*session, [this, promise, weak_session = session->make_weak_ptr()] {
+        auto session = weak_session.strong_ref();
+        if (!session) {
+            promise->reject(Error::from_string_literal("Container was removed"));
+            return;
+        }
+        // NB: The container can be used meanwhile, and nothing is cleared under a tab that opened since.
+        if (has_view_of(*session)) {
+            session->service_worker_registry->allow_running_service_workers();
+            promise->reject(Error::from_string_literal("Container has open tabs"));
+            return;
+        }
+        m_file_downloader.stop_downloads_of(*session);
+        m_request_server_manager->clear_cache_of_session(*session)->when_resolved([promise, session = session.release_nonnull()](Empty) {
+            ContainerSessions::wipe_stores(*session);
+            session->service_worker_registry->allow_running_service_workers();
+            promise->resolve(ClearContainerDataResult::Cleared);
+        });
     });
     return promise;
 }

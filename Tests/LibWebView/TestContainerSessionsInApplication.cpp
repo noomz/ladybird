@@ -29,6 +29,7 @@
 #include <LibWebView/CookieJar.h>
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
+#include <LibWebView/IndexedDBStore.h>
 #include <LibWebView/PermissionManager.h>
 #include <LibWebView/ProcessManager.h>
 #include <LibWebView/RequestServerManager.h>
@@ -1199,6 +1200,13 @@ onmessage = event => {
 };
 )js"sv;
 
+Test::PageResponse answer_service_worker_page(StringView path)
+{
+    if (path.starts_with("/worker.js"sv))
+        return { .content_type = "text/javascript"sv, .body = busy_service_worker };
+    return { .body = page_with_service_worker };
+}
+
 // Loads the page in a tab of the container, and closes the tab once the service worker runs.
 ErrorOr<WeakPtr<WebView::BrowsingSession>> leave_service_worker_in(WebView::ContainerId const& container_id, Test::PageServer const& server, StringView query)
 {
@@ -1217,11 +1225,7 @@ TEST_CASE(v9_remove_container_ends_its_service_workers)
     auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
     // NB: Test mode ends busy workers, and those without clients, much sooner than the browser does.
     WebView::ServiceWorkerRegistry::set_time_limit_for_testing(AK::Duration::from_seconds(600));
-    Test::PageServer server { [](StringView path) {
-        if (path.starts_with("/worker.js"sv))
-            return Test::PageResponse { .content_type = "text/javascript"sv, .body = busy_service_worker };
-        return Test::PageResponse { .body = page_with_service_worker };
-    } };
+    Test::PageServer server { answer_service_worker_page };
     auto containers = WebView::Application::containers();
 
     size_t index = 0;
@@ -1236,6 +1240,86 @@ TEST_CASE(v9_remove_container_ends_its_service_workers)
         EXPECT(!FileSystem::exists(WebView::ContainerSessions::container_directory(app->profile().paths().data, container_id)));
     }
     WebView::ServiceWorkerRegistry::set_time_limit_for_testing({});
+}
+
+// The page of a tab that closes can be busy, and what it wrote by then still arrives.
+TEST_CASE(v15_nothing_that_a_closing_page_writes_outlives_the_clearing)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = R"html(<!DOCTYPE html><script>
+        localStorage.setItem("marker", "early");
+        const opening = indexedDB.open("database");
+        opening.onupgradeneeded = () => opening.result.createObjectStore("store");
+        opening.onsuccess = () => {
+            document.title = "busy";
+            setTimeout(() => {
+                const end = performance.now() + 1500;
+                while (performance.now() < end) { }
+                localStorage.setItem("marker", "late");
+                opening.result.transaction("store", "readwrite").objectStore("store").put("late", "marker");
+            }, 100);
+        };
+    </script>)html"sv }; } };
+    auto container_id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+
+    OwnPtr<WebView::HeadlessWebView> view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(TRY_OR_FAIL(load_test_theme()), { 800, 600 }, container_id));
+    auto url = server.url("127.0.0.1"sv, "/"sv);
+    view->load_from_browser_ui(url);
+    EXPECT(Test::spin_until([&] { return view->title() == "busy"sv; }));
+    auto waited = false;
+    auto timer = Core::Timer::create_single_shot(AK::Duration::from_milliseconds(300), [&] { waited = true; });
+    timer->start();
+    Core::EventLoop::current().spin_until([&] { return waited; });
+    view.clear();
+
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Cleared);
+    // Nothing is left that could write.
+    EXPECT(!has_web_content_process_of(session));
+    EXPECT(Test::spin_until([&] { return !has_web_content_process_of(session); }));
+    EXPECT(!session->storage_jar->get_item(WebView::StorageEndpointType::LocalStorage, url.origin().serialize(), "marker"_utf16).has_value());
+    EXPECT_EQ(session->indexed_db_store->storage_keys_written_since(UnixDateTime::earliest()).size(), 0u);
+}
+
+TEST_CASE(v15_clear_container_data_ends_its_service_workers)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv, 120 };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    WebView::ServiceWorkerRegistry::set_time_limit_for_testing(AK::Duration::from_seconds(600));
+    Test::PageServer server { answer_service_worker_page };
+    auto container_id = WebView::Application::containers()[0].id;
+
+    // NB: The second round shows that service workers run again after the clearing.
+    for (auto query : { "?runs"sv, "?installs"sv }) {
+        auto session = TRY_OR_FAIL(leave_service_worker_in(container_id, server, query));
+        VERIFY(session);
+        EXPECT(has_web_content_process_of(*session));
+        EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Cleared);
+        VERIFY(session);
+        EXPECT(!has_web_content_process_of(*session));
+    }
+    WebView::ServiceWorkerRegistry::set_time_limit_for_testing({});
+}
+
+TEST_CASE(v15_tab_that_opens_while_its_container_is_cleared_keeps_its_data)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = "<!DOCTYPE html><title>loaded</title>"sv }; } };
+    auto container_id = WebView::Application::containers()[0].id;
+    OwnPtr<WebView::HeadlessWebView> view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, container_id));
+    view->load_from_browser_ui(server.url("127.0.0.1"sv, "/"sv));
+    EXPECT(Test::spin_until([&] { return view->title() == "loaded"sv; }));
+    put_data_in(view->session());
+    view.clear();
+
+    OwnPtr<ViewWithoutPage> opened_meanwhile;
+    Core::deferred_invoke([&] { opened_meanwhile = MUST(ViewWithoutPage::create(theme, container_id)); });
+    EXPECT(clear_container_data(*app, container_id).is_error());
+    VERIFY(opened_meanwhile);
+    EXPECT_EQ(data_left_in(opened_meanwhile->session()).size(), DATA_KIND_COUNT);
 }
 
 TEST_CASE(v9_remove_container_whose_session_stays_held_is_deferred)
