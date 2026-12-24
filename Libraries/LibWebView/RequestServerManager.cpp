@@ -176,6 +176,13 @@ ErrorOr<void> RequestServerManager::launch_process(RequestServerInstance& instan
     auto disk_cache_mode = keeps_disk_cache ? Application::request_server_options().http_disk_cache_mode : HTTPDiskCacheMode::Disabled;
     auto control_client = TRY(launch_request_server_process(instance.cache_path(), instance.site(), *instance.session(), disk_cache_mode));
 
+    auto& process_manager = Application::process_manager();
+    m_session_ids_of_processes.remove_all_matching([&](auto child_id, auto) { return !process_manager.find_child(child_id).has_value(); });
+    process_manager.for_each_process([&](Process& process) {
+        if (process.type() == ProcessType::RequestServer && process.client<Requests::RequestControlClient>() == control_client)
+            m_session_ids_of_processes.set(process.child_id(), instance.session()->id());
+    });
+
     auto weak_instance = instance.make_weak_ptr();
     control_client->on_client_disconnected = [weak_instance](int client_id) {
         if (auto instance = weak_instance.strong_ref())
@@ -360,6 +367,13 @@ void RequestServerManager::retire_session(BrowsingSession& session)
         if (instance->m_ui_client)
             Application::the().did_disconnect_request_server_client(instance->m_ui_client->request_server_client_id());
     }
+}
+
+bool RequestServerManager::has_running_process_of(u64 session_id) const
+{
+    return any_of(m_session_ids_of_processes, [&](auto const& entry) {
+        return entry.value == session_id && Application::process_manager().find_child(entry.key).has_value();
+    });
 }
 
 void RequestServerManager::retire_idle_instances()

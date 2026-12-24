@@ -174,6 +174,9 @@ public:
 
     void retire_session(BrowsingSession&);
 
+    // Whether a process that was launched for the session has yet to exit, even though its RequestServer is retired.
+    bool has_running_process_of(u64 session_id) const;
+
 private:
     ErrorOr<NonnullRefPtr<RequestServerInstance>> launch(NonnullRefPtr<BrowsingSession>, Optional<Utf16String> site);
     ErrorOr<void> launch_process(RequestServerInstance&);
@@ -208,6 +211,8 @@ private:
 
     Vector<NonnullRefPtr<RequestServerInstance>> m_instances;
     size_t m_maximum_site_instances { 0 };
+    // The session that each process was launched for, by the child ID of the process.
+    HashMap<u64, u64> m_session_ids_of_processes;
 
     // Only the UI process has these. Each names the cache directories of sites under its cache root, see
     // cache_path_for_site().

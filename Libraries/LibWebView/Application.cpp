@@ -4322,8 +4322,8 @@ void Application::process_did_exit(Process&& process, Optional<int> exit_status)
         return;
 
     m_image_decoder_manager->process_did_exit(process.child_id());
-    if (process.type() == ProcessType::WebContent)
-        check_web_content_exit_waits();
+    if (first_is_one_of(process.type(), ProcessType::WebContent, ProcessType::RequestServer))
+        check_process_exit_waits();
 
     dbgln_if(WEBVIEW_PROCESS_DEBUG, "Process {} died, type: {}", process.pid(), process_name_from_type(process.type()));
 
@@ -4945,7 +4945,12 @@ NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_containe
         m_file_downloader.stop_downloads_of(*session);
         auto clearing = m_request_server_manager->clear_cache_of_session(*session);
         // NB: The clearing resolves from the RequestServers' handlers, which still hold the session until they return.
-        clearing->when_resolved([finish = move(finish)](Empty) { Core::deferred_invoke([finish] { finish(); }); });
+        clearing->when_resolved([this, session_id = session->id(), finish = move(finish)](Empty) {
+            // NB: A RequestServer that still exits can change the files of its cache while they are deleted.
+            Core::deferred_invoke([this, session_id, finish] {
+                when_processes_exit([this, session_id] { return m_request_server_manager->has_running_process_of(session_id); }, [finish] { finish(); });
+            });
+        });
     });
     return promise;
 }
@@ -4960,38 +4965,46 @@ static bool has_running_web_content_process_of(BrowsingSession const& session)
     return has_process;
 }
 
-// NB: A process that was asked to close is made to exit within seconds, so this is only a bound.
-static constexpr auto web_content_exit_time_limit = AK::Duration::from_seconds(10);
-
 void Application::when_web_content_of_session_exits(BrowsingSession& session, Function<void()> done)
 {
-    if (!has_running_web_content_process_of(session)) {
+    auto has_running_process = [weak_session = session.make_weak_ptr()] {
+        auto session = weak_session.strong_ref();
+        return session && has_running_web_content_process_of(*session);
+    };
+    when_processes_exit(move(has_running_process), move(done));
+}
+
+// NB: A process that was asked to close is made to exit within seconds, so this is only a bound.
+static constexpr auto process_exit_time_limit = AK::Duration::from_seconds(10);
+
+void Application::when_processes_exit(Function<bool()> has_running_process, Function<void()> done)
+{
+    if (!has_running_process()) {
         done();
         return;
     }
-    auto wait_id = m_next_web_content_exit_wait_id++;
-    auto time_limit = Core::Timer::create_single_shot(web_content_exit_time_limit, [this, wait_id] {
-        Core::deferred_invoke([this, wait_id] { finish_web_content_exit_wait(wait_id); });
+    auto wait_id = m_next_process_exit_wait_id++;
+    auto time_limit = Core::Timer::create_single_shot(process_exit_time_limit, [this, wait_id] {
+        Core::deferred_invoke([this, wait_id] { finish_process_exit_wait(wait_id); });
     });
     time_limit->start();
-    m_web_content_exit_waits.set(wait_id, { .session = session.make_weak_ptr(), .done = move(done), .time_limit = move(time_limit) });
+    m_process_exit_waits.set(wait_id, { .has_running_process = move(has_running_process), .done = move(done), .time_limit = move(time_limit) });
 }
 
-void Application::check_web_content_exit_waits()
+void Application::check_process_exit_waits()
 {
     Vector<u64> finished;
-    for (auto& [wait_id, wait] : m_web_content_exit_waits) {
-        auto session = wait.session.strong_ref();
-        if (!session || !has_running_web_content_process_of(*session))
+    for (auto& [wait_id, wait] : m_process_exit_waits) {
+        if (!wait.has_running_process())
             finished.append(wait_id);
     }
     for (auto wait_id : finished)
-        finish_web_content_exit_wait(wait_id);
+        finish_process_exit_wait(wait_id);
 }
 
-void Application::finish_web_content_exit_wait(u64 wait_id)
+void Application::finish_process_exit_wait(u64 wait_id)
 {
-    auto wait = m_web_content_exit_waits.take(wait_id);
+    auto wait = m_process_exit_waits.take(wait_id);
     if (!wait.has_value())
         return;
     wait->time_limit->stop();

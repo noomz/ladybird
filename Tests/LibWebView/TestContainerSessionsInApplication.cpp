@@ -6,6 +6,7 @@
 
 #include "HeadlessTest.h"
 #include "PageServer.h"
+#include <AK/AnyOf.h>
 #include <AK/LexicalPath.h>
 #include <AK/Utf16String.h>
 #include <LibCore/Directory.h>
@@ -1242,19 +1243,55 @@ TEST_CASE(v9_v15_request_servers_stop_when_their_container_is_removed_or_cleared
     EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Cleared);
     for (auto const& instance : cleared)
         EXPECT(instance->is_retired());
+    cleared.clear();
 
     auto removed = TRY_OR_FAIL(start_request_servers());
     for (auto const& instance : removed)
         EXPECT(!instance->is_retired());
     EXPECT(FileSystem::exists(container_directory));
     auto weak_session = TRY_OR_FAIL(WebView::Application::session_for(container_id))->make_weak_ptr();
+    // NB: A process goes on for as long as its RequestServer is held here, and the removal waits for each of the session.
+    auto are_retired = false;
+    auto release_once_retired = Core::Timer::create_repeating(AK::Duration::from_milliseconds(5), [&] {
+        if (are_retired || any_of(removed, [](auto const& instance) { return !instance->is_retired(); }))
+            return;
+        are_retired = true;
+        removed.clear();
+    });
+    release_once_retired->start();
     EXPECT(TRY_OR_FAIL(remove_container(*app, container_id)) == WebView::RemoveContainerResult::Removed);
-    for (auto const& instance : removed)
-        EXPECT(instance->is_retired());
+    EXPECT(are_retired);
     EXPECT(!of_default_session->is_retired());
     EXPECT(!weak_session.strong_ref());
     EXPECT(!FileSystem::exists(container_directory));
     EXPECT(!WebView::ContainerRegistry::load(app->profile().paths().config).find(container_id).has_value());
+}
+
+// A process that still exits can change the files of its cache while they are deleted, which made the removal fail.
+TEST_CASE(v9_remove_container_waits_until_its_request_servers_have_exited)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto& manager = WebView::Application::request_server_manager();
+    auto process_count = [] {
+        size_t count = 0;
+        WebView::Application::process_manager().for_each_process([&](WebView::Process& process) {
+            if (process.type() == WebView::ProcessType::RequestServer)
+                ++count;
+        });
+        return count;
+    };
+    auto count_without_container = process_count();
+    {
+        auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+        (void)TRY_OR_FAIL(manager.browser_instance(session));
+        (void)TRY_OR_FAIL(manager.instance_for_site(session, "https://clear.example.test"_utf16));
+    }
+    EXPECT_EQ(process_count(), count_without_container + 2);
+
+    EXPECT(TRY_OR_FAIL(remove_container(*app, container_id)) == WebView::RemoveContainerResult::Removed);
+    EXPECT_EQ(process_count(), count_without_container);
 }
 
 TEST_CASE(v9_remove_container_after_its_tab_with_a_page_closes)
