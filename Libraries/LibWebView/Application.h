@@ -493,6 +493,8 @@ public:
     u64 compositor_generation() const { return m_compositor_generation; }
     size_t compositor_restart_count() const { return m_compositor_restart_count; }
     void set_compositor_stable_uptime_for_testing(AK::Duration uptime) { m_compositor_stable_uptime = uptime; }
+    // How long a clear or a removal of a container waits for a process to exit or to answer. No value restores the default.
+    void set_process_exit_time_limit_for_testing(Optional<AK::Duration> limit) { m_process_exit_time_limit = limit.value_or(default_process_exit_time_limit); }
     void register_compositor_context(WebContentClient&, Web::CompositorContextId, Optional<Web::PageId> page_id);
     ErrorOr<void> try_register_compositor_context(WebContentClient&, Web::CompositorContextId, Optional<Web::PageId> page_id);
     void update_compositor_viewport(Web::CompositorContextId, Gfx::IntSize viewport_size, double device_pixel_ratio, Compositing::WindowResizingInProgress = Compositing::WindowResizingInProgress::No);
@@ -675,9 +677,14 @@ protected:
     ErrorOr<void> initialize(Main::Arguments const&);
 
     virtual void process_did_exit(Process&&, Optional<int> exit_status);
+    // How a wait for processes to exit ended.
+    enum class ExitWaitOutcome {
+        AllExited,
+        TimedOut,
+    };
     // Calls back once no WebContent process of the session runs, or once it has waited long enough for them to exit.
-    void when_web_content_of_session_exits(BrowsingSession&, Function<void()>);
-    void when_processes_exit(Function<bool()> has_running_process, Function<void()>);
+    void when_web_content_of_session_exits(BrowsingSession&, Function<void(ExitWaitOutcome)>);
+    void when_processes_exit(Function<bool()> has_running_process, Function<void(ExitWaitOutcome)>);
     void check_process_exit_waits();
     void finish_process_exit_wait(u64 wait_id);
 
@@ -1096,19 +1103,42 @@ private:
     RefPtr<BrowsingSession> m_default_session;
     WeakPtr<BrowsingSession> m_private_session;
     OwnPtr<ContainerSessions> m_container_sessions;
-    // The containers whose views are being closed to remove them or to clear what they keep, until that is done.
-    HashTable<ContainerId> m_containers_closing_views;
+    // What is being done to a container, from before its first tab closes until it has ended. A container has one at
+    // most, so that neither a second one nor the removal of an unused temporary container gets in its way.
+    struct ContainerOperation {
+        enum class Kind {
+            Clear,
+            Removal,
+        };
+        Kind kind;
+        // Whether it marked the container as one whose data is still to be cleared, which it takes back as it ends.
+        bool marked_pending_clear { false };
+    };
+    HashMap<ContainerId, ContainerOperation> m_container_operations;
+    // A second one for the container is an error, as is a tab of it that nothing is there to close.
+    ErrorOr<void> begin_container_operation(ContainerId const&, ContainerOperation::Kind, bool closes_tabs);
+    // Ends it whichever way it went, and settles the promise unless the browser quits.
+    template<typename Result>
+    void end_container_operation(ContainerId const&, Core::Promise<Result>&, ErrorOr<Result>);
+    // Calls back once the tabs of the container were asked to close, with an error if one is still open.
+    void close_tabs_of_container(ContainerId const&, CloseTabs, Function<void(ErrorOr<void>)>);
+    // Calls back once these RequestServer processes, by child ID, have exited. Those that are still there after the time
+    // limit are ended.
+    void when_request_servers_exit(Vector<u64> processes, Function<void(ExitWaitOutcome)>);
     // The containers and their sites as extensions last heard of them, from which the next change tells what changed.
     Vector<Container> m_containers_known_to_extensions;
     Vector<SiteAssociation> m_site_associations_known_to_extensions;
     ContainerConfirmations m_container_confirmations;
     struct ProcessExitWait {
         Function<bool()> has_running_process;
-        Function<void()> done;
+        Function<void(ExitWaitOutcome)> done;
         RefPtr<Core::Timer> time_limit;
     };
     HashMap<u64, ProcessExitWait> m_process_exit_waits;
     u64 m_next_process_exit_wait_id { 1 };
+    // NB: A process that was asked to close is made to exit within seconds, so this is only a bound.
+    static constexpr auto default_process_exit_time_limit = AK::Duration::from_seconds(10);
+    AK::Duration m_process_exit_time_limit { default_process_exit_time_limit };
     HashMap<int, WeakPtr<BrowsingSession>> m_request_server_client_sessions;
 
     // The RequestServer clients of the UI process itself, which may use the cookies of any site.

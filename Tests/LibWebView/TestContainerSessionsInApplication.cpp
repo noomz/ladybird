@@ -12,6 +12,7 @@
 #include <LibCore/Directory.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/File.h>
+#include <LibCore/System.h>
 #include <LibCore/Timer.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibGfx/SystemTheme.h>
@@ -1236,29 +1237,35 @@ TEST_CASE(v9_v15_request_servers_stop_when_their_container_is_removed_or_cleared
     };
     auto of_default_session = TRY_OR_FAIL(manager.browser_instance(WebView::Application::default_session()));
 
+    // NB: A process goes on for as long as its RequestServer is held here, and both wait for each of the session.
+    auto release_once_retired = [](Vector<NonnullRefPtr<WebView::RequestServerInstance>>& instances, bool& are_retired) {
+        auto timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(5), [&] {
+            if (are_retired || any_of(instances, [](auto const& instance) { return !instance->is_retired(); }))
+                return;
+            are_retired = true;
+            instances.clear();
+        });
+        timer->start();
+        return timer;
+    };
+
     auto cleared = TRY_OR_FAIL(start_request_servers());
     EXPECT_NE(cleared[0].ptr(), cleared[1].ptr());
     for (auto const& instance : cleared)
         EXPECT(!instance->is_retired());
+    auto cleared_are_retired = false;
+    auto release_cleared = release_once_retired(cleared, cleared_are_retired);
     EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Cleared);
-    for (auto const& instance : cleared)
-        EXPECT(instance->is_retired());
-    cleared.clear();
+    EXPECT(cleared_are_retired);
+    release_cleared->stop();
 
     auto removed = TRY_OR_FAIL(start_request_servers());
     for (auto const& instance : removed)
         EXPECT(!instance->is_retired());
     EXPECT(FileSystem::exists(container_directory));
     auto weak_session = TRY_OR_FAIL(WebView::Application::session_for(container_id))->make_weak_ptr();
-    // NB: A process goes on for as long as its RequestServer is held here, and the removal waits for each of the session.
     auto are_retired = false;
-    auto release_once_retired = Core::Timer::create_repeating(AK::Duration::from_milliseconds(5), [&] {
-        if (are_retired || any_of(removed, [](auto const& instance) { return !instance->is_retired(); }))
-            return;
-        are_retired = true;
-        removed.clear();
-    });
-    release_once_retired->start();
+    auto release_removed = release_once_retired(removed, are_retired);
     EXPECT(TRY_OR_FAIL(remove_container(*app, container_id)) == WebView::RemoveContainerResult::Removed);
     EXPECT(are_retired);
     EXPECT(!of_default_session->is_retired());
@@ -1485,6 +1492,468 @@ TEST_CASE(v15_tab_that_opens_while_its_container_is_cleared_keeps_its_data)
     EXPECT(clear_container_data(*app, container_id).is_error());
     VERIFY(opened_meanwhile);
     EXPECT_EQ(data_left_in(opened_meanwhile->session()).size(), DATA_KIND_COUNT);
+}
+
+namespace {
+
+pid_t pid_of(WebView::RequestServerInstance& instance)
+{
+    Optional<pid_t> pid;
+    WebView::Application::process_manager().for_each_process([&](WebView::Process& process) {
+        if (process.type() == WebView::ProcessType::RequestServer && process.client<Requests::RequestControlClient>() == &instance.control_client())
+            pid = process.pid();
+    });
+    return pid.value();
+}
+
+// Keeps a process from doing anything, also from exiting, until this goes away.
+class StoppedProcess {
+    AK_ALLOC_WITH_KMALLOC;
+    AK_MAKE_NONCOPYABLE(StoppedProcess);
+    AK_MAKE_NONMOVABLE(StoppedProcess);
+
+public:
+    explicit StoppedProcess(pid_t pid)
+        : m_pid(pid)
+    {
+        MUST(Core::System::kill(m_pid, SIGSTOP));
+    }
+
+    ~StoppedProcess()
+    {
+        // NB: The browser may have killed it.
+        (void)Core::System::kill(m_pid, SIGCONT);
+    }
+
+private:
+    pid_t m_pid { 0 };
+};
+
+struct ShortProcessExitTimeLimit {
+    ShortProcessExitTimeLimit() { WebView::Application::the().set_process_exit_time_limit_for_testing(AK::Duration::from_milliseconds(300)); }
+    ~ShortProcessExitTimeLimit() { WebView::Application::the().set_process_exit_time_limit_for_testing({}); }
+};
+
+bool is_pending_clear(WebView::Application& app, WebView::ContainerId const& id)
+{
+    return WebView::ContainerRegistry::load(app.profile().paths().config).pending_clear().contains_slow(id);
+}
+
+ErrorOr<void> write_file_in(ByteString const& directory)
+{
+    TRY(Core::Directory::create(directory, Core::Directory::CreateDirectories::Yes));
+    auto file = TRY(Core::File::open(LexicalPath::join(directory, "left-over"sv).string(), Core::File::OpenMode::Write));
+    return file->write_until_depleted("left over"sv);
+}
+
+}
+
+TEST_CASE(v15_clear_that_a_page_process_outlives_gives_an_error)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    Test::PageServer server { [](StringView) { return Test::PageResponse { .body = "<!DOCTYPE html><title>loaded</title>"sv }; } };
+    auto container_id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    OwnPtr<WebView::HeadlessWebView> view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(TRY_OR_FAIL(load_test_theme()), { 800, 600 }, container_id));
+    view->load_from_browser_ui(server.url("127.0.0.1"sv, "/"sv));
+    EXPECT(Test::spin_until([&] { return view->title() == "loaded"sv; }));
+    put_data_in(session);
+    RefPtr<WebView::RequestServerInstance> request_server = TRY_OR_FAIL(WebView::Application::request_server_manager().browser_instance(session));
+
+    {
+        ShortProcessExitTimeLimit time_limit;
+        OwnPtr<StoppedProcess> stopped;
+        WebView::WebContentClient::for_each_client([&](WebView::WebContentClient& client) {
+            if (&client.session() == session.ptr())
+                stopped = make<StoppedProcess>(WebView::Application::process_manager().find_child(client.child_id())->pid());
+            return IterationDecision::Continue;
+        });
+        VERIFY(stopped);
+        view.clear();
+        EXPECT(clear_container_data(*app, container_id).is_error());
+        EXPECT(has_web_content_process_of(session));
+        // What the page still asks for is not cut off by a clear that does not happen.
+        EXPECT(!request_server->is_retired());
+    }
+    request_server = nullptr;
+    EXPECT_EQ(data_left_in(session).size(), DATA_KIND_COUNT);
+    // The next start must not delete what the user keeps in the container from now on.
+    EXPECT(!is_pending_clear(*app, container_id));
+
+    EXPECT(Test::spin_until([&] { return !has_web_content_process_of(session); }));
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Cleared);
+    EXPECT_EQ(data_left_in(session), Vector<StringView> {});
+}
+
+TEST_CASE(v15_tab_that_opens_while_the_cache_of_its_container_is_cleared_keeps_its_data)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+
+    // The tab opens while the RequestServer is asked to clear its cache, then while the RequestServer exits.
+    for (auto opens_once_retired : { false, true }) {
+        put_data_in(session);
+        RefPtr<WebView::RequestServerInstance> instance = TRY_OR_FAIL(WebView::Application::request_server_manager().browser_instance(session));
+        OwnPtr<StoppedProcess> stopped = make<StoppedProcess>(pid_of(*instance));
+
+        ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+        clearing.watch(app->clear_container_data(container_id));
+        OwnPtr<ViewWithoutPage> opened_meanwhile;
+        if (opens_once_retired) {
+            // NB: The process goes on for as long as its RequestServer is held here.
+            stopped = nullptr;
+            EXPECT(Test::spin_until([&] { return instance->is_retired(); }));
+        } else {
+            for (size_t i = 0; i < 20; ++i)
+                Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
+            EXPECT(!instance->is_retired());
+        }
+        EXPECT(!clearing.rejected && !clearing.result.has_value());
+        opened_meanwhile = TRY_OR_FAIL(ViewWithoutPage::create(theme, container_id));
+        stopped = nullptr;
+        instance = nullptr;
+
+        EXPECT(Test::spin_until([&] { return clearing.rejected || clearing.result.has_value(); }));
+        EXPECT(clearing.rejected);
+        EXPECT_EQ(data_left_in(session).size(), DATA_KIND_COUNT);
+        EXPECT(!is_pending_clear(*app, container_id));
+    }
+}
+
+TEST_CASE(v9_v15_v34_only_one_clear_or_removal_of_a_container_runs_at_a_time)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto container_id = TRY_OR_FAIL(WebView::Application::create_temporary_container()).id;
+    auto other_id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    put_data_in(session);
+    OwnPtr<StoppedProcess> stopped = make<StoppedProcess>(pid_of(TRY_OR_FAIL(WebView::Application::request_server_manager().browser_instance(session))));
+
+    ThroughTheUI<WebView::ClearContainerDataResult> first;
+    first.watch(app->clear_container_data(container_id, first.close_tabs()));
+
+    ThroughTheUI<WebView::ClearContainerDataResult> second;
+    second.watch(app->clear_container_data(container_id, second.close_tabs()));
+    ThroughTheUI<WebView::RemoveContainerResult> removal;
+    removal.watch(app->remove_container(container_id, removal.close_tabs()));
+    EXPECT(Test::spin_until([&] { return second.rejected && removal.rejected; }, AK::Duration::from_seconds(2)));
+    // One that is refused changes nothing for the one that runs.
+    EXPECT(remove_temporary_container(*app, container_id).is_error());
+    EXPECT(is_pending_clear(*app, container_id));
+    EXPECT(lists_container(container_id));
+    EXPECT(!first.rejected && !first.result.has_value());
+    // Another container is not held up.
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, other_id)) == WebView::ClearContainerDataResult::Cleared);
+
+    stopped.clear();
+    EXPECT(Test::spin_until([&] { return first.rejected || first.result.has_value(); }));
+    EXPECT(first.result == WebView::ClearContainerDataResult::Cleared);
+    EXPECT_EQ(data_left_in(session), Vector<StringView> {});
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Cleared);
+}
+
+TEST_CASE(v15_container_is_pending_clear_until_its_clear_has_ended)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto container_id = WebView::Application::containers()[0].id;
+    OwnPtr<ViewWithoutPage> view = TRY_OR_FAIL(ViewWithoutPage::create(theme, container_id));
+
+    // Refused, as the tab stays open.
+    {
+        ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+        clearing.watch(app->clear_container_data(container_id, clearing.close_tabs()));
+        EXPECT(clearing.asked_to_close.has_value());
+        EXPECT(is_pending_clear(*app, container_id));
+        clearing.done();
+        clearing.wait();
+        EXPECT(clearing.rejected);
+        EXPECT(!is_pending_clear(*app, container_id));
+    }
+    ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+    clearing.watch(app->clear_container_data(container_id, clearing.close_tabs()));
+    view.clear();
+    EXPECT(is_pending_clear(*app, container_id));
+    clearing.done();
+    clearing.wait();
+    EXPECT(clearing.result == WebView::ClearContainerDataResult::Cleared);
+    EXPECT(!is_pending_clear(*app, container_id));
+}
+
+TEST_CASE(v15_clear_that_a_quit_interrupts_is_left_to_the_next_start)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+    OwnPtr<StoppedProcess> stopped;
+    {
+        auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+        auto container_id = WebView::Application::containers()[0].id;
+        auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+        stopped = make<StoppedProcess>(pid_of(TRY_OR_FAIL(WebView::Application::request_server_manager().browser_instance(session))));
+        clearing.watch(app->clear_container_data(container_id));
+        for (size_t i = 0; i < 20; ++i)
+            Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
+        EXPECT(is_pending_clear(*app, container_id));
+
+        // NB: What the browser still takes in as it quits must not end the clearing.
+        Core::EventLoop::current().quit(0);
+        WebView::Application::request_server_manager().retire_session(session);
+        for (size_t i = 0; i < 20; ++i)
+            Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
+        EXPECT(is_pending_clear(*app, container_id));
+    }
+    EXPECT(!clearing.rejected && !clearing.result.has_value());
+}
+
+// A browser that quits gives up on closing the tabs, which must not take the clear back.
+TEST_CASE(v15_clear_whose_tabs_stay_open_as_the_browser_quits_is_left_to_the_next_start)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+    {
+        auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+        auto container_id = WebView::Application::containers()[0].id;
+        auto view = TRY_OR_FAIL(ViewWithoutPage::create(TRY_OR_FAIL(load_test_theme()), container_id));
+        clearing.watch(app->clear_container_data(container_id, clearing.close_tabs()));
+        EXPECT(is_pending_clear(*app, container_id));
+
+        Core::EventLoop::current().quit(0);
+        clearing.done();
+        for (size_t i = 0; i < 20; ++i)
+            Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
+        EXPECT(is_pending_clear(*app, container_id));
+    }
+    EXPECT(!clearing.rejected && !clearing.result.has_value());
+}
+
+TEST_CASE(v15_clear_waits_for_a_request_server_that_was_retired_before)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    auto& manager = WebView::Application::request_server_manager();
+    put_data_in(session);
+
+    RefPtr<WebView::RequestServerInstance> instance = TRY_OR_FAIL(manager.instance_for_site(session, "https://clear.example.test"_utf16));
+    auto cache_path = instance->cache_path();
+    TRY_OR_FAIL(write_file_in(cache_path));
+    auto stopped = make<StoppedProcess>(pid_of(*instance));
+    manager.retire_session(session);
+    instance = nullptr;
+
+    {
+        ShortProcessExitTimeLimit time_limit;
+        EXPECT(clear_container_data(*app, container_id).is_error());
+        EXPECT_EQ(data_left_in(session).size(), DATA_KIND_COUNT);
+        EXPECT(!is_pending_clear(*app, container_id));
+    }
+    // NB: The process was made to exit, so that trying again does not fail for the same reason.
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Cleared);
+    EXPECT(!manager.has_running_process_of(session->id()));
+    EXPECT(!FileSystem::exists(cache_path));
+    EXPECT_EQ(data_left_in(session), Vector<StringView> {});
+}
+
+TEST_CASE(v15_clear_that_cannot_delete_a_cache_gives_an_error)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    put_data_in(session);
+    auto cache_path = LexicalPath::join(*session->cache_directory, "RequestServer"sv, "Sites"sv, "dormant"sv).string();
+    TRY_OR_FAIL(write_file_in(cache_path));
+
+    TRY_OR_FAIL(Core::System::chmod(cache_path, 0500));
+    EXPECT(clear_container_data(*app, container_id).is_error());
+    EXPECT(!is_pending_clear(*app, container_id));
+    TRY_OR_FAIL(Core::System::chmod(cache_path, 0700));
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Cleared);
+    EXPECT(!FileSystem::exists(cache_path));
+}
+
+TEST_CASE(v9_v15_hung_request_server_holds_up_no_clear_or_removal)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto& manager = WebView::Application::request_server_manager();
+    ShortProcessExitTimeLimit time_limit;
+
+    for (auto removes : { false, true }) {
+        OwnPtr<StoppedProcess> stopped;
+        {
+            auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+            put_data_in(session);
+            stopped = make<StoppedProcess>(pid_of(TRY_OR_FAIL(manager.browser_instance(session))));
+        }
+        if (removes) {
+            ThroughTheUI<WebView::RemoveContainerResult> removal;
+            removal.watch(app->remove_container(container_id));
+            EXPECT(Test::spin_until([&] { return removal.rejected || removal.result.has_value(); }));
+            EXPECT(removal.result == WebView::RemoveContainerResult::Removed);
+            EXPECT(!FileSystem::exists(WebView::ContainerSessions::container_directory(app->profile().paths().data, container_id)));
+        } else {
+            ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+            clearing.watch(app->clear_container_data(container_id));
+            EXPECT(Test::spin_until([&] { return clearing.rejected || clearing.result.has_value(); }));
+            EXPECT(clearing.result == WebView::ClearContainerDataResult::Cleared);
+            EXPECT_EQ(data_left_in(TRY_OR_FAIL(WebView::Application::session_for(container_id))), Vector<StringView> {});
+        }
+    }
+}
+
+// A RequestServer that has cleared its cache can store a response until it stops.
+TEST_CASE(v15_cache_entry_that_is_stored_after_its_cache_was_cleared_is_deleted)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    RefPtr<WebView::RequestServerInstance> instance = TRY_OR_FAIL(WebView::Application::request_server_manager().instance_for_site(session, "https://clear.example.test"_utf16));
+    auto cache_path = instance->cache_path();
+
+    ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+    clearing.watch(app->clear_container_data(container_id));
+    EXPECT(Test::spin_until([&] { return instance->is_retired(); }));
+    TRY_OR_FAIL(write_file_in(cache_path));
+    instance = nullptr;
+    clearing.wait();
+    EXPECT(clearing.result == WebView::ClearContainerDataResult::Cleared);
+    EXPECT(!FileSystem::exists(cache_path));
+}
+
+namespace {
+
+// A browser that owns its profile, where one RequestServer of a session serves every site and keeps its cache.
+class SharedRequestServerTestApplication : public Test::HeadlessApplication {
+    WEB_VIEW_APPLICATION(SharedRequestServerTestApplication)
+
+public:
+    explicit SharedRequestServerTestApplication(Optional<ByteString> ladybird_binary_path)
+        : Test::HeadlessApplication(move(ladybird_binary_path))
+    {
+    }
+
+private:
+    virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions& request_server_options, WebView::WebContentOptions& web_content_options) override
+    {
+        browser_options.headless_mode.clear();
+        browser_options.disable_sql_database = WebView::DisableSQLDatabase::No;
+        request_server_options.maximum_site_request_servers = 0;
+        web_content_options.is_test_mode = WebView::IsTestMode::Yes;
+    }
+};
+
+}
+
+TEST_CASE(v15_cache_of_request_server_that_serves_every_site_is_deleted_once_it_has_exited)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<SharedRequestServerTestApplication>());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    RefPtr<WebView::RequestServerInstance> instance = TRY_OR_FAIL(WebView::Application::request_server_manager().instance_for_site(session, "https://clear.example.test"_utf16));
+    EXPECT(!instance->site().has_value());
+
+    ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+    clearing.watch(app->clear_container_data(container_id));
+    EXPECT(Test::spin_until([&] { return instance->is_retired(); }));
+    // NB: The cache has one of these names, by how it is used.
+    Vector<ByteString> cache_paths;
+    for (auto name : { "Cache"sv, "TestCache"sv }) {
+        cache_paths.append(LexicalPath::join(instance->cache_path(), name).string());
+        TRY_OR_FAIL(write_file_in(cache_paths.last()));
+    }
+    instance = nullptr;
+    clearing.wait();
+    EXPECT(clearing.result == WebView::ClearContainerDataResult::Cleared);
+    for (auto const& cache_path : cache_paths)
+        EXPECT(!FileSystem::exists(cache_path));
+}
+
+// The new one has the cache open that the old one may still write to.
+TEST_CASE(v15_clear_of_container_whose_request_server_started_meanwhile_gives_an_error)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+    auto& manager = WebView::Application::request_server_manager();
+    put_data_in(session);
+    RefPtr<WebView::RequestServerInstance> instance = TRY_OR_FAIL(manager.instance_for_site(session, "https://clear.example.test"_utf16));
+
+    ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+    clearing.watch(app->clear_container_data(container_id));
+    EXPECT(Test::spin_until([&] { return instance->is_retired(); }));
+    RefPtr<WebView::RequestServerInstance> started_meanwhile = TRY_OR_FAIL(manager.instance_for_site(session, "https://clear.example.test"_utf16));
+    instance = nullptr;
+    clearing.wait();
+    EXPECT(clearing.rejected);
+    // The clear neither waited for it to exit nor ended it.
+    EXPECT(!started_meanwhile->is_retired());
+    EXPECT_EQ(data_left_in(session).size(), DATA_KIND_COUNT);
+    EXPECT(!is_pending_clear(*app, container_id));
+
+    started_meanwhile = nullptr;
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Cleared);
+    EXPECT_EQ(data_left_in(session), Vector<StringView> {});
+}
+
+// A clear that is refused takes back its own mark, and leaves the one of a clear that was deferred before.
+TEST_CASE(v15_refused_clear_of_shared_profile_takes_back_its_own_mark_alone)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<PersistentTestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto deferred_id = WebView::Application::containers()[0].id;
+    auto other_id = WebView::Application::containers()[1].id;
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, deferred_id)) == WebView::ClearContainerDataResult::Deferred);
+    EXPECT(is_pending_clear(*app, deferred_id));
+
+    for (auto const& id : { deferred_id, other_id }) {
+        auto view = TRY_OR_FAIL(ViewWithoutPage::create(theme, id));
+        ThroughTheUI<WebView::ClearContainerDataResult> clearing;
+        clearing.watch(app->clear_container_data(id, clearing.close_tabs()));
+        EXPECT(clearing.asked_to_close.has_value());
+        EXPECT(is_pending_clear(*app, id));
+        clearing.done();
+        clearing.wait();
+        EXPECT(clearing.rejected);
+    }
+    EXPECT(is_pending_clear(*app, deferred_id));
+    EXPECT(!is_pending_clear(*app, other_id));
+}
+
+TEST_CASE(v9_remove_container_ends_a_request_server_that_does_not_exit)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto container_id = WebView::Application::containers()[0].id;
+    auto container_directory = WebView::ContainerSessions::container_directory(app->profile().paths().data, container_id);
+    auto& manager = WebView::Application::request_server_manager();
+    OwnPtr<StoppedProcess> stopped;
+    u64 session_id = 0;
+    {
+        auto session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
+        session_id = session->id();
+        put_data_in(session);
+        stopped = make<StoppedProcess>(pid_of(TRY_OR_FAIL(manager.instance_for_site(session, "https://clear.example.test"_utf16))));
+        manager.retire_session(session);
+    }
+    EXPECT(manager.has_running_process_of(session_id));
+
+    ShortProcessExitTimeLimit time_limit;
+    EXPECT(TRY_OR_FAIL(remove_container(*app, container_id)) == WebView::RemoveContainerResult::Removed);
+    EXPECT(!manager.has_running_process_of(session_id));
+    EXPECT(!FileSystem::exists(container_directory));
 }
 
 TEST_CASE(v9_remove_container_whose_session_stays_held_is_deferred)

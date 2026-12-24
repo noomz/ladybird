@@ -160,9 +160,12 @@ public:
     NonnullRefPtr<Core::Promise<Empty>> clear_cache(UnixDateTime since);
     // Clears what the disk cache of the session keeps of the documents whose top-level site is the one given.
     void clear_cache_of_site(BrowsingSession&, Utf16String const& site);
-    // Clears the whole disk cache of the session, then retires its RequestServers, so that the next ones start without
-    // the certificates it trusted.
-    NonnullRefPtr<Core::Promise<Empty>> clear_cache_of_session(BrowsingSession&);
+    // Asks each RequestServer of the session to clear its disk cache, then retires it, so that the next ones start
+    // without the certificates it trusted. One that has not answered within the time limit is ended.
+    NonnullRefPtr<Core::Promise<Empty>> clear_cache_and_retire_session(BrowsingSession&, AK::Duration time_limit);
+    // Deletes the disk caches of the session, whose RequestServers must have exited. A RequestServer of the session
+    // that runs, or a cache that cannot be deleted, is an error.
+    ErrorOr<void> delete_caches_of_session(BrowsingSession&);
     // Forgets the dormant caches kept in a directory that was deleted, so that they no longer count against the limit.
     void forget_dormant_caches_in(StringView directory);
 
@@ -176,6 +179,8 @@ public:
 
     // Whether a process that was launched for the session has yet to exit, even though its RequestServer is retired.
     bool has_running_process_of(u64 session_id) const;
+    // The child IDs of those processes.
+    Vector<u64> running_processes_of(u64 session_id) const;
 
 private:
     ErrorOr<NonnullRefPtr<RequestServerInstance>> launch(NonnullRefPtr<BrowsingSession>, Optional<Utf16String> site);
@@ -184,6 +189,7 @@ private:
     void client_disconnected(RequestServerInstance&, int client_id);
     void retire(RequestServerInstance&);
     void retire_idle_instances();
+    Optional<u64> child_id_of(RequestServerInstance&) const;
 
     // The directory a session's RequestServers are given. A session that keeps no disk cache names one that its
     // RequestServers never write to.

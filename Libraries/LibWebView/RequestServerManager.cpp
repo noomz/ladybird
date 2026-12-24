@@ -12,6 +12,7 @@
 #include <LibCore/Directory.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/File.h>
+#include <LibCore/Timer.h>
 #include <LibCrypto/Authentication/HMAC.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibHTTP/Cache/Utilities.h>
@@ -369,11 +370,19 @@ void RequestServerManager::retire_session(BrowsingSession& session)
     }
 }
 
+Vector<u64> RequestServerManager::running_processes_of(u64 session_id) const
+{
+    Vector<u64> child_ids;
+    for (auto const& [child_id, session_id_of_process] : m_session_ids_of_processes) {
+        if (session_id_of_process == session_id && Application::process_manager().find_child(child_id).has_value())
+            child_ids.append(child_id);
+    }
+    return child_ids;
+}
+
 bool RequestServerManager::has_running_process_of(u64 session_id) const
 {
-    return any_of(m_session_ids_of_processes, [&](auto const& entry) {
-        return entry.value == session_id && Application::process_manager().find_child(entry.key).has_value();
-    });
+    return !running_processes_of(session_id).is_empty();
 }
 
 void RequestServerManager::retire_idle_instances()
@@ -729,31 +738,14 @@ void RequestServerManager::clear_cache_of_site(BrowsingSession& session, Utf16St
     }
 }
 
-NonnullRefPtr<Core::Promise<Empty>> RequestServerManager::clear_cache_of_session(BrowsingSession& session)
+NonnullRefPtr<Core::Promise<Empty>> RequestServerManager::clear_cache_and_retire_session(BrowsingSession& session, AK::Duration time_limit)
 {
     struct Clearing : public RefCounted<Clearing> {
         size_t pending { 0 };
         NonnullRefPtr<Core::Promise<Empty>> promise { Core::Promise<Empty>::construct() };
+        RefPtr<Core::Timer> time_limit;
     };
     auto clearing = adopt_ref(*new Clearing);
-
-    // NB: The caches of sites that no RequestServer has open are removed here. Each RequestServer clears its own.
-    if (session.cache_directory.has_value()) {
-        Core::DirIterator iterator(sites_directory(*session.cache_directory), Core::DirIterator::SkipParentAndBaseDir);
-        while (iterator.has_next()) {
-            auto path = iterator.next_full_path();
-            if (is_live_cache_path(path))
-                continue;
-            auto result = FileSystem::remove(path, FileSystem::RecursionMode::Allowed);
-            if (!m_dormant_site_caches.has_value())
-                continue;
-            // NB: What could not be removed still counts against the size limit.
-            if (result.is_error() && FileSystem::exists(path))
-                m_dormant_site_caches->set(path, measure_site_cache(path));
-            else
-                m_dormant_site_caches->remove(path);
-        }
-    }
 
     Vector<NonnullRefPtr<RequestServerInstance>> instances;
     for (auto& instance : m_instances) {
@@ -763,8 +755,11 @@ NonnullRefPtr<Core::Promise<Empty>> RequestServerManager::clear_cache_of_session
 
     clearing->pending = instances.size() + 1;
     auto settle = [clearing] {
-        if (--clearing->pending == 0)
-            clearing->promise->resolve({});
+        if (--clearing->pending > 0)
+            return;
+        if (clearing->time_limit)
+            clearing->time_limit->stop();
+        clearing->promise->resolve({});
     };
     for (auto& instance : instances) {
         auto retire_and_settle = [this, instance, settle] {
@@ -774,9 +769,69 @@ NonnullRefPtr<Core::Promise<Empty>> RequestServerManager::clear_cache_of_session
         };
         instance->control_client().clear_cache(UnixDateTime::earliest())->when_resolved([retire_and_settle](Empty) { retire_and_settle(); }).when_rejected([retire_and_settle](Error&) { retire_and_settle(); });
     }
+    if (!instances.is_empty()) {
+        // NB: Retiring a RequestServer rejects what it was asked, which settles the clearing.
+        clearing->time_limit = Core::Timer::create_single_shot(time_limit, [this, instances = move(instances)] {
+            for (auto& instance : instances) {
+                if (instance->is_retired())
+                    continue;
+                auto child_id = child_id_of(*instance);
+                retire(*instance);
+                if (child_id.has_value())
+                    (void)Application::process_manager().terminate_child(*child_id, Core::Process::TerminationMode::Forceful);
+            }
+        });
+        clearing->time_limit->start();
+    }
     settle();
 
     return clearing->promise;
+}
+
+ErrorOr<void> RequestServerManager::delete_caches_of_session(BrowsingSession& session)
+{
+    if (!session.cache_directory.has_value())
+        return {};
+    // NB: A RequestServer that was launched since has its cache open, which may be one that an earlier one left.
+    if (any_of(m_instances, [&](auto const& instance) { return instance->session() == &session; }))
+        return Error::from_string_literal("Container was used while it was cleared");
+
+    Vector<ByteString> paths;
+    Core::DirIterator iterator(sites_directory(*session.cache_directory), Core::DirIterator::SkipParentAndBaseDir);
+    while (iterator.has_next())
+        paths.append(iterator.next_full_path());
+    // NB: Without site RequestServers, the one with no site keeps the cache of the session, under the names that
+    //     launch_request_server_process() gives it.
+    for (auto name : { "Cache"sv, "TestCache"sv })
+        paths.append(LexicalPath::join(*session.cache_directory, name).string());
+
+    Optional<Error> failure;
+    for (auto const& path : paths) {
+        auto result = FileSystem::remove(path, FileSystem::RecursionMode::Allowed);
+        auto is_left = result.is_error() && FileSystem::exists(path);
+        if (is_left && !failure.has_value())
+            failure = result.release_error();
+        if (!m_dormant_site_caches.has_value())
+            continue;
+        // NB: What could not be removed still counts against the size limit.
+        if (is_left)
+            m_dormant_site_caches->set(path, measure_site_cache(path));
+        else
+            m_dormant_site_caches->remove(path);
+    }
+    if (failure.has_value())
+        return failure.release_value();
+    return {};
+}
+
+Optional<u64> RequestServerManager::child_id_of(RequestServerInstance& instance) const
+{
+    Optional<u64> child_id;
+    Application::process_manager().for_each_process([&](Process& process) {
+        if (process.type() == ProcessType::RequestServer && process.client<Requests::RequestControlClient>() == &instance.control_client())
+            child_id = process.child_id();
+    });
+    return child_id;
 }
 
 void RequestServerManager::forget_dormant_caches_in(StringView directory)

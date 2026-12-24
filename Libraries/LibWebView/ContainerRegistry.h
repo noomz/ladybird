@@ -102,8 +102,9 @@ public:
     ErrorOr<void> set_site_association(StringView site, ContainerId const&, Optional<bool> includes_subdomains);
     ErrorOr<void> remove_site_association(StringView site);
 
-    // A container that is being deleted cannot have its data cleared.
-    ErrorOr<void> mark_pending_clear(ContainerId const&);
+    // A container that is being deleted cannot have its data cleared. Tells whether the container was not marked yet.
+    ErrorOr<bool> mark_pending_clear(ContainerId const&);
+    ErrorOr<void> unmark_pending_clear(ContainerId const&);
     // Calls the function with each container whose data is still to be cleared, under the lock, and forgets them once
     // it succeeded for all of them. A failure leaves the file as it was, so that the next start tries again.
     ErrorOr<void> finish_pending_clears(Function<ErrorOr<void>(ContainerId const&)> const& clear_data);

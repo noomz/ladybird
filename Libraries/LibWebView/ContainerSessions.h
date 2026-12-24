@@ -58,6 +58,11 @@ public:
         RefPtr<BrowsingSession> session;
     };
     ErrorOr<DataToClear> prepare_to_clear_data(ContainerId const&);
+    // Marks the container as one whose data is still to be cleared, so that the next start that has the profile to
+    // itself clears what this run does not, and tells whether this added the mark. A container that keeps nothing on
+    // disk is not marked.
+    ErrorOr<bool> mark_pending_clear(ContainerId const&);
+    ErrorOr<void> unmark_pending_clear(ContainerId const&);
 
     // What removing a container needs: the session to stop, if it was created. The container is marked as being deleted
     // first, so that it gets no session from now on, and a later start finishes what this run does not.

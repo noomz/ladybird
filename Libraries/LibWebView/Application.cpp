@@ -68,8 +68,8 @@
 #include <LibWebView/CrashReportOutbox.h>
 #include <LibWebView/CrashReportStore.h>
 #include <LibWebView/ExtensionBackgroundPage.h>
-#include <LibWebView/ExtensionContentScripts.h>
 #include <LibWebView/ExtensionContainers.h>
+#include <LibWebView/ExtensionContentScripts.h>
 #include <LibWebView/ExtensionCookies.h>
 #include <LibWebView/ExtensionDownloads.h>
 #include <LibWebView/ExtensionIdentity.h>
@@ -4849,112 +4849,6 @@ void Application::apply_permission_defaults(PermissionManager& manager)
     }
 }
 
-NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_container_data(ContainerId const& id)
-{
-    auto promise = Core::Promise<ClearContainerDataResult>::construct();
-
-    // NB: A tab of the container would go on writing what is cleared, or bring its sessionStorage back as it loads, so the
-    //     UI closes them first.
-    if (container_tabs(id).size() > 0) {
-        promise->reject(Error::from_string_literal("Container has open tabs"));
-        return promise;
-    }
-
-    auto data = m_container_sessions->prepare_to_clear_data(id);
-    if (data.is_error()) {
-        promise->reject(data.release_error());
-        return promise;
-    }
-    auto [result, session] = data.release_value();
-    if (!session) {
-        promise->resolve(move(result));
-        return promise;
-    }
-
-    // NB: What writes the data of the session is stopped before the stores are wiped. The process of a tab that just
-    //     closed exits a moment later, and what its page wrote still arrives until then.
-    WorkerAgentManager::the().remove_workers_without_owners_of(*session);
-    session->service_worker_registry->stop_running_service_workers();
-    when_web_content_of_session_exits(*session, [this, promise, id, weak_session = session->make_weak_ptr()] {
-        auto session = weak_session.strong_ref();
-        if (!session) {
-            promise->reject(Error::from_string_literal("Container was removed"));
-            return;
-        }
-        // NB: The container can be used meanwhile, and nothing is cleared under a tab that opened since.
-        if (container_tabs(id).size() > 0) {
-            session->service_worker_registry->allow_running_service_workers();
-            promise->reject(Error::from_string_literal("Container has open tabs"));
-            return;
-        }
-        m_file_downloader.stop_downloads_of(*session);
-        m_request_server_manager->clear_cache_of_session(*session)->when_resolved([promise, session = session.release_nonnull()](Empty) {
-            ContainerSessions::wipe_stores(*session);
-            session->service_worker_registry->allow_running_service_workers();
-            promise->resolve(ClearContainerDataResult::Cleared);
-        });
-    });
-    return promise;
-}
-
-NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_container(ContainerId const& id)
-{
-    auto promise = Core::Promise<RemoveContainerResult>::construct();
-
-    // NB: A tab of the container would go on writing what is deleted, so the UI closes them first.
-    if (container_tabs(id).size() > 0) {
-        promise->reject(Error::from_string_literal("Container has open tabs"));
-        return promise;
-    }
-
-    auto removal = m_container_sessions->prepare_to_remove(id);
-    if (removal.is_error()) {
-        promise->reject(removal.release_error());
-        return promise;
-    }
-    auto [result, session] = removal.release_value();
-
-    // NB: Nothing may hold the session once it is dropped, or it would keep the files of the container open, so what
-    //     follows holds the ID alone.
-    auto finish = [this, promise, id] {
-        auto finished = m_container_sessions->finish_removal(id);
-        if (finished.is_error()) {
-            promise->reject(finished.release_error());
-            return;
-        }
-        if (finished.value() == RemoveContainerResult::Removed)
-            m_request_server_manager->forget_dormant_caches_in(ContainerSessions::container_directory(profile().paths().data, id));
-        promise->resolve(finished.release_value());
-    };
-
-    if (!session) {
-        finish();
-        return promise;
-    }
-
-    // NB: What writes the data of the session is stopped before the session is dropped. The process of a tab that just
-    //     closed exits a moment later, and holds the session until then.
-    WorkerAgentManager::the().remove_workers_without_owners_of(*session);
-    session->service_worker_registry->stop_running_service_workers();
-    when_web_content_of_session_exits(*session, [this, weak_session = session->make_weak_ptr(), finish = move(finish)]() mutable {
-        auto session = weak_session.strong_ref();
-        if (!session) {
-            finish();
-            return;
-        }
-        m_file_downloader.stop_downloads_of(*session);
-        auto clearing = m_request_server_manager->clear_cache_of_session(*session);
-        // NB: The clearing resolves from the RequestServers' handlers, which still hold the session until they return.
-        clearing->when_resolved([this, session_id = session->id(), finish = move(finish)](Empty) {
-            // NB: A RequestServer that still exits can change the files of its cache while they are deleted.
-            Core::deferred_invoke([this, session_id, finish] {
-                when_processes_exit([this, session_id] { return m_request_server_manager->has_running_process_of(session_id); }, [finish] { finish(); });
-            });
-        });
-    });
-    return promise;
-}
-
 static bool has_running_web_content_process_of(BrowsingSession const& session)
 {
     auto has_process = false;
@@ -4965,7 +4859,7 @@ static bool has_running_web_content_process_of(BrowsingSession const& session)
     return has_process;
 }
 
-void Application::when_web_content_of_session_exits(BrowsingSession& session, Function<void()> done)
+void Application::when_web_content_of_session_exits(BrowsingSession& session, Function<void(ExitWaitOutcome)> done)
 {
     auto has_running_process = [weak_session = session.make_weak_ptr()] {
         auto session = weak_session.strong_ref();
@@ -4974,17 +4868,28 @@ void Application::when_web_content_of_session_exits(BrowsingSession& session, Fu
     when_processes_exit(move(has_running_process), move(done));
 }
 
-// NB: A process that was asked to close is made to exit within seconds, so this is only a bound.
-static constexpr auto process_exit_time_limit = AK::Duration::from_seconds(10);
+void Application::when_request_servers_exit(Vector<u64> processes, Function<void(ExitWaitOutcome)> done)
+{
+    auto has_running_process = [processes] {
+        return any_of(processes, [](auto child_id) { return process_manager().find_child(child_id).has_value(); });
+    };
+    when_processes_exit(move(has_running_process), [processes = move(processes), done = move(done)](ExitWaitOutcome outcome) {
+        if (outcome == ExitWaitOutcome::TimedOut) {
+            for (auto child_id : processes)
+                (void)process_manager().terminate_child(child_id, Core::Process::TerminationMode::Forceful);
+        }
+        done(outcome);
+    });
+}
 
-void Application::when_processes_exit(Function<bool()> has_running_process, Function<void()> done)
+void Application::when_processes_exit(Function<bool()> has_running_process, Function<void(ExitWaitOutcome)> done)
 {
     if (!has_running_process()) {
-        done();
+        done(ExitWaitOutcome::AllExited);
         return;
     }
     auto wait_id = m_next_process_exit_wait_id++;
-    auto time_limit = Core::Timer::create_single_shot(process_exit_time_limit, [this, wait_id] {
+    auto time_limit = Core::Timer::create_single_shot(m_process_exit_time_limit, [this, wait_id] {
         Core::deferred_invoke([this, wait_id] { finish_process_exit_wait(wait_id); });
     });
     time_limit->start();
@@ -5008,8 +4913,9 @@ void Application::finish_process_exit_wait(u64 wait_id)
     if (!wait.has_value())
         return;
     wait->time_limit->stop();
+    auto outcome = wait->has_running_process() ? ExitWaitOutcome::TimedOut : ExitWaitOutcome::AllExited;
     // NB: What waits runs outside the exit handler of the process, which still holds the process.
-    Core::deferred_invoke([done = move(wait->done)] { done(); });
+    Core::deferred_invoke([done = move(wait->done), outcome] { done(outcome); });
 }
 
 Application::ContainerTabs Application::container_tabs(ContainerId const& id) const
@@ -5032,44 +4938,199 @@ Application::CloseTabs Application::close_tabs_in_ui(bool)
     return [](ContainerTabs, Function<void()> done) { done(); };
 }
 
-template<typename Result, typename OnSettled>
-static NonnullRefPtr<Core::Promise<Result>> after_closing_tabs(Application::ContainerTabs tabs, Application::CloseTabs close_tabs, Function<NonnullRefPtr<Core::Promise<Result>>()> then, OnSettled on_settled)
+ErrorOr<void> Application::begin_container_operation(ContainerId const& id, ContainerOperation::Kind kind, bool closes_tabs)
 {
-    auto promise = Core::Promise<Result>::construct();
-    auto run = [promise, then = move(then), on_settled] {
-        then()
-            ->when_resolved([promise, on_settled](Result result) {
-                on_settled();
-                promise->resolve(move(result));
-            })
-            .when_rejected([promise, on_settled](Error& error) {
-                on_settled();
-                promise->reject(move(error));
-            });
-    };
-    if (tabs.size() == 0)
-        run();
+    if (auto running = m_container_operations.get(id); running.has_value()) {
+        if (running->kind == ContainerOperation::Kind::Removal)
+            return Error::from_string_literal("Container is already being removed");
+        return Error::from_string_literal("Container is already being cleared");
+    }
+    // NB: A tab of the container would go on writing what is cleared or deleted. With nothing to close it, this fails
+    //     before anything is changed.
+    if (!closes_tabs && container_tabs(id).size() > 0)
+        return Error::from_string_literal("Container has open tabs");
+
+    // NB: The container is marked before its first tab closes, so that the next start clears what a quit or a crash
+    //     keeps this run from clearing. A tab that has closed has already lost its page.
+    auto marked_pending_clear = false;
+    if (kind == ContainerOperation::Kind::Clear)
+        marked_pending_clear = TRY(m_container_sessions->mark_pending_clear(id));
+    m_container_operations.set(id, { .kind = kind, .marked_pending_clear = marked_pending_clear });
+    return {};
+}
+
+template<typename Result>
+void Application::end_container_operation(ContainerId const& id, Core::Promise<Result>& promise, ErrorOr<Result> result)
+{
+    // NB: A browser that quits leaves the container marked, so that the next start clears what this run did not, and
+    //     what its processes do as they are stopped is taken for nothing.
+    if (m_event_loop->was_exit_requested())
+        return;
+
+    auto operation = m_container_operations.take(id);
+    VERIFY(operation.has_value());
+    if (auto session = m_container_sessions->loaded_session(id))
+        session->service_worker_registry->allow_running_service_workers();
+
+    // NB: A mark that stayed would make the next start delete what the user keeps in the container from now on.
+    auto is_deferred = !result.is_error() && result.value() == Result::Deferred;
+    if (operation->marked_pending_clear && !is_deferred) {
+        if (auto unmarked = m_container_sessions->unmark_pending_clear(id); unmarked.is_error() && !result.is_error())
+            result = unmarked.release_error();
+    }
+
+    if (result.is_error())
+        promise.reject(result.release_error());
     else
-        close_tabs(move(tabs), move(run));
-    return promise;
+        promise.resolve(result.release_value());
+}
+
+void Application::close_tabs_of_container(ContainerId const& id, CloseTabs close_tabs, Function<void(ErrorOr<void>)> done)
+{
+    auto closed = [this, id, done = move(done)] {
+        if (container_tabs(id).size() > 0)
+            done(Error::from_string_literal("Container has open tabs"));
+        else
+            done(ErrorOr<void> {});
+    };
+    auto tabs = container_tabs(id);
+    if (tabs.size() == 0)
+        closed();
+    else
+        close_tabs(move(tabs), move(closed));
+}
+
+NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_container_data(ContainerId const& id)
+{
+    return clear_container_data(id, {});
 }
 
 NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_container_data(ContainerId const& id, CloseTabs close_tabs)
 {
-    m_containers_closing_views.set(id);
-    return after_closing_tabs<ClearContainerDataResult>(
-        container_tabs(id), move(close_tabs),
-        [this, id] { return clear_container_data(id); },
-        [this, id] { m_containers_closing_views.remove(id); });
+    auto promise = Core::Promise<ClearContainerDataResult>::construct();
+    if (auto begun = begin_container_operation(id, ContainerOperation::Kind::Clear, !!close_tabs); begun.is_error()) {
+        promise->reject(begun.release_error());
+        return promise;
+    }
+    auto end = [this, id, promise](ErrorOr<ClearContainerDataResult> result) { end_container_operation(id, *promise, move(result)); };
+
+    close_tabs_of_container(id, move(close_tabs), [this, id, end](ErrorOr<void> closed) {
+        if (closed.is_error())
+            return end(closed.release_error());
+        auto data = m_container_sessions->prepare_to_clear_data(id);
+        if (data.is_error())
+            return end(data.release_error());
+        auto session = data.value().session;
+        if (!session)
+            return end(data.value().result);
+
+        // NB: What writes the data of the session is stopped before the stores are wiped. The process of a tab that just
+        //     closed exits a moment later, and what its page wrote still arrives until then.
+        WorkerAgentManager::the().remove_workers_without_owners_of(*session);
+        session->service_worker_registry->stop_running_service_workers();
+        when_web_content_of_session_exits(*session, [this, id, end](ExitWaitOutcome page_processes) {
+            auto session = m_container_sessions->loaded_session(id);
+            if (!session)
+                return end(Error::from_string_literal("Container was removed"));
+            // NB: The container can be used meanwhile, and nothing is cleared under a tab that opened since.
+            if (container_tabs(id).size() > 0)
+                return end(Error::from_string_literal("Container has open tabs"));
+            if (page_processes == ExitWaitOutcome::TimedOut)
+                return end(Error::from_string_literal("A page of the container has not stopped"));
+
+            m_file_downloader.stop_downloads_of(*session);
+            // NB: A RequestServer that is launched for the session from now on is not waited for, as it would not exit.
+            auto request_servers = m_request_server_manager->running_processes_of(session->id());
+            auto clearing = m_request_server_manager->clear_cache_and_retire_session(*session, m_process_exit_time_limit);
+            clearing->when_resolved([this, id, end, request_servers = move(request_servers)](Empty) {
+                // NB: The clearing resolves from the RequestServers' handlers, which still hold the session until they return.
+                Core::deferred_invoke([this, id, end, request_servers] {
+                    when_request_servers_exit(request_servers, [this, id, end](ExitWaitOutcome request_servers) {
+                        auto session = m_container_sessions->loaded_session(id);
+                        if (!session)
+                            return end(Error::from_string_literal("Container was removed"));
+                        if (request_servers == ExitWaitOutcome::TimedOut)
+                            return end(Error::from_string_literal("A RequestServer of the container has not stopped"));
+                        // NB: Nothing else runs from this check until the stores are wiped, so no tab opens in between.
+                        if (container_tabs(id).size() > 0)
+                            return end(Error::from_string_literal("Container has open tabs"));
+                        // NB: A RequestServer can store a response after it has cleared its cache, so the caches are
+                        //     deleted once none of them runs.
+                        if (auto deleted = m_request_server_manager->delete_caches_of_session(*session); deleted.is_error())
+                            return end(deleted.release_error());
+                        ContainerSessions::wipe_stores(*session);
+                        end(ClearContainerDataResult::Cleared);
+                    });
+                });
+            });
+        });
+    });
+    return promise;
+}
+
+NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_container(ContainerId const& id)
+{
+    return remove_container(id, {});
 }
 
 NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_container(ContainerId const& id, CloseTabs close_tabs)
 {
-    m_containers_closing_views.set(id);
-    return after_closing_tabs<RemoveContainerResult>(
-        container_tabs(id), move(close_tabs),
-        [this, id] { return remove_container(id); },
-        [this, id] { m_containers_closing_views.remove(id); });
+    auto promise = Core::Promise<RemoveContainerResult>::construct();
+    if (auto begun = begin_container_operation(id, ContainerOperation::Kind::Removal, !!close_tabs); begun.is_error()) {
+        promise->reject(begun.release_error());
+        return promise;
+    }
+    auto end = [this, id, promise](ErrorOr<RemoveContainerResult> result) { end_container_operation(id, *promise, move(result)); };
+
+    close_tabs_of_container(id, move(close_tabs), [this, id, end](ErrorOr<void> closed) {
+        if (closed.is_error())
+            return end(closed.release_error());
+        auto removal = m_container_sessions->prepare_to_remove(id);
+        if (removal.is_error())
+            return end(removal.release_error());
+        auto session = removal.value().session;
+
+        // NB: Nothing may hold the session once it is dropped, or it would keep the files of the container open, so what
+        //     follows holds the ID alone.
+        auto finish = [this, id, end] {
+            auto finished = m_container_sessions->finish_removal(id);
+            if (finished.is_error())
+                return end(finished.release_error());
+            if (finished.value() == RemoveContainerResult::Removed)
+                m_request_server_manager->forget_dormant_caches_in(ContainerSessions::container_directory(profile().paths().data, id));
+            end(finished.release_value());
+        };
+        if (!session)
+            return finish();
+
+        // NB: What writes the data of the session is stopped before the session is dropped. The process of a tab that
+        //     just closed exits a moment later, and holds the session until then. If it has not exited in time, it still
+        //     holds the session, which defers the removal.
+        WorkerAgentManager::the().remove_workers_without_owners_of(*session);
+        session->service_worker_registry->stop_running_service_workers();
+        when_web_content_of_session_exits(*session, [this, weak_session = session->make_weak_ptr(), finish](ExitWaitOutcome) {
+            auto session = weak_session.strong_ref();
+            if (!session)
+                return finish();
+            m_file_downloader.stop_downloads_of(*session);
+            auto request_servers = m_request_server_manager->running_processes_of(session->id());
+            auto clearing = m_request_server_manager->clear_cache_and_retire_session(*session, m_process_exit_time_limit);
+            clearing->when_resolved([this, request_servers = move(request_servers), finish](Empty) {
+                // NB: The clearing resolves from the RequestServers' handlers, which still hold the session until they return.
+                Core::deferred_invoke([this, request_servers, finish] {
+                    when_request_servers_exit(request_servers, [this, request_servers, finish](ExitWaitOutcome outcome) {
+                        // NB: A RequestServer that still exits can change the files of its cache while they are deleted,
+                        //     so one that had to be ended is waited for once more.
+                        if (outcome == ExitWaitOutcome::TimedOut)
+                            when_request_servers_exit(request_servers, [finish](ExitWaitOutcome) { finish(); });
+                        else
+                            finish();
+                    });
+                });
+            });
+        });
+    });
+    return promise;
 }
 
 NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_temporary_container(ContainerId const& id)
@@ -5079,7 +5140,7 @@ NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_temporar
         auto is_listed = any_of(containers(), [&](auto const& container) { return container.id == id && container.is_temporary; });
         if (!is_listed)
             return Error::from_string_literal("Temporary container does not exist");
-        if (m_containers_closing_views.contains(id))
+        if (m_container_operations.contains(id))
             return Error::from_string_literal("Container is already being removed or cleared");
         if (m_container_sessions->defers_deleting_data())
             return Error::from_string_literal("Another browser may be using the container");

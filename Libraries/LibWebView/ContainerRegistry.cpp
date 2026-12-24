@@ -594,15 +594,28 @@ ErrorOr<void> ContainerRegistry::sweep(StringView data_directory, Function<Error
     return {};
 }
 
-ErrorOr<void> ContainerRegistry::mark_pending_clear(ContainerId const& id)
+ErrorOr<bool> ContainerRegistry::mark_pending_clear(ContainerId const& id)
 {
-    return mutate([&](State& state) -> ErrorOr<void> {
+    auto was_marked = false;
+    TRY(mutate([&](State& state) -> ErrorOr<void> {
         if (!index_of(state, id).has_value() || state.pending_delete.contains_slow(id))
             return Error::from_string_literal("Container does not exist");
-        if (!state.pending_clear.contains_slow(id))
+        was_marked = state.pending_clear.contains_slow(id);
+        if (!was_marked)
             state.pending_clear.append(id);
         return {};
-    });
+    },
+        IfUnchanged::DoNothing));
+    return !was_marked;
+}
+
+ErrorOr<void> ContainerRegistry::unmark_pending_clear(ContainerId const& id)
+{
+    return mutate([&](State& state) -> ErrorOr<void> {
+        state.pending_clear.remove_all_matching([&](auto const& pending_id) { return pending_id == id; });
+        return {};
+    },
+        IfUnchanged::DoNothing);
 }
 
 ErrorOr<void> ContainerRegistry::finish_pending_clears(Function<ErrorOr<void>(ContainerId const&)> const& clear_data)

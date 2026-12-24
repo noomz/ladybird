@@ -157,6 +157,18 @@ ErrorOr<ContainerSessions::DataToClear> ContainerSessions::prepare_to_clear_data
     return DataToClear { .result = ClearContainerDataResult::Cleared, .session = TRY(session_with_data(id)) };
 }
 
+ErrorOr<bool> ContainerSessions::mark_pending_clear(ContainerId const& id)
+{
+    if (keeps_data_in_memory_only())
+        return false;
+    return m_registry.mark_pending_clear(id);
+}
+
+ErrorOr<void> ContainerSessions::unmark_pending_clear(ContainerId const& id)
+{
+    return m_registry.unmark_pending_clear(id);
+}
+
 ErrorOr<ContainerSessions::Removal> ContainerSessions::prepare_to_remove(ContainerId const& id)
 {
     if (!m_registry.find(id).has_value())
