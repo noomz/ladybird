@@ -14,6 +14,7 @@
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/Container.h>
 #include <LibWebView/ContainerProxy.h>
+#include <LibWebView/Settings.h>
 #include <LibWebView/WebContentClient.h>
 #include <LibWebView/WebUI/ContainersUI.h>
 
@@ -126,6 +127,12 @@ void ContainersUI::register_interfaces()
         s_open_pages->set(this);
         load_containers();
     });
+    register_interface("setChooseContainerForNewTab"sv, [](auto const& data) {
+        if (!data.is_bool())
+            return;
+        Application::settings().set_choose_container_for_new_tab(data.as_bool());
+        containers_changed();
+    });
     register_interface("saveContainer"sv, [this](auto const& data) {
         async_send_message("containerSaved"sv, !save_container(data).is_error());
     });
@@ -235,6 +242,7 @@ void ContainersUI::load_containers()
     data.set("containers"sv, move(containers));
     data.set("assignments"sv, move(assignments));
     data.set("readOnly"sv, Application::containers_are_read_only());
+    data.set("chooseContainerForNewTab"sv, Application::settings().choose_container_for_new_tab());
     async_send_message("loadContainers"sv, move(data));
 }
 

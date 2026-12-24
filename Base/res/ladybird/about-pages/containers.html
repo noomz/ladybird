@@ -127,6 +127,10 @@
                 color: var(--error);
             }
 
+            #new-tab-setting {
+                margin-top: 16px;
+            }
+
             #notice:not(:empty),
             #result:not(:empty),
             #error:not(:empty) {
@@ -170,6 +174,16 @@
         <p id="error" role="alert"></p>
         <div id="containers" class="card" hidden></div>
         <p id="empty" class="description" hidden>No containers yet.</p>
+        <div id="new-tab-setting" hidden>
+            <label class="check"
+                ><input type="checkbox" id="choose-for-new-tab" aria-describedby="new-tab-help" /> Choose a container for
+                each new tab</label
+            >
+            <p class="description" id="new-tab-help">
+                The New Tab button shows the container menu. The keyboard shortcut and the New Tab menu items still open a
+                tab without a container.
+            </p>
+        </div>
 
         <template id="row">
             <section class="row">
@@ -298,6 +312,8 @@
             const notice = document.querySelector("#notice");
             const error = document.querySelector("#error");
             const createButton = document.querySelector("#new");
+            const newTabSetting = document.querySelector("#new-tab-setting");
+            const chooseForNewTab = document.querySelector("#choose-for-new-tab");
             const dialog = document.querySelector("dialog");
             const nameInput = document.querySelector("#name");
             const color = document.querySelector("#color");
@@ -489,8 +505,10 @@
                 ladybird.sendMessage("confirmContainerAction", { id: action.id, remove: action.remove });
             };
 
-            function render({ containers, readOnly, assignments: updatedAssignments }) {
+            function render({ containers, readOnly, assignments: updatedAssignments, chooseContainerForNewTab }) {
                 assignments = updatedAssignments;
+                newTabSetting.hidden = false;
+                chooseForNewTab.checked = chooseContainerForNewTab;
                 if (action && !cancelAction.disabled) {
                     const selected = containers.find(container => container.id === action.id);
                     if (readOnly || selected?.name !== action.name) {
@@ -558,6 +576,8 @@
             }
 
             createButton.onclick = () => edit();
+            chooseForNewTab.onchange = () =>
+                ladybird.sendMessage("setChooseContainerForNewTab", chooseForNewTab.checked);
             color.onchange = icon.onchange = preview;
             dialog.oncancel = event => {
                 if (saving) event.preventDefault();

@@ -129,6 +129,7 @@ void Settings::take_values(FFI::SettingsValues const& values, FFI::SettingsChang
 {
     m_first_run_complete = values.first_run_complete;
     m_restore_previous_session = values.restore_previous_session;
+    m_choose_container_for_new_tab = values.choose_container_for_new_tab;
     m_translation_prefers_higher_quality = values.translation_prefers_higher_quality;
     m_global_privacy_control = values.global_privacy_control ? GlobalPrivacyControl::Yes : GlobalPrivacyControl::No;
     m_crash_report_sending = values.never_send_crash_reports ? CrashReportSending::NeverSend : CrashReportSending::AskMe;
@@ -315,6 +316,11 @@ bool Settings::is_builtin_new_tab_page(URL::URL const& url) const
     if (url.serialize_path().is_one_of("blank"sv, "srcdoc"sv))
         return false;
     return url == m_new_tab_page_url;
+}
+
+void Settings::set_choose_container_for_new_tab(bool choose_container_for_new_tab)
+{
+    change({ .tag = Tag::ChooseContainerForNewTab, .choose_container_for_new_tab = { choose_container_for_new_tab } });
 }
 
 void Settings::set_translation_prefers_higher_quality(bool prefers_higher_quality)

@@ -1188,6 +1188,106 @@ TEST_CASE(v13_new_tab_button_click_still_opens_one_default_tab)
     EXPECT(session_in_hub(*window.current_tab()) == WebView::SessionKey { WebView::DefaultSession {} });
 }
 
+static void click_with_mouse(QToolButton& button)
+{
+    auto center = button.rect().center();
+    QMouseEvent press(QEvent::MouseButtonPress, center, button.mapToGlobal(center), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(&button, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, center, button.mapToGlobal(center), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&button, &release);
+}
+
+TEST_CASE(v33_new_tab_button_click_lets_the_user_choose_a_container)
+{
+    auto& settings = Application::settings();
+    // The window is open before the setting changes, so this also covers a change that reaches open windows.
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    settings.set_choose_container_for_new_tab(true);
+    ScopeGuard reset_setting = [&] { settings.set_choose_container_for_new_tab(false); };
+
+    auto& button = new_tab_button(window);
+    auto* menu = button.menu();
+    VERIFY(menu);
+
+    // QToolButton runs a nested event loop until the popup closes.
+    int openings = 0;
+    QString choice;
+    QObject observer;
+    QObject::connect(menu, &QMenu::aboutToShow, &observer, [&] {
+        ++openings;
+        QTimer::singleShot(0, menu, [&] {
+            menu->hide();
+            if (!choice.isEmpty())
+                action_with_text(*menu, choice).trigger();
+        });
+    });
+
+    click_with_mouse(button);
+    EXPECT_EQ(openings, 1);
+    EXPECT_EQ(window.tab_count(), 1);
+    button.click();
+    EXPECT_EQ(openings, 2);
+    EXPECT_EQ(window.tab_count(), 1);
+
+    auto const& container = window.container_state().containers.first();
+    WebView::SessionKey container_key { container.id };
+    choice = qstring_from_ak_string(container.name);
+    click_with_mouse(button);
+    EXPECT_EQ(openings, 3);
+    EXPECT_EQ(window.tab_count(), 2);
+    EXPECT(session_in_hub(*window.current_tab()) == container_key);
+
+    // "No Container" opens a default tab, even with a container tab selected.
+    choice = "No Container";
+    click_with_mouse(button);
+    EXPECT_EQ(openings, 4);
+    EXPECT_EQ(window.tab_count(), 3);
+    EXPECT(session_in_hub(*window.current_tab()) == WebView::SessionKey { WebView::DefaultSession {} });
+    EXPECT_EQ(menu->actions().first()->text(), "No Container");
+    EXPECT_EQ(window.focusWidget(), &window.current_tab()->location_edit());
+
+    settings.set_choose_container_for_new_tab(false);
+    click_with_mouse(button);
+    EXPECT_EQ(openings, 4);
+    EXPECT_EQ(window.tab_count(), 4);
+}
+
+TEST_CASE(v33_other_new_tab_commands_do_not_ask_for_a_container)
+{
+    auto& settings = Application::settings();
+    settings.set_choose_container_for_new_tab(true);
+    ScopeGuard reset_setting = [&] { settings.set_choose_container_for_new_tab(false); };
+
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    int openings = 0;
+    QObject observer;
+    QObject::connect(new_tab_button(window).menu(), &QMenu::aboutToShow, &observer, [&] { ++openings; });
+    window.activateWindow();
+    EXPECT(QTest::qWaitFor([&] { return &Application::the().active_window() == &window; }));
+
+    Application::the().new_tab_action()->trigger();
+    EXPECT_EQ(window.tab_count(), 2);
+    EXPECT(session_in_hub(*window.current_tab()) == WebView::SessionKey { WebView::DefaultSession {} });
+    window.tab_at(0)->context_menu()->actions().first()->trigger();
+    EXPECT_EQ(window.tab_count(), 3);
+    EXPECT(session_in_hub(*window.current_tab()) == WebView::SessionKey { WebView::DefaultSession {} });
+    EXPECT_EQ(openings, 0);
+}
+
+TEST_CASE(v33_private_window_opens_a_private_tab_without_asking)
+{
+    auto& settings = Application::settings();
+    settings.set_choose_container_for_new_tab(true);
+    ScopeGuard reset_setting = [&] { settings.set_choose_container_for_new_tab(false); };
+
+    auto& window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+    window.activateWindow();
+    EXPECT(QTest::qWaitFor([&] { return &Application::the().active_window() == &window; }));
+    click_with_mouse(new_tab_button(window));
+    EXPECT_EQ(window.tab_count(), 2);
+    EXPECT(session_in_hub(*window.current_tab()) == WebView::SessionKey { WebView::PrivateSession {} });
+}
+
 TEST_CASE(v10_private_window_has_no_new_container_tab_menu)
 {
     auto& window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);

@@ -3955,7 +3955,13 @@ void TabWidget::set_new_tab_action(QAction* action)
         return;
 
     m_new_tab_button->setToolTip(qformatted("New Tab  {}", action->shortcut().toString(QKeySequence::NativeText)));
-    connect(m_new_tab_button, &QToolButton::clicked, action, &QAction::trigger);
+    connect(m_new_tab_button, &QToolButton::clicked, action, [this, action] {
+        // NB: The button has no menu in a private window or without any containers (SPEC V33).
+        if (m_new_tab_button->menu() && Application::settings().choose_container_for_new_tab())
+            m_new_tab_button->showMenu();
+        else
+            action->trigger();
+    });
 }
 
 void TabWidget::set_new_tab_menu(QMenu* menu)

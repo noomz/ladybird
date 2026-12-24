@@ -711,6 +711,12 @@ void BrowserWindow::initialize_application_menu()
 
         connect(container_menu, &QMenu::aboutToShow, this, [this, container_menu] {
             container_menu->clear();
+            if (Application::settings().choose_container_for_new_tab()) {
+                add_menu_action(*container_menu, "No Container"sv, [this] {
+                    open_new_tab(TabLocation::end(), WebView::DefaultSession {});
+                });
+                container_menu->addSeparator();
+            }
             add_container_actions(*container_menu, container_state().containers, [this](auto const& id) {
                 open_new_tab(TabLocation::end(), id);
             });

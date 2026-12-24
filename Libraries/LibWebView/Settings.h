@@ -273,6 +273,10 @@ public:
     // Read only at launch, so a change applies at the next launch.
     bool restore_previous_session() const { return m_restore_previous_session; }
 
+    // Read when the user clicks the new tab button, so observers do not hear of a change.
+    bool choose_container_for_new_tab() const { return m_choose_container_for_new_tab; }
+    void set_choose_container_for_new_tab(bool);
+
     Vector<String> const& languages() const { return m_languages; }
 
     // Whether pages are translated with the platform's higher-quality models, rather than its faster ones.
@@ -372,6 +376,7 @@ private:
     WindowSettings m_window_settings;
     URL::URL m_new_tab_page_url;
     bool m_restore_previous_session { false };
+    bool m_choose_container_for_new_tab { false };
     Vector<String> m_languages;
     bool m_translation_prefers_higher_quality { false };
     Appearance m_appearance;

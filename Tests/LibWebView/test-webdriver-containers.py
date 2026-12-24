@@ -362,6 +362,38 @@ def v27_reopen_sites_before_close_event(webdriver_binary):
             ]
 
 
+def v33_choose_a_container_for_each_new_tab(webdriver_binary):
+    toggle = """
+        const loaded = nextMessage("loadContainers");
+        document.querySelector("#choose-for-new-tab").click();
+        return loaded.then(data => data.chooseContainerForNewTab);
+    """
+    checked = 'return document.querySelector("#choose-for-new-tab").checked'
+    # The setting lives in Settings.json, so a broken container list does not block it.
+    for registry in (None, "broken"):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config"
+            config.mkdir()
+            if registry is not None:
+                (config / "Containers.json").write_text(registry)
+
+            def saved():
+                return json.loads((config / "Settings.json").read_text())["chooseContainerForNewTab"]
+
+            with open_containers(webdriver_binary, directory) as script:
+                assert script('return document.querySelector("#new-tab-setting").checkVisibility()')
+                assert not script(checked)
+                script('ladybird.sendMessage("setChooseContainerForNewTab", "yes")')
+                assert script(toggle) is True
+                assert script(checked)
+                assert saved() is True
+            with open_containers(webdriver_binary, directory) as script:
+                assert script(checked)
+                assert script(toggle) is False
+                assert not script(checked)
+                assert saved() is False
+
+
 def v14_read_only_registry_disables_edits(webdriver_binary):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "config" / "Containers.json"
@@ -414,3 +446,4 @@ if __name__ == "__main__":
     v12_manage_sites_in_the_selected_container(binary)
     v9_v15_confirm_container_actions_in_a_shared_profile(binary)
     v14_read_only_registry_disables_edits(binary)
+    v33_choose_a_container_for_each_new_tab(binary)

@@ -102,6 +102,7 @@ impl FfiDnsServer {
 pub struct SettingsValues {
     pub first_run_complete: bool,
     pub restore_previous_session: bool,
+    pub choose_container_for_new_tab: bool,
     pub translation_prefers_higher_quality: bool,
     pub enable_force_dark: bool,
     pub search_suggestions: bool,
@@ -165,6 +166,7 @@ pub enum SettingsChange {
     Tabs(TabSettings),
     Window(WindowSettings),
     TranslationPrefersHigherQuality(bool),
+    ChooseContainerForNewTab(bool),
     BackgroundNetworkingEnabled(bool),
     ContentBlockerEnabled(bool),
     /// Refused if the site is none.
@@ -344,6 +346,7 @@ pub unsafe extern "C" fn webview_settings_read(
         let lent = SettingsValues {
             first_run_complete: values.first_run_complete,
             restore_previous_session: values.restore_previous_session,
+            choose_container_for_new_tab: values.choose_container_for_new_tab,
             translation_prefers_higher_quality: values.translation_prefers_higher_quality,
             enable_force_dark: values.enable_force_dark,
             search_suggestions: values.search_suggestions,
@@ -407,6 +410,9 @@ pub unsafe extern "C" fn webview_settings_change(settings: &mut Settings, change
         SettingsChange::Window(window) => settings.change(|values| values.window = window),
         SettingsChange::TranslationPrefersHigherQuality(prefers) => {
             settings.change(|values| values.translation_prefers_higher_quality = prefers)
+        }
+        SettingsChange::ChooseContainerForNewTab(choose) => {
+            settings.change(|values| values.choose_container_for_new_tab = choose)
         }
         SettingsChange::BackgroundNetworkingEnabled(enabled) => {
             settings.change(|values| values.background_networking_enabled = enabled)

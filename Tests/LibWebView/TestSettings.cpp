@@ -412,3 +412,25 @@ TEST_CASE(the_ui_keeps_its_changes_until_the_hub_has_them)
     ui.follow_hub(hub.serialized(), changes->id);
     EXPECT_EQ(ui.serialized(), hub.serialized());
 }
+
+TEST_CASE(v33_choosing_a_container_for_new_tabs_is_off_by_default_and_persistent)
+{
+    Test::TemporaryDirectory directory { "TestSettings"sv };
+    auto path = directory.path().append("Settings.json"sv).string();
+
+    {
+        auto settings = Settings::create(path);
+        EXPECT(!settings.choose_container_for_new_tab());
+        settings.set_choose_container_for_new_tab(true);
+        EXPECT(settings.choose_container_for_new_tab());
+    }
+
+    {
+        auto settings = Settings::create(path);
+        EXPECT(settings.choose_container_for_new_tab());
+        settings.set_choose_container_for_new_tab(false);
+    }
+
+    EXPECT(!Settings::create(path).choose_container_for_new_tab());
+    EXPECT(!Settings::create_from_json(R"({"chooseContainerForNewTab":"yes"})"sv).choose_container_for_new_tab());
+}
