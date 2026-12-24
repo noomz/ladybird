@@ -104,6 +104,8 @@ private:
     void finish_pending_clears();
 
     ContainerRegistry m_registry;
+    // Whether the containers are those of the profile, and not the stand-ins of a file that could not be read.
+    bool m_registry_was_readable_at_start { false };
     ByteString m_data_directory;
     PersistentSessionOptions m_options;
     HashMap<ContainerId, NonnullRefPtr<BrowsingSession>> m_sessions;

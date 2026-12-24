@@ -391,6 +391,31 @@ static ByteString make_container_directory(Test::TemporaryDirectory const& direc
     return path;
 }
 
+// A registry that was read at the start lists the containers of the profile. Once the file cannot be read any more, no
+// session loads what such a container has on disk, so a clear would leave it there.
+TEST_CASE(v15_clear_gives_an_error_for_data_that_cannot_be_loaded_since_the_registry_became_read_only)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    auto sessions = sessions_in(directory, exclusive_test_options());
+    auto with_data = sessions.registry().containers()[0].id;
+    auto without_data = sessions.registry().containers()[1].id;
+    auto path = ContainerSessions::container_directory(data_directory(directory), with_data);
+    MUST(Core::Directory::create(path, Core::Directory::CreateDirectories::Yes));
+
+    write_containers_file(directory, "{"sv);
+    EXPECT(sessions.mark_pending_clear(with_data).is_error());
+    EXPECT(sessions.registry().is_read_only());
+
+    EXPECT(sessions.prepare_to_clear_data(with_data).is_error());
+    EXPECT(!sessions.loaded_session(with_data));
+    EXPECT(FileSystem::exists(path));
+
+    // A container that has nothing on disk has nothing to clear there.
+    auto data = TRY_OR_FAIL(sessions.prepare_to_clear_data(without_data));
+    EXPECT(data.result == WebView::ClearContainerDataResult::Cleared);
+    EXPECT(!data.session);
+}
+
 TEST_CASE(v9_exclusive_start_finishes_removal_interrupted_at_any_step)
 {
     // Interrupted after the container was marked, before its directory was deleted; and a directory no container has,

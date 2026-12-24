@@ -21,6 +21,7 @@ namespace WebView {
 
 ContainerSessions::ContainerSessions(ContainerRegistry registry, ByteString data_directory, PersistentSessionOptions options)
     : m_registry(move(registry))
+    , m_registry_was_readable_at_start(!m_registry.is_read_only())
     , m_data_directory(move(data_directory))
     , m_options(options)
 {
@@ -144,7 +145,12 @@ ErrorOr<RefPtr<BrowsingSession>> ContainerSessions::session_with_data(ContainerI
     if (auto session = loaded_session(id))
         return session;
 
-    if (keeps_data_in_memory_only() || !FileSystem::is_directory(container_directory(m_data_directory, id)))
+    auto has_data_on_disk = FileSystem::is_directory(container_directory(m_data_directory, id));
+    // NB: Once the containers file cannot be read any more, a session keeps nothing on disk, like that of a stand-in.
+    //     This container is one of the profile, though, and no session reaches what it has there.
+    if (has_data_on_disk && m_registry_was_readable_at_start && m_registry.is_read_only() && m_options.disable_sql_database == DisableSQLDatabase::No)
+        return Error::from_string_literal("The data of the container cannot be loaded until the containers file is fixed");
+    if (keeps_data_in_memory_only() || !has_data_on_disk)
         return RefPtr<BrowsingSession> {};
 
     return RefPtr<BrowsingSession> { TRY(session_for(id)) };
