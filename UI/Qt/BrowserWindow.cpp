@@ -1350,12 +1350,13 @@ void BrowserWindow::initialize_tab_view(Tab* tab)
         if (urls.is_empty())
             return;
 
+        auto session_key = m_current_tab->session_key();
         m_current_tab->view().load_from_user_input(urls[0]);
 
         for (size_t i = 1; i < urls.size(); ++i) {
             auto const& url = urls[i];
             if (WebView::is_url_handled_internally(url))
-                new_tab_from_url(url, Web::HTML::ActivateTab::No, TabLocation::end());
+                new_tab_from_url(url, Web::HTML::ActivateTab::No, TabLocation::end(), session_key);
             else
                 m_current_tab->view().open_url_in_new_tab(url, Web::HTML::ActivateTab::No);
         }

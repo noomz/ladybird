@@ -2820,11 +2820,12 @@ void Application::open_urls_in_new_tabs(ReadonlySpan<URL::URL> urls) const
     auto& window = *active;
     auto deferred_tab_updates = window.tab_widget().defer_tab_updates();
     auto* previous_tab = window.current_tab();
+    auto session_key = previous_tab ? Optional<WebView::SessionKey> { previous_tab->session_key() } : OptionalNone {};
     for (auto const& url : urls) {
         auto location = previous_tab
             ? BrowserWindow::TabLocation::after_tab(*previous_tab)
             : BrowserWindow::TabLocation::end();
-        auto& tab = window.create_deferred_tab(url, location);
+        auto& tab = window.create_deferred_tab(url, location, session_key);
         background_tab_loader().enqueue(tab);
         previous_tab = &tab;
     }

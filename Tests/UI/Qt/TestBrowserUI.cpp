@@ -622,6 +622,11 @@ static WebView::SessionKey first_container(BrowserWindow const& window)
 }
 
 // The session the Hub made the view of the tab in, which is what its pages use.
+static URL::URL unreachable_url(StringView path)
+{
+    return URL::Parser::basic_parse(MUST(String::formatted("http://127.0.0.1:1/{}", path))).release_value();
+}
+
 static Optional<WebView::SessionKey> session_in_hub(Tab& tab)
 {
     VERIFY(tab.is_loaded());
@@ -2276,6 +2281,63 @@ TEST_CASE(bookmarks_bar_on_the_extension_new_tab_page)
     auto close_private_window = delete_after_test(private_window);
     VERIFY(QTest::qWaitFor([&] { return private_window.view().url() == URL::about_newtab(); }));
     EXPECT(private_window.bookmarks_bar().isVisible());
+}
+
+static void expect_new_tabs_in_session(BrowserWindow& window, int new_tab_count, WebView::SessionKey const& session_key)
+{
+    EXPECT_EQ(window.tab_count(), 1 + new_tab_count);
+    for (int i = 1; i < window.tab_count(); ++i)
+        EXPECT(window.tab_at(i)->session_key() == session_key);
+}
+
+TEST_CASE(v6_bookmarks_opened_at_once_stay_in_the_container_of_the_tab)
+{
+    auto& store = Application::bookmark_store();
+    auto folder = store.add_folder("Folder"_string);
+    store.add_bookmark(unreachable_url("one"sv), "One"_string, {}, folder);
+    store.add_bookmark(unreachable_url("two"sv), "Two"_string, {}, folder);
+    Vector<String> bookmarks;
+    for (auto const& child : store.find_item_by_id(folder)->folder().children)
+        bookmarks.append(child.id);
+    QWidget parent;
+
+    // The one menu is that of the folder, and the other that of the bookmarks selected in it.
+    for (auto opens_folder : { true, false }) {
+        auto open_all = [&] {
+            auto& menu = opens_folder ? Application::bookmarks().create_folder_menu(parent, *store.find_item_by_id(folder)) : Application::bookmarks().create_context_menu_for_items(parent, bookmarks, [] { }, [] { });
+            for (auto* action : menu.actions()) {
+                if (action->text() == "Open All in Tabs (2)")
+                    return action->trigger();
+            }
+            VERIFY_NOT_REACHED();
+        };
+        auto& window = Application::the().new_window({ URL::about_blank() });
+        auto container = first_container(window);
+        window.new_tab_from_url(URL::about_blank(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), container);
+        window.close_tab_without_keeping_it(0);
+        VERIFY(Application::the().active_window_if_any() == &window);
+        open_all();
+        expect_new_tabs_in_session(window, 2, container);
+        window.close();
+
+        auto& private_window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+        VERIFY(Application::the().active_window_if_any() == &private_window);
+        open_all();
+        expect_new_tabs_in_session(private_window, 2, WebView::PrivateSession {});
+        private_window.close();
+    }
+    store.remove_item(folder);
+}
+
+TEST_CASE(v6_links_dropped_on_a_container_tab_stay_in_its_container)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    window.new_tab_from_url(URL::about_blank(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), container);
+    window.close_tab_without_keeping_it(0);
+    emit window.view().urls_dropped({ QUrl("http://127.0.0.1:1/one"), QUrl("http://127.0.0.1:1/two"), QUrl("http://127.0.0.1:1/three") });
+    expect_new_tabs_in_session(window, 2, container);
+    EXPECT(window.tab_at(0)->session_key() == container);
 }
 
 TEST_CASE(middle_click_opens_a_bookmark_in_the_clicked_window)
@@ -5524,11 +5586,6 @@ static QAction* show_tabs_action(BrowserWindow& window)
             return action;
     }
     return nullptr;
-}
-
-static URL::URL unreachable_url(StringView path)
-{
-    return URL::Parser::basic_parse(MUST(String::formatted("http://127.0.0.1:1/{}", path))).release_value();
 }
 
 TEST_CASE(v28_hidden_container_tabs_come_back_in_order_in_their_container)
