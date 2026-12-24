@@ -3382,6 +3382,91 @@ TEST_CASE(v14_v18_the_last_window_closed_waits_until_its_containers_are_known_ag
     }
 }
 
+// An exit that keeps the pinned tabs alone forgets what the user could have had back. Tabs that wait for their containers
+// to be known again were never offered, so they stay (SPEC V18).
+TEST_CASE(v14_v18_an_exit_that_keeps_pinned_tabs_keeps_the_tabs_that_wait_for_their_containers)
+{
+    for (auto last_run_restarts : { false, true }) {
+        auto database = create_session_database();
+        auto work = ContainerId::generate();
+        auto containers_are_known = true;
+        auto start = [&] {
+            return MUST(SessionStore::create(
+                *database, SessionLaunchPolicy::PinnedOnly,
+                [&](ContainerId const& id) { return containers_are_known && id == work; },
+                [&] { return containers_are_known; }));
+        };
+        auto open_tab_with_history = [&](SessionStore& store, SessionWindowId window, StringView url, Optional<ContainerId> container_id) {
+            auto tab = MUST(store.tab_opened({ .window_id = window, .initial_url = parse_url(url), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = move(container_id) }));
+            store.update_tab_state({ .tab_id = tab, .history = make_snapshot({ url }), .url = parse_url(url) });
+            return tab;
+        };
+        auto count_tabs = [&](StringView condition) {
+            return select_i64(*database, MUST(String::formatted("SELECT COUNT(*) FROM SessionTabs WHERE {};", condition)));
+        };
+        auto count_container_entries = [&] {
+            return select_i64(*database, MUST(String::formatted("SELECT COUNT(*) FROM SessionEntries INNER JOIN SessionHistories ON SessionEntries.history_id = SessionHistories.id INNER JOIN SessionTabs ON SessionHistories.tab_id = SessionTabs.id WHERE SessionTabs.container_id = '{}';", work)));
+        };
+
+        // The last run ends in a crash, or restarts, with its window open.
+        {
+            auto store = start();
+            auto window = TRY_OR_FAIL(store->window_opened());
+            (void)open_tab_with_history(*store, window, "https://default.example/"sv, {});
+            auto pinned = open_tab_with_history(*store, window, "https://pinned.example/"sv, work);
+            (void)open_tab_with_history(*store, window, "https://unpinned.example/"sv, work);
+            TRY_OR_FAIL(store->tab_pinned_changed(pinned, true));
+            store->flush_dirty_state();
+            if (last_run_restarts)
+                quit_cleanly(*store, { window }, SessionStore::AfterExit::Restart);
+        }
+
+        containers_are_known = false;
+        for (auto run = 0; run < 2; ++run) {
+            auto store = start();
+            Vector<SessionWindowId> windows;
+            for (auto const& window : store->take_launch_plan()) {
+                windows.append(window.window_id);
+                for (auto const& tab : window.tabs)
+                    EXPECT(!tab.container_id.has_value());
+            }
+            windows.append(TRY_OR_FAIL(store->window_opened()));
+            (void)open_tab_with_history(*store, windows.last(), "https://later.example/"sv, {});
+            store->flush_dirty_state();
+            quit_cleanly(*store, windows, SessionStore::AfterExit::KeepPinnedTabs);
+
+            EXPECT_EQ(count_tabs(MUST(String::formatted("container_id = '{}'", work))), 2);
+            EXPECT_EQ(count_container_entries(), 2);
+            // NB: Nothing else that is not pinned stays.
+            EXPECT_EQ(count_tabs("container_id IS NULL"sv), 0);
+        }
+
+        containers_are_known = true;
+        auto store = start();
+        Vector<ByteString> restored;
+        Vector<ByteString> reopenable;
+        for (auto const& window : store->take_launch_plan()) {
+            for (auto const& tab : window.tabs) {
+                EXPECT(tab.pinned);
+                restored.append(tab.url.serialize().to_byte_string());
+            }
+        }
+        while (true) {
+            auto unit = TRY_OR_FAIL(store->take_most_recently_closed());
+            if (!unit.has_value())
+                break;
+            for (auto const& tab : unit->tabs) {
+                reopenable.append(tab.active_url.serialize().to_byte_string());
+                EXPECT_EQ(tab.container_id, Optional<ContainerId> { work });
+                VERIFY(tab.history.has_value());
+                EXPECT_EQ(tab.history->entries[0].url, tab.active_url);
+            }
+        }
+        EXPECT_EQ(restored, (Vector<ByteString> { "https://pinned.example/" }));
+        EXPECT_EQ(reopenable, (Vector<ByteString> { "https://unpinned.example/" }));
+    }
+}
+
 // A tab of a container that is gone cannot load again, so nothing of it stays stored (SPEC V9).
 TEST_CASE(v9_removing_a_container_deletes_every_stored_tab_of_it)
 {

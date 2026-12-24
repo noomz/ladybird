@@ -422,7 +422,7 @@ ErrorOr<SessionStore::PersistedStorage> SessionStore::PersistedStorage::create(D
     statements.recover_open_session = TRY(database.prepare_statement("UPDATE Sessions SET kind = :closed_window_kind, closed_time = :closed_time, close_sequence = :close_sequence, source_window_id = NULL, source_tab_index = NULL, origin = :origin WHERE id = :id;"sv));
     statements.delete_empty_open_sessions = TRY(database.prepare_statement("DELETE FROM Sessions WHERE kind = :open_window_kind AND NOT EXISTS (SELECT 1 FROM SessionTabs WHERE session_id = Sessions.id);"sv));
     statements.delete_closed_units_left_closed = TRY(database.prepare_statement("DELETE FROM Sessions WHERE kind != :open_window_kind AND restore_at_launch = 0;"sv));
-    statements.delete_unpinned_tabs = TRY(database.prepare_statement("DELETE FROM SessionTabs WHERE pinned = 0;"sv));
+    statements.select_unpinned_tabs = TRY(database.prepare_statement("SELECT id, container_id FROM SessionTabs WHERE pinned = 0;"sv));
     statements.delete_empty_sessions = TRY(database.prepare_statement("DELETE FROM Sessions WHERE NOT EXISTS (SELECT 1 FROM SessionTabs WHERE session_id = Sessions.id);"sv));
     statements.select_lifecycle = TRY(database.prepare_statement("SELECT clean_exit, consecutive_unclean_exits, restart FROM SessionLifecycle WHERE id = 1;"sv));
     statements.write_lifecycle = TRY(database.prepare_statement("INSERT INTO SessionLifecycle (id, clean_exit, consecutive_unclean_exits, restart) VALUES (1, :clean_exit, :consecutive_unclean_exits, :restart) ON CONFLICT (id) DO UPDATE SET clean_exit = excluded.clean_exit, consecutive_unclean_exits = excluded.consecutive_unclean_exits, restart = excluded.restart;"sv));
@@ -1395,13 +1395,27 @@ ErrorOr<void> SessionStore::PersistedStorage::write_lifecycle(bool clean_exit, u
 
 // Only the windows that the next launch brings back stay: those left open, and the last window closed, which counts as
 // left open. Their unpinned tabs, and every tab and window closed before, go with all of their history.
-ErrorOr<void> SessionStore::PersistedStorage::forget_all_but_pinned_tabs()
+// A tab of a container that is not known waits in a window that was left open, which this run could not offer back. So
+// it stays, pinned or not, until a start knows its container (SPEC V18).
+ErrorOr<void> SessionStore::PersistedStorage::forget_all_but_pinned_tabs(Containers const& containers)
 {
     TRY(database->transaction([&]() -> ErrorOr<void> {
         TRY(database->try_execute_bound_statement(statements.delete_closed_units_left_closed, [&](auto& bind) -> ErrorOr<void> {
             return bind("open_window_kind"sv, to_underlying(UnitKind::OpenWindow));
         }));
-        TRY(database->try_execute_bound_statement(statements.delete_unpinned_tabs, [](auto&) -> ErrorOr<void> { return {}; }));
+        Vector<SessionTabId> unpinned_tabs;
+        TRY(database->try_execute_bound_statement(
+            statements.select_unpinned_tabs,
+            [](auto&) -> ErrorOr<void> { return {}; },
+            [&](Database::ResultRow& row) -> ErrorOr<void> {
+                auto container_id = read_container_id(row);
+                if (container_id.is_error() || containers.state_of(container_id.value()) != ContainerState::Unknown)
+                    unpinned_tabs.append(TRY(row.read_integer<SessionTabId>("id"sv)));
+                return {};
+            }));
+        // Buffered so the deletes never run while the select is still stepping.
+        for (auto tab_id : unpinned_tabs)
+            TRY(delete_tab_rows(tab_id));
         TRY(database->try_execute_bound_statement(statements.delete_empty_sessions, [](auto&) -> ErrorOr<void> { return {}; }));
         return {};
     }));
@@ -2700,7 +2714,7 @@ void SessionStore::mark_clean_exit(AfterExit after_exit)
             dbgln("Unable to save which tabs are pinned, so the session stays in the session store: {}", result.error());
         else if (auto result = discard_pending_closes(); result.is_error())
             dbgln("Unable to remove what was closed, so the session stays in the session store: {}", result.error());
-        else if (auto result = m_persisted_storage->forget_all_but_pinned_tabs(); result.is_error())
+        else if (auto result = m_persisted_storage->forget_all_but_pinned_tabs(m_containers); result.is_error())
             dbgln("Unable to remove the session from the session store: {}", result.error());
     }
     if (auto result = m_persisted_storage->write_lifecycle(true, 0, after_exit == AfterExit::Restart); result.is_error())
