@@ -61,9 +61,6 @@
 #include <LibWebView/BrowserProcess.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/ContainerConfirmation.h>
-#include <LibWebView/SessionKey.h>
-#include <LibWebView/SiteAssignment.h>
-#include <LibWebView/SiteAssociation.h>
 #include <LibWebView/DownloadStore.h>
 #include <LibWebView/ExternalURLHandler.h>
 #include <LibWebView/FileDownloader.h>
@@ -74,7 +71,10 @@
 #include <LibWebView/Process.h>
 #include <LibWebView/ProcessManager.h>
 #include <LibWebView/Profile.h>
+#include <LibWebView/SessionKey.h>
 #include <LibWebView/Settings.h>
+#include <LibWebView/SiteAssignment.h>
+#include <LibWebView/SiteAssociation.h>
 #include <LibWebView/StorageJar.h>
 #include <LibWebView/WebContentPage.h>
 #include <LibWebView/WebDriverSessionConfig.h>
@@ -255,6 +255,7 @@ public:
     virtual Web::CSS::PreferredColorScheme interface_color_scheme() const;
 
     static RequestServerManager& request_server_manager() { return *the().m_request_server_manager; }
+    static RequestServerManager* request_server_manager_if_started() { return the().m_request_server_manager.ptr(); }
     static ImageDecoderManager& image_decoder_manager() { return *the().m_image_decoder_manager; }
     // The UI process's own client of the session's RequestServer with no site.
     static ErrorOr<NonnullRefPtr<Requests::RequestClient>> request_server_client(BrowsingSession& = default_session());

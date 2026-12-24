@@ -19,6 +19,7 @@
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
+#include <LibWebView/Container.h>
 #include <LibWebView/CookieJar.h>
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
@@ -196,6 +197,30 @@ TEST_CASE(request_servers_retire_when_the_private_session_ends)
     auto next_session = MUST(WebView::Application::session_for(WebView::PrivateSession {}));
     EXPECT_NE(next_session->id(), session_id);
     EXPECT(ui_request.client().is_error());
+}
+
+// Whoever still holds a RequestServer of a container that is gone would otherwise reach for the session it had.
+TEST_CASE(v9_request_servers_retire_when_the_session_of_a_container_ends)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionLifetime"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto& manager = WebView::Application::request_server_manager();
+    auto regular = TRY_OR_FAIL(manager.browser_instance(WebView::Application::default_session()));
+
+    RefPtr<WebView::BrowsingSession> session = WebView::BrowsingSession::create(WebView::IsPrivate::No);
+    session->hsts_store = WebView::HSTSStore::create();
+    session->container_id = WebView::ContainerId::generate();
+    auto browser = TRY_OR_FAIL(manager.browser_instance(*session));
+    auto site = TRY_OR_FAIL(manager.instance_for_site(*session, "https://example.com"_utf16));
+
+    session = nullptr;
+    EXPECT(browser->is_retired());
+    EXPECT(site->is_retired());
+    EXPECT(!regular->is_retired());
+    manager.for_each_instance([](WebView::RequestServerInstance& instance) {
+        EXPECT(instance.session());
+        return IterationDecision::Continue;
+    });
 }
 
 TEST_CASE(retiring_a_private_session_settles_pending_requests)

@@ -8,15 +8,15 @@
 #include "PageServer.h"
 #include <AK/LexicalPath.h>
 #include <AK/Utf16String.h>
-#include <LibCore/EventLoop.h>
-#include <LibCore/Timer.h>
 #include <LibCore/Directory.h>
+#include <LibCore/EventLoop.h>
 #include <LibCore/File.h>
+#include <LibCore/Timer.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibGfx/SystemTheme.h>
-#include <LibHTTP/HSTS/ParsedHSTSPolicy.h>
 #include <LibHTTP/Cookie/Cookie.h>
 #include <LibHTTP/Cookie/ParsedCookie.h>
+#include <LibHTTP/HSTS/ParsedHSTSPolicy.h>
 #include <LibRequests/RequestClient.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
@@ -30,6 +30,7 @@
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/PermissionManager.h>
+#include <LibWebView/RequestServerManager.h>
 #include <LibWebView/SessionKey.h>
 #include <LibWebView/Settings.h>
 #include <LibWebView/StorageJar.h>
@@ -599,7 +600,8 @@ TEST_CASE(v9_v15_container_page_closes_only_the_confirmed_tabs)
             if (name === "containerActionFinished") document.title = data;
         });
         ladybird.sendMessage("loadContainers");
-    )js"_string, "ready"sv);
+    )js"_string,
+        "ready"sv);
 
     auto clear = R"js(document.querySelector(".clear").click())js"_string;
     auto confirm = R"js(document.querySelector("#confirm-action").click())js"_string;
@@ -840,7 +842,10 @@ struct ThroughTheUI {
         promise->when_resolved([this](Result finished) { result = finished; }).when_rejected([this](Error&) { rejected = true; });
     }
 
-    void wait() { Core::EventLoop::current().spin_until([&] { return rejected || result.has_value(); }); }
+    void wait()
+    {
+        Core::EventLoop::current().spin_until([&] { return rejected || result.has_value(); });
+    }
 };
 
 }
@@ -1080,23 +1085,42 @@ TEST_CASE(v9_remove_container_drops_session_that_has_no_request_server)
     EXPECT(!weak_session.strong_ref());
 }
 
-TEST_CASE(v9_remove_container_frees_session_whose_request_servers_were_running)
+TEST_CASE(v9_v15_request_servers_stop_when_their_container_is_removed_or_cleared)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
     auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
     auto container_id = WebView::Application::containers()[0].id;
     auto container_directory = WebView::ContainerSessions::container_directory(app->profile().paths().data, container_id);
+    auto& manager = WebView::Application::request_server_manager();
 
-    // NB: The RequestServer of the session holds it until the removal stops that server.
-    auto client = TRY_OR_FAIL(WebView::Application::request_server_client(*TRY_OR_FAIL(WebView::Application::session_for(container_id))));
-    RefPtr<WebView::BrowsingSession> session = TRY_OR_FAIL(WebView::Application::session_for(container_id));
-    put_data_in(*session);
+    // NB: A RequestServer that goes on would keep the certificates that were trusted, and could write to its cache.
+    auto start_request_servers = [&] -> ErrorOr<Vector<NonnullRefPtr<WebView::RequestServerInstance>>> {
+        auto session = TRY(WebView::Application::session_for(container_id));
+        put_data_in(session);
+        Vector<NonnullRefPtr<WebView::RequestServerInstance>> instances;
+        instances.append(TRY(manager.browser_instance(session)));
+        instances.append(TRY(manager.instance_for_site(session, "https://clear.example.test"_utf16)));
+        return instances;
+    };
+    auto of_default_session = TRY_OR_FAIL(manager.browser_instance(WebView::Application::default_session()));
+
+    auto cleared = TRY_OR_FAIL(start_request_servers());
+    EXPECT_NE(cleared[0].ptr(), cleared[1].ptr());
+    for (auto const& instance : cleared)
+        EXPECT(!instance->is_retired());
+    EXPECT(TRY_OR_FAIL(clear_container_data(*app, container_id)) == WebView::ClearContainerDataResult::Cleared);
+    for (auto const& instance : cleared)
+        EXPECT(instance->is_retired());
+
+    auto removed = TRY_OR_FAIL(start_request_servers());
+    for (auto const& instance : removed)
+        EXPECT(!instance->is_retired());
     EXPECT(FileSystem::exists(container_directory));
-    auto weak_session = session->make_weak_ptr();
-    session = nullptr;
-    EXPECT(weak_session.strong_ref());
-
+    auto weak_session = TRY_OR_FAIL(WebView::Application::session_for(container_id))->make_weak_ptr();
     EXPECT(TRY_OR_FAIL(remove_container(*app, container_id)) == WebView::RemoveContainerResult::Removed);
+    for (auto const& instance : removed)
+        EXPECT(instance->is_retired());
+    EXPECT(!of_default_session->is_retired());
     EXPECT(!weak_session.strong_ref());
     EXPECT(!FileSystem::exists(container_directory));
     EXPECT(!WebView::ContainerRegistry::load(app->profile().paths().config).find(container_id).has_value());

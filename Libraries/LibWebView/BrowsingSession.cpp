@@ -49,9 +49,11 @@ void BrowsingSession::remove_browsing_owner()
 
 BrowsingSession::~BrowsingSession()
 {
-    if (m_is_private == IsPrivate::Yes && Application::is_initialized()) {
-        RequestServerManager::the().retire_session(*this);
-        if (!m_browsing_has_ended)
+    if (Application::is_initialized()) {
+        // NB: Something may still hold a RequestServer of the session, which only refers to the session weakly.
+        if (auto* manager = Application::request_server_manager_if_started())
+            manager->retire_session(*this);
+        if (m_is_private == IsPrivate::Yes && !m_browsing_has_ended)
             Application::the().private_browsing_did_end(*this);
     }
     if (fetch_executor)

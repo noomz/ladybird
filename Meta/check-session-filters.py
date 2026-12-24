@@ -29,7 +29,7 @@ POLICY = {
         1,
         "private autocomplete asks no remote engine and records nothing",
     ),
-    ("Libraries/LibWebView/BrowsingSession.cpp", "m_is_private == IsPrivate::Yes && Application::is_initialized()"): (
+    ("Libraries/LibWebView/BrowsingSession.cpp", "m_is_private == IsPrivate::Yes && !m_browsing_has_ended"): (
         1,
         "an ending private session clears what it leaves behind",
     ),
