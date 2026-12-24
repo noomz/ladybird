@@ -35,6 +35,7 @@
 #include <LibWebView/DownloadStore.h>
 #include <LibWebView/Extension.h>
 #include <LibWebView/ExtensionBackgroundPage.h>
+#include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/ExtensionCookieStores.h>
 #include <LibWebView/ExtensionSidebar.h>
 #include <LibWebView/ExtensionTabs.h>
@@ -1355,6 +1356,322 @@ TEST_CASE(v21_extension_downloads_with_the_cookies_of_the_store_it_names)
         EXPECT(filename.as_string().starts_with_bytes(downloads.string()));
         EXPECT(FileSystem::exists(filename.as_string()));
     });
+}
+
+// Loads an extension, whose scripts start with the URL of the server, and lets it run in private windows if the user
+// would, which loads it again. Its background page is ready then.
+static NonnullRefPtr<WebView::Extension> load_extension_for_private_windows(WebView::Application& app, Test::TemporaryDirectory const& directory, bool allowed)
+{
+    auto loaded = app.load_extension_with_new_id_for_testing(directory.path().string());
+    if (loaded.is_error())
+        FAIL(ByteString::formatted("Unable to load the extension: {}", loaded.error()));
+    auto extension = loaded.release_value();
+    if (allowed) {
+        auto id = extension->id();
+        if (auto result = app.set_extension_private_browsing_allowed(id, true); result.is_error())
+            FAIL(ByteString::formatted("Unable to allow the extension in private windows: {}", result.error()));
+        extension = *WebView::Application::extension_registry().find_by_id(id);
+    }
+    EXPECT_EQ(extension->may_run_in(WebView::IsPrivate::Yes), allowed);
+    Core::EventLoop::current().spin_until([&] {
+        auto* background_page = extension->background_page();
+        return background_page && background_page->has_finished_loading();
+    });
+    return extension;
+}
+
+constexpr auto watching_extension_manifest = R"json({
+    "manifest_version": 2,
+    "name": "Watches every session it may",
+    "version": "1.0",
+    "permissions": ["cookies", "downloads", "tabs", "webRequest", "<all_urls>"],
+    "background": { "scripts": ["background.js"] },
+    "content_scripts": [{ "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_start" }]
+})json"sv;
+
+// NB: Each thing seen is told as "<store ID> <marker>", where the marker is that of the page that it is about.
+constexpr auto watching_extension_background = R"js(const seen = { requests: [], changed: [], updated: [], messages: [], created: [], mislabelled: [] };
+const entry = (storeId, url, incognito) => {
+    if (incognito !== (storeId === "firefox-private"))
+        seen.mislabelled.push(`${storeId} ${incognito} ${url}`);
+    return `${storeId} ${new URL(url).searchParams.get("marker")}`;
+};
+const isWatched = url => url && new URL(url).pathname === "/v22";
+const stores = new Set(["firefox-default", "firefox-private"]);
+browser.webRequest.onBeforeRequest.addListener(({ url, cookieStoreId, incognito }) => {
+    if (!isWatched(url))
+        return;
+    stores.add(cookieStoreId);
+    seen.requests.push(entry(cookieStoreId, url, incognito));
+}, { urls: ["<all_urls>"] });
+browser.cookies.onChanged.addListener(({ cookie, removed }) => {
+    if (cookie.name === "v22" && !removed)
+        seen.changed.push(`${cookie.storeId} ${cookie.value}`);
+});
+browser.tabs.onUpdated.addListener((id, change, tab) => {
+    if (isWatched(tab.url))
+        seen.updated.push(entry(tab.cookieStoreId, tab.url, tab.incognito));
+});
+browser.downloads.onCreated.addListener(item => seen.created.push(entry(item.cookieStoreId, item.url, item.incognito)));
+const messageOf = promise => promise.then(() => "no error", error => error.message);
+browser.runtime.onMessage.addListener((message, { tab, url }) => {
+    seen.messages.push(entry(tab.cookieStoreId, url, tab.incognito));
+    // The tab of the default session loads last, so every store that the extension sees is known by now.
+    if (new URL(url).searchParams.get("marker") === "default")
+        run(url);
+});
+const run = async url => {
+    const markers = Object.fromEntries(seen.requests.map(request => request.split(" ")));
+    for (const [cookieStoreId, marker] of Object.entries({ ...markers, "firefox-private": "private" })) {
+        const incognito = cookieStoreId === "firefox-private";
+        const download = browser.downloads.download({ url: `${new URL(url).origin}/v22?marker=${marker}`, filename: `${marker}.txt`, cookieStoreId, incognito });
+        const error = await messageOf(download);
+        if (incognito)
+            seen.privateDownload = error;
+    }
+    setInterval(report, 50);
+};
+const report = async () => {
+    const all = [];
+    for (const storeId of stores) {
+        const cookies = browser.cookies.getAll({ name: "v22", storeId });
+        if (storeId === "firefox-private")
+            seen.privateStore = await messageOf(cookies);
+        all.push(...(await cookies.catch(() => [])).map(cookie => `${cookie.storeId} ${cookie.value}`));
+    }
+    const tabs = (await browser.tabs.query({})).filter(({ url }) => isWatched(url)).map(tab => entry(tab.cookieStoreId, tab.url, tab.incognito));
+    const downloads = (await browser.downloads.search({})).map(item => entry(item.cookieStoreId, item.url, item.incognito));
+    const jars = (await browser.cookies.getAllCookieStores()).map(({ id, incognito }) => `${id} ${incognito}`);
+    const allowed = await browser.extension.isAllowedIncognitoAccess();
+    fetch(server + "report?" + encodeURIComponent(JSON.stringify({ ...seen, all, tabs, downloads, jars, allowed })));
+};
+)js"sv;
+
+// V22: Opens a tab in the private session, in two containers and in the default session, and checks on each channel that
+// the extension sees each of them, the private one only if it is allowed there, and labelled with its own store.
+static void expect_extension_to_see_each_session_by_its_store(bool allowed)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto downloads = LexicalPath { environment.directory() }.append("downloads"sv);
+    MUST(Core::Directory::create(downloads, Core::Directory::CreateDirectories::Yes));
+    MUST(Core::Environment::set("XDG_DOWNLOAD_DIR"sv, downloads.string(), Core::Environment::Overwrite::Yes));
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto theme = load_test_theme();
+
+    Optional<JsonObject> seen;
+    ByteString set_cookie;
+    Test::PageServer server { [&](StringView path) -> Test::PageResponse {
+        if (auto report = reported_log(path); report.has_value()) {
+            seen = report.release_value();
+            return {};
+        }
+        set_cookie = ByteString::formatted("Set-Cookie: v22={}\r\n", path.substring_view("/v22?marker="sv.length()));
+        return { .headers = set_cookie, .body = observed_page };
+    } };
+
+    Test::TemporaryDirectory directory { "TestContainerIsolation"sv };
+    write_file(directory.path().append("manifest.json"sv), watching_extension_manifest);
+    write_file(directory.path().append("background.js"sv), ByteString::formatted("const server = \"{}\";\n{}", server.url("127.0.0.1"sv, "/"sv), watching_extension_background));
+    write_file(directory.path().append("content.js"sv), "browser.runtime.sendMessage(\"loaded\");"sv);
+    auto extension = load_extension_for_private_windows(*app, directory, allowed);
+
+    // The tab of the default session loads last, so that what the extension would see of the others reaches it first.
+    struct Visit {
+        StringView marker;
+        WebView::SessionKey key;
+        bool is_seen { true };
+    };
+    Array visits {
+        Visit { "private"sv, WebView::PrivateSession {}, allowed },
+        Visit { "work"sv, WebView::Application::containers()[1].id },
+        Visit { "personal"sv, WebView::Application::containers()[0].id },
+        Visit { "default"sv, WebView::DefaultSession {} },
+    };
+    Vector<HeadlessTab> tabs;
+    for (auto const& visit : visits)
+        tabs.append(open_tab(theme, visit.key, server.url("127.0.0.1"sv, ByteString::formatted("/v22?marker={}", visit.marker))));
+
+    auto entry_of = [](Visit const& visit) { return MUST(String::formatted("{} {}", WebView::ExtensionCookieStores::id_of(visit.key), visit.marker)); };
+    constexpr Array channels { "requests"sv, "changed"sv, "updated"sv, "messages"sv, "created"sv, "all"sv, "tabs"sv, "downloads"sv };
+    auto saw = [&](StringView channel, String const& entry) {
+        return any_of(seen->get_array(channel)->values(), [&](JsonValue const& value) { return value.as_string() == entry; });
+    };
+    auto unexpected_entry_of = [&](StringView channel) -> Optional<String> {
+        for (auto const& entry : seen->get_array(channel)->values()) {
+            if (!any_of(visits, [&](auto const& visit) { return visit.is_seen && entry.as_string() == entry_of(visit); }))
+                return entry.as_string();
+        }
+        return {};
+    };
+    // NB: Something seen that must not be ends the wait too, so that a wrong label fails the test rather than hangs it.
+    Core::EventLoop::current().spin_until([&] {
+        if (!seen.has_value())
+            return false;
+        return any_of(channels, [&](auto channel) { return unexpected_entry_of(channel).has_value(); }) || all_of(channels, [&](auto channel) {
+            return all_of(visits, [&](auto const& visit) { return !visit.is_seen || saw(channel, entry_of(visit)); });
+        });
+    });
+
+    for (auto channel : channels) {
+        if (auto entry = unexpected_entry_of(channel); entry.has_value())
+            FAIL(ByteString::formatted("The extension saw \"{}\" through {}", *entry, channel));
+    }
+    EXPECT_EQ(seen->get_array("mislabelled"sv)->serialized(), "[]"sv);
+    EXPECT_EQ(seen->get_bool("allowed"sv), allowed);
+    EXPECT_EQ(seen->get_array("jars"sv)->size(), allowed ? 4u : 3u);
+    for (auto const& visit : visits) {
+        auto is_private = visit.key.has<WebView::PrivateSession>();
+        EXPECT_EQ(saw("jars"sv, MUST(String::formatted("{} {}", WebView::ExtensionCookieStores::id_of(visit.key), is_private))), visit.is_seen);
+    }
+    expect_logged(*seen, "privateStore"sv, allowed ? "no error"sv : "Extension disallowed access to the private cookies storeId."sv);
+    expect_logged(*seen, "privateDownload"sv, allowed ? "no error"sv : "private browsing access not allowed"sv);
+}
+
+TEST_CASE(v22_extension_that_is_not_allowed_sees_nothing_private)
+{
+    expect_extension_to_see_each_session_by_its_store(false);
+}
+
+TEST_CASE(v22_allowed_extension_sees_what_is_private_by_the_private_store)
+{
+    expect_extension_to_see_each_session_by_its_store(true);
+}
+
+constexpr auto crossing_extension_manifest = R"json({
+    "manifest_version": 2,
+    "name": "Reaches for other sessions",
+    "version": "1.0",
+    "permissions": ["contextualIdentities", "cookies", "downloads", "tabs", "<all_urls>"],
+    "background": { "scripts": ["background.js"] }
+})json"sv;
+
+// NB: The page is told by its URL which stores to name, and by which name to report.
+constexpr auto crossing_extension_page = R"js(const parameters = new URL(location).searchParams;
+const log = { page: parameters.get("page"), heard: 0, round: 0 };
+const messageOf = promise => promise.then(() => "no error", error => error.message);
+browser.contextualIdentities.onCreated.addListener(() => ++log.heard);
+const run = async () => {
+    log.unnamed = (await browser.cookies.getAll({ name: "owner" })).map(({ value, storeId }) => `${value} ${storeId}`).join();
+    log.containers = await messageOf(browser.contextualIdentities.query({}));
+    for (const name of ["container", "private"]) {
+        const storeId = parameters.get(name);
+        const url = server + name + "-from-" + log.page;
+        log[name + "Get"] = await browser.cookies.getAll({ name: "owner", storeId }).then(cookies => cookies.map(({ value }) => value).join(), error => error.message);
+        log[name + "Set"] = await messageOf(browser.cookies.set({ url, name: "set-from-" + log.page, value: "v", storeId }));
+        log[name + "Remove"] = await messageOf(browser.cookies.remove({ url, name: "none", storeId }));
+        log[name + "Download"] = await messageOf(browser.downloads.download({ url, cookieStoreId: storeId, incognito: name === "private" }));
+        log[name + "Tab"] = await messageOf(browser.tabs.create({ url, cookieStoreId: storeId }));
+        log[name + "Script"] = await messageOf(browser.contentScripts.register({ matches: ["<all_urls>"], js: [{ code: "1" }], cookieStoreId: storeId }));
+    }
+};
+run().catch(error => (log.error = error.message)).then(() => setInterval(() => {
+    ++log.round;
+    fetch(server + "report?" + encodeURIComponent(JSON.stringify(log)));
+}, 50));
+)js"sv;
+
+TEST_CASE(v22_allowed_extension_opens_no_way_between_private_windows_and_containers)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto downloads = LexicalPath { environment.directory() }.append("downloads"sv);
+    MUST(Core::Directory::create(downloads, Core::Directory::CreateDirectories::Yes));
+    MUST(Core::Environment::set("XDG_DOWNLOAD_DIR"sv, downloads.string(), Core::Environment::Overwrite::Yes));
+    auto app = TRY_OR_FAIL(environment.create_application<ExtensionTabsApplication>());
+    auto theme = load_test_theme();
+    auto work = WebView::Application::containers()[1].id;
+
+    HashMap<String, JsonObject> logs;
+    Vector<ByteString> loaded_paths;
+    Test::PageServer server { [&](StringView path) -> Test::PageResponse {
+        if (auto report = reported_log(path); report.has_value()) {
+            auto page = *report->get_string("page"sv);
+            logs.set(page, report.release_value());
+        } else {
+            loaded_paths.append(path);
+        }
+        return { .body = observed_page };
+    } };
+    auto url = server.url("127.0.0.1"sv, "/"sv);
+
+    Test::TemporaryDirectory directory { "TestContainerIsolation"sv };
+    write_file(directory.path().append("manifest.json"sv), crossing_extension_manifest);
+    write_file(directory.path().append("background.js"sv), ""sv);
+    write_file(directory.path().append("page.js"sv), ByteString::formatted("const server = \"{}\";\n{}", url, crossing_extension_page));
+    write_file(directory.path().append("page.html"sv), "<!DOCTYPE html><title>ready</title><script src=\"page.js\"></script>"sv);
+    auto extension = load_extension_for_private_windows(*app, directory, true);
+
+    struct Page {
+        StringView name;
+        WebView::SessionKey key;
+    };
+    Array pages {
+        Page { "private"sv, WebView::PrivateSession {} },
+        Page { "container"sv, work },
+        Page { "default"sv, WebView::DefaultSession {} },
+    };
+    // A web page keeps each session, and its cookie jar, there from the start.
+    Vector<HeadlessTab> tabs;
+    for (auto const& page : pages) {
+        tabs.append(open_tab(theme, page.key, url));
+        auto cookie = HTTP::Cookie::parse_cookie(url, ByteString::formatted("owner={}", page.name)).release_value();
+        tabs.last()->session().cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+    }
+    for (auto const& page : pages) {
+        auto page_url = URL::Parser::basic_parse(MUST(String::formatted("page.html?page={}&container={}&private=firefox-private", page.name, WebView::ExtensionCookieStores::id_of(work))), extension->base_url());
+        tabs.append(open_tab(theme, page.key, *page_url));
+    }
+    Core::EventLoop::current().spin_until([&] { return logs.size() == pages.size(); });
+    auto expect = [&](StringView page, StringView key, StringView expected) {
+        auto const& log = *logs.get(MUST(String::from_utf8(page)));
+        auto actual = log.get_string(key).value_or("(none)"_string);
+        if (actual != expected)
+            FAIL(ByteString::formatted("{} of the {} page is \"{}\", not \"{}\"", key, page, actual, expected));
+    };
+    for (auto const& page : pages)
+        expect(page.name, "error"sv, "(none)"sv);
+
+    // A call that names no store is for the private one in a private window, and never for a container.
+    expect("private"sv, "unnamed"sv, "private firefox-private"sv);
+    expect("container"sv, "unnamed"sv, "default firefox-default"sv);
+    expect("default"sv, "unnamed"sv, "default firefox-default"sv);
+
+    // The page of the default session, where the background page is too, reaches both, so the checks below can fail.
+    expect("default"sv, "containers"sv, "no error"sv);
+    expect("default"sv, "containerGet"sv, "container"sv);
+    expect("default"sv, "privateGet"sv, "private"sv);
+    for (auto key : { "containerSet"sv, "containerRemove"sv, "containerDownload"sv, "containerTab"sv, "containerScript"sv, "privateSet"sv, "privateRemove"sv, "privateDownload"sv, "privateScript"sv })
+        expect("default"sv, key, "no error"sv);
+    expect("default"sv, "privateTab"sv, "Illegal to set private cookieStoreId in a non-private window"sv);
+
+    auto no_containers = "Contextual identities are not available in private browsing"sv;
+    expect("private"sv, "containers"sv, "contextualIdentities is not available in private browsing"sv);
+    for (auto key : { "containerGet"sv, "containerSet"sv, "containerRemove"sv, "containerDownload"sv, "containerTab"sv })
+        expect("private"sv, key, no_containers);
+    expect("private"sv, "containerScript"sv, "Invalid cookieStoreId"sv);
+
+    auto no_private_store = "Extension disallowed access to the private cookies storeId."sv;
+    for (auto key : { "privateGet"sv, "privateSet"sv, "privateRemove"sv, "privateDownload"sv, "privateTab"sv })
+        expect("container"sv, key, no_private_store);
+    expect("container"sv, "privateScript"sv, "Invalid cookieStoreId"sv);
+
+    // What was refused also did nothing.
+    EXPECT(!loaded_paths.contains_slow("/container-from-private"sv));
+    EXPECT(!loaded_paths.contains_slow("/private-from-container"sv));
+    auto has_cookie = [&](WebView::SessionKey const& key, StringView name) {
+        return any_of(MUST(WebView::Application::session_for(key))->cookie_jar->get_all_cookies(), [&](auto const& cookie) { return cookie.name == name; });
+    };
+    EXPECT(has_cookie(work, "set-from-default"sv) && has_cookie(WebView::PrivateSession {}, "set-from-default"sv));
+    EXPECT(!has_cookie(work, "set-from-private"sv));
+    EXPECT(!has_cookie(WebView::PrivateSession {}, "set-from-container"sv));
+
+    // V10: The pages outside private windows hear of a new container, and by the time that the private one told twice
+    // more, it would have heard as well.
+    TRY_OR_FAIL(WebView::Application::create_container("New"_string, WebView::ContainerColor::Red, WebView::ContainerIcon::Pet, false));
+    auto number = [&](StringView page, StringView key) { return *logs.get(MUST(String::from_utf8(page)))->get_integer<u32>(key); };
+    Core::EventLoop::current().spin_until([&] { return number("default"sv, "heard"sv) == 1 && number("container"sv, "heard"sv) == 1; });
+    auto round = number("private"sv, "round"sv);
+    Core::EventLoop::current().spin_until([&] { return number("private"sv, "round"sv) >= round + 2; });
+    EXPECT_EQ(number("private"sv, "heard"sv), 0u);
 }
 
 TEST_CASE(v5_container_popup_passes_session_verify)
