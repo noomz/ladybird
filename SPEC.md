@@ -102,7 +102,8 @@ This is a Ladybird fork with containers for each tab. A container is a named, co
   - In `cookies.*`, `storeId` picks the cookie jar, and a missing one means the default store. `getAllCookieStores` returns the stores of open tabs with their tab IDs. `onChanged` covers every store that is not private.
   - `tabs.Tab.cookieStoreId` is the real store. `tabs.query` filters by it (a string or a list). `tabs.create` and `windows.create` open in it, and require the `cookies` permission for this. `tabs.duplicate` keeps the store.
   - In `contentScripts.register` and `userScripts.register`, `cookieStoreId` (a string or a list) limits the script to those stores. An unknown store gives an error. webRequest details and `sessions.getRecentlyClosed` tabs carry `cookieStoreId`. The extension popup of a container tab runs in the default session, as the background page does.
-  - `cookieStoreId` for `downloads.download` and the site association API are T56. Until then, naming a store for a download gives an error and is never ignored.
+  - `downloads.download` takes `cookieStoreId`, which requires the `cookies` permission. An unknown store gives an error and is never ignored. The download then belongs to that session (V21). A DownloadItem carries `cookieStoreId`, and `downloads.search` and `erase` filter by it.
+  - The site association API of `contextualIdentities` has setSiteAssociation, removeSiteAssociation, getSiteAssociation, querySiteAssociations and onSiteAssociationChanged. A SiteAssociation is `{ site, cookieStoreId, includeSubdomains }`. `site` is a host without port, path or wildcard, in lowercase ASCII. V35 has the rules.
 
 ## §V invariants
 
@@ -274,6 +275,17 @@ V34: A temporary container is removed, with its data, once it is unused. [test: 
 - Removal follows V9 and closes no tab. If a view of the container exists, nothing is removed. In shared-profile mode nothing is removed or marked, because another browser may have tabs of the container. The next exclusive start removes it. As for V9, an exclusive browser cannot tell that a headless or WebDriver browser uses the same profile at that time.
 - The last tab of the container cannot be reopened with Reopen Closed Tab (V18). An ordinary container is never removed by this rule. With a read-only registry (V14), no temporary container can be created.
 
+V35: Extensions read and change assignments as site associations, one for each host (I.ext). [test: v35_*]
+- **Mapping.** An association comes from the rules of a host that have no path and no port. An exact rule gives `includeSubdomains` false. A wildcard `*.<host>` gives true, because it covers the host too (V12). If both rules exist and lead to the same container, they are one association with true. If they lead to different containers, both are listed.
+- **Path and port rules.** An association cannot express them. The API never lists, reports, changes or removes them.
+- **Set.** With `includeSubdomains` true, only the wildcard rule of the host remains, and with false only the exact one. If it is omitted, an existing association keeps its value and a new one gets false. If the two rules lead to different containers, only the exact one changes. All of this is one change to the registry (V14).
+- **Asking first.** A rule that the call adds or moves to another container has never_ask set, because the API promises that the site loads there. A rule that already leads to that container keeps its never_ask. If nothing changes, there is no write and no event.
+- **Remove.** Both rules of the host go. If there is none, the call succeeds and changes nothing.
+- **Get.** It returns the association that a load of the host follows by V12, without path and port rules, or null. `site` is then the host of the winning rule, which may be a parent domain.
+- **Errors.** A `site` with a port, path, wildcard, user or brackets is invalid. `includeSubdomains` is refused for an IP address and a public suffix. An unknown store and a read-only registry give an error.
+- **Event.** onSiteAssociationChanged fires once for each host whose associations changed, whoever changed them. It carries the association, or only `site` if there is none left. If the exact and the wildcard rule lead to different containers, it carries the exact one. A change to never_ask alone fires nothing. When a container is removed, these events come before onRemoved.
+- **Difference from Firefox.** An association covers only the default ports of http and https (V12). Firefox ignores the port.
+
 ## §T tasks
 
 ### P0 baseline
@@ -370,7 +382,7 @@ T49|x|Temporary containers, deleted automatically when their last tab closes. Te
 T50|x|Wildcard and subdomain assignments per V12 (asked for in #6048): parse and match host_key, add in about:containers, name the covering rule in the URL-bar item. Test|V12,V14,I.site-assignment,I.webui,I.ui-qt
 T51|-|Sync containers and assignments. Dropped: there is no account system|-
 T54|x|Path prefix assignments per V12, after T50: `path` in model and JSON, match, set and remove by (host_key, path) over IPC, add in about:containers, name the covering rule in the URL-bar item. Test|V12,V14,I.site-assignment,I.hub-ipc,I.webui,I.ui-qt
-T56|.|Extensions, the rest of I.ext: `cookieStoreId` for `downloads.download`, and the site association API (setSiteAssociation, removeSiteAssociation, getSiteAssociation, querySiteAssociations, onSiteAssociationChanged). Test|I.ext,V12,V21,V22
+T56|.|Extensions, the rest of I.ext: `cookieStoreId` for `downloads.download`, and the site association API (setSiteAssociation, removeSiteAssociation, getSiteAssociation, querySiteAssociations, onSiteAssociationChanged). Test|I.ext,V12,V14,V21,V22,V26,V35
 
 ## §B bugs
 
