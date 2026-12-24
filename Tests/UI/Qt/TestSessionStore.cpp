@@ -3011,12 +3011,75 @@ TEST_CASE(v18_missing_container_tab_is_dropped_from_closed_and_recovery_units)
 }
 
 // What a page kept with its history entries is page state, which a container that was cleared does not get back.
-TEST_CASE(dropping_the_page_state_of_a_container_keeps_the_urls_of_its_tabs)
+static SessionHistorySnapshot make_snapshot_with_page_state()
+{
+    auto number = 0;
+    auto add_page_state = [&](Web::HTML::SessionHistoryEntryDescriptor& entry) {
+        ++number;
+        entry.navigation_api_key = Utf16String::formatted("key-{}", number);
+        entry.navigation_api_id = Utf16String::formatted("id-{}", number);
+        entry.scroll_restoration_mode = Web::HTML::ScrollRestorationMode::Manual;
+        entry.scroll_position_data.viewport_scroll_position = Web::CSSPixelPoint { 3, 400 };
+        entry.document_state.navigable_target_name = "user-123"_utf16;
+    };
+    auto snapshot = make_snapshot({ "https://a.example/"sv, "https://b.example/"sv });
+    for (auto& entry : snapshot.entries)
+        add_page_state(entry);
+
+    Web::HTML::SessionHistoryNestedHistoryDescriptor frame;
+    frame.id = { 3, 1 };
+    frame.entries.append(make_entry(1, "about:srcdoc"sv, 9, 0x11));
+    frame.entries[0].document_state.resource = "<p>user-123</p>"_utf16;
+    add_page_state(frame.entries[0]);
+    snapshot.entries[1].document_state.nested_histories.append(move(frame));
+    return snapshot;
+}
+
+static bool has_page_state(Vector<Web::HTML::SessionHistoryEntryDescriptor> const& entries)
+{
+    return any_of(entries, [&](auto const& entry) {
+        auto const* srcdoc = entry.document_state.resource.template get_pointer<Utf16String>();
+        return entry.classic_history_api_state.data != Web::HTML::storage_serialization_record_for_null().data
+            || entry.navigation_api_state.data != Web::HTML::storage_serialization_record_for_undefined().data
+            || entry.navigation_api_key.to_utf8().starts_with_bytes("key-"sv)
+            || entry.navigation_api_id.to_utf8().starts_with_bytes("id-"sv)
+            || entry.scroll_restoration_mode != Web::HTML::ScrollRestorationMode::Auto
+            || entry.scroll_position_data.viewport_scroll_position.has_value()
+            || !entry.document_state.navigable_target_name.is_empty()
+            || (srcdoc && !srcdoc->is_empty())
+            || any_of(entry.document_state.nested_histories, [](auto const& nested) { return has_page_state(nested.entries); });
+    });
+}
+
+// Every part of the page state by itself, so that none hides behind another.
+static bool has_all_page_state(Vector<Web::HTML::SessionHistoryEntryDescriptor> const& entries)
+{
+    return all_of(entries, [&](auto const& entry) {
+        return entry.classic_history_api_state.data != Web::HTML::storage_serialization_record_for_null().data
+            && entry.navigation_api_state.data != Web::HTML::storage_serialization_record_for_undefined().data
+            && entry.navigation_api_key.to_utf8().starts_with_bytes("key-"sv)
+            && entry.navigation_api_id.to_utf8().starts_with_bytes("id-"sv)
+            && entry.scroll_restoration_mode == Web::HTML::ScrollRestorationMode::Manual
+            && entry.scroll_position_data.viewport_scroll_position.has_value()
+            && !entry.document_state.navigable_target_name.is_empty()
+            && all_of(entry.document_state.nested_histories, [](auto const& nested) { return has_all_page_state(nested.entries); });
+    });
+}
+
+static void collect_keys_and_ids(Vector<Web::HTML::SessionHistoryEntryDescriptor> const& entries, Vector<Utf16String>& keys_and_ids)
+{
+    for (auto const& entry : entries) {
+        keys_and_ids.append(entry.navigation_api_key);
+        keys_and_ids.append(entry.navigation_api_id);
+        for (auto const& nested : entry.document_state.nested_histories)
+            collect_keys_and_ids(nested.entries, keys_and_ids);
+    }
+}
+
+TEST_CASE(v15_dropping_the_page_state_of_a_container_keeps_the_urls_of_its_tabs)
 {
     auto cleared = ContainerId::generate();
     auto kept = ContainerId::generate();
-    auto no_classic_state = Web::HTML::storage_serialization_record_for_null().data;
-    auto no_navigation_state = Web::HTML::storage_serialization_record_for_undefined().data;
 
     for (auto persists : { true, false }) {
         auto database = create_session_database();
@@ -3024,7 +3087,7 @@ TEST_CASE(dropping_the_page_state_of_a_container_keeps_the_urls_of_its_tabs)
         auto window = TRY_OR_FAIL(store->window_opened());
         auto open_tab_in = [&](Optional<ContainerId> container_id) {
             auto tab = MUST(store->tab_opened({ .window_id = window, .initial_url = parse_url("about:blank"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = move(container_id) }));
-            store->update_tab_state({ .tab_id = tab, .history = make_snapshot({ "https://a.example/"sv, "https://b.example/"sv }), .url = parse_url("https://b.example/"sv) });
+            store->update_tab_state({ .tab_id = tab, .history = make_snapshot_with_page_state(), .url = parse_url("https://b.example/"sv) });
             return tab;
         };
         auto closed_tab = open_tab_in(cleared);
@@ -3038,20 +3101,52 @@ TEST_CASE(dropping_the_page_state_of_a_container_keeps_the_urls_of_its_tabs)
         TRY_OR_FAIL(store->drop_page_state_of(cleared));
         store->flush_dirty_state();
 
-        auto has_page_state = [&](Optional<SessionHistorySnapshot> const& history) {
+        // NB: A history that the loader refuses does not load at all, so one that loads is still valid.
+        auto keeps_its_urls = [&](Optional<SessionHistorySnapshot> const& history) {
             VERIFY(history.has_value());
             EXPECT_EQ(history->entries.size(), 2uz);
+            EXPECT_EQ(history->entries[0].url.serialize(), "https://a.example/"sv);
             EXPECT_EQ(history->entries[1].url.serialize(), "https://b.example/"sv);
-            return any_of(history->entries, [&](auto const& entry) {
-                return entry.classic_history_api_state.data != no_classic_state || entry.navigation_api_state.data != no_navigation_state;
-            });
+            auto const& frames = history->entries[1].document_state.nested_histories;
+            VERIFY(frames.size() == 1 && frames[0].entries.size() == 1);
+            EXPECT_EQ(frames[0].entries[0].url.serialize(), "about:srcdoc"sv);
+            EXPECT(frames[0].entries[0].document_state.resource.has<Utf16String>());
         };
-        EXPECT(!has_page_state(store->load_tab_history(flushed_tab)));
-        EXPECT(!has_page_state(store->load_tab_history(tab_that_waits_to_be_flushed)));
-        EXPECT(has_page_state(store->load_tab_history(tab_of_other_container)));
-        EXPECT(has_page_state(store->load_tab_history(tab_of_no_container)));
+        auto has_none_of_the_page_state = [&](Optional<SessionHistorySnapshot> const& history) {
+            keeps_its_urls(history);
+            Vector<Utf16String> keys_and_ids;
+            collect_keys_and_ids(history->entries, keys_and_ids);
+            HashTable<Utf16String> distinct;
+            for (auto const& key_or_id : keys_and_ids) {
+                EXPECT(!key_or_id.is_empty());
+                distinct.set(key_or_id);
+            }
+            EXPECT_EQ(distinct.size(), keys_and_ids.size());
+            return !has_page_state(history->entries);
+        };
+        auto has_all_of_the_page_state = [&](Optional<SessionHistorySnapshot> const& history) {
+            keeps_its_urls(history);
+            return has_all_page_state(history->entries);
+        };
+        EXPECT(has_none_of_the_page_state(store->load_tab_history(flushed_tab)));
+        EXPECT(has_none_of_the_page_state(store->load_tab_history(tab_that_waits_to_be_flushed)));
+        EXPECT(has_all_of_the_page_state(store->load_tab_history(tab_of_other_container)));
+        EXPECT(has_all_of_the_page_state(store->load_tab_history(tab_of_no_container)));
+
+        if (persists) {
+            auto count_entries = [&](ContainerId const& container_id, StringView condition) {
+                return select_i64(*database, MUST(String::formatted("SELECT COUNT(*) FROM SessionEntries INNER JOIN SessionHistories ON SessionEntries.history_id = SessionHistories.id INNER JOIN SessionTabs ON SessionHistories.tab_id = SessionTabs.id WHERE SessionTabs.container_id = '{}' AND ({});", container_id, condition)));
+            };
+            auto const page_state = "navigable_target_name != '' OR resource_string != '' OR scroll_x_raw IS NOT NULL OR scroll_y_raw IS NOT NULL OR navigation_api_key LIKE 'key-%' OR navigation_api_id LIKE 'id-%' OR length(classic_state) = 1 OR length(navigation_state) = 1"sv;
+            // NB: Three tabs of three entries each, of which one is a srcdoc document.
+            EXPECT_EQ(count_entries(cleared, "1"sv), 9);
+            EXPECT_EQ(count_entries(cleared, "resource_string = ''"sv), 3);
+            EXPECT_EQ(count_entries(cleared, page_state), 0);
+            EXPECT_EQ(count_entries(kept, page_state), 3);
+        }
+
         auto unit = TRY_OR_FAIL(store->take_most_recently_closed());
         VERIFY(unit.has_value());
-        EXPECT(!has_page_state(unit->tabs[0].history));
+        EXPECT(has_none_of_the_page_state(unit->tabs[0].history));
     }
 }

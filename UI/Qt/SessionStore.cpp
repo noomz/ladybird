@@ -9,6 +9,7 @@
 #include <AK/Checked.h>
 #include <AK/NumericLimits.h>
 #include <AK/QuickSort.h>
+#include <AK/Random.h>
 #include <LibCore/Timer.h>
 #include <LibDatabase/ResultRow.h>
 #include <LibURL/InternalURLs.h>
@@ -421,7 +422,24 @@ ErrorOr<SessionStore::PersistedStorage> SessionStore::PersistedStorage::create(D
     statements.delete_empty_sessions = TRY(database.prepare_statement("DELETE FROM Sessions WHERE NOT EXISTS (SELECT 1 FROM SessionTabs WHERE session_id = Sessions.id);"sv));
     statements.select_lifecycle = TRY(database.prepare_statement("SELECT clean_exit, consecutive_unclean_exits, restart FROM SessionLifecycle WHERE id = 1;"sv));
     statements.write_lifecycle = TRY(database.prepare_statement("INSERT INTO SessionLifecycle (id, clean_exit, consecutive_unclean_exits, restart) VALUES (1, :clean_exit, :consecutive_unclean_exits, :restart) ON CONFLICT (id) DO UPDATE SET clean_exit = excluded.clean_exit, consecutive_unclean_exits = excluded.consecutive_unclean_exits, restart = excluded.restart;"sv));
-    statements.drop_page_state_of_container = TRY(database.prepare_statement("UPDATE SessionEntries SET classic_state = :classic_state, navigation_state = :navigation_state WHERE history_id IN (SELECT SessionHistories.id FROM SessionHistories INNER JOIN SessionTabs ON SessionHistories.tab_id = SessionTabs.id WHERE SessionTabs.container_id = :container_id);"sv));
+    // NB: Each entry gets a key and an ID of its own, as SQLite calls the random functions once for each row. Entries
+    //     that share a document state get the same name and resource, as the loader expects.
+    statements.drop_page_state_of_container = TRY(database.prepare_statement(R"#(
+        UPDATE SessionEntries SET
+            classic_state = :classic_state,
+            navigation_state = :navigation_state,
+            navigation_api_key = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + abs(random() % 4), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
+            navigation_api_id = lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + abs(random() % 4), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6))),
+            scroll_restoration_mode = :scroll_restoration_mode,
+            scroll_x_raw = NULL,
+            scroll_y_raw = NULL,
+            resource_string = CASE WHEN resource_string IS NULL THEN NULL ELSE '' END,
+            navigable_target_name = ''
+        WHERE history_id IN (
+            SELECT SessionHistories.id FROM SessionHistories
+            INNER JOIN SessionTabs ON SessionHistories.tab_id = SessionTabs.id
+            WHERE SessionTabs.container_id = :container_id);
+    )#"sv));
     statements.snapshot_statements = TRY(prepare_session_history_snapshot_statements(database));
 
     return PersistedStorage { database, move(statements) };
@@ -664,11 +682,32 @@ void SessionStore::TransientStorage::mark_window_metadata_clean(SessionWindowId 
     window->value.metadata_dirty = false;
 }
 
+// What a page or a site could recognize the user by goes: what the page stored with the entry, what the Navigation API
+// calls the entry, where the page was scrolled to and whether it restores that itself, the name of its window, and the
+// text of a srcdoc document or the body of a form that was posted. What stays is what the browser needs to load the
+// URL again, and none of it is the page's to read: the document states and how the entries share them, the origins, the
+// referrer, the policies, and the fragment directive, which is a part of the URL.
+static Utf16String generate_navigation_api_uuid()
+{
+    auto uuid = generate_random_uuid();
+    return Utf16String::from_ascii_without_validation(uuid.bytes());
+}
+
 static void drop_page_state(Vector<Web::HTML::SessionHistoryEntryDescriptor>& entries)
 {
     for (auto& entry : entries) {
         entry.classic_history_api_state = Web::HTML::storage_serialization_record_for_null();
         entry.navigation_api_state = Web::HTML::storage_serialization_record_for_undefined();
+        // NB: The loader tells the entries of a document apart by their IDs, so each gets a new one.
+        entry.navigation_api_key = generate_navigation_api_uuid();
+        entry.navigation_api_id = generate_navigation_api_uuid();
+        entry.scroll_restoration_mode = Web::HTML::ScrollRestorationMode::Auto;
+        entry.scroll_position_data = {};
+        entry.document_state.navigable_target_name = {};
+        // NB: A srcdoc document stays one, as its URL says that it is.
+        entry.document_state.resource = entry.document_state.resource.visit(
+            [](Utf16String const&) -> Web::HTML::DocumentResource { return Utf16String {}; },
+            [](auto const&) -> Web::HTML::DocumentResource { return Empty {}; });
         for (auto& nested_history : entry.document_state.nested_histories)
             drop_page_state(nested_history.entries);
     }
@@ -1002,6 +1041,7 @@ ErrorOr<void> SessionStore::PersistedStorage::drop_page_state_of(WebView::Contai
     return database->try_execute_bound_statement(statements.drop_page_state_of_container, [&](auto& bind) -> ErrorOr<void> {
         TRY(bind("classic_state"sv, classic_state.data.bytes()));
         TRY(bind("navigation_state"sv, navigation_state.data.bytes()));
+        TRY(bind("scroll_restoration_mode"sv, encode_scroll_restoration_mode(Web::HTML::ScrollRestorationMode::Auto)));
         return bind("container_id"sv, container_id.to_string());
     });
 }
