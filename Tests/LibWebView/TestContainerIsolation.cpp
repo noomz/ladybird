@@ -1674,6 +1674,51 @@ TEST_CASE(v22_allowed_extension_opens_no_way_between_private_windows_and_contain
     EXPECT_EQ(number("private"sv, "heard"sv), 0u);
 }
 
+TEST_CASE(v22_extension_page_in_a_container_signs_in_with_the_default_session)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExtensionTabsApplication>());
+    auto extension = TRY_OR_FAIL(app->load_extension(TRY_OR_FAIL(FileSystem::real_path("../LibWeb/Extensions/identity"sv))));
+
+    // The cookies of each sign-in that the server saw, as "<path> <cookies>".
+    Vector<ByteString> requests;
+    Test::PageServer server { [&](StringView path, StringView request_head) {
+        ByteString cookies;
+        for (auto line : request_head.split_view("\r\n"sv)) {
+            if (line.starts_with("Cookie: "sv, CaseSensitivity::CaseInsensitive))
+                cookies = line.substring_view("Cookie: "sv.length());
+        }
+        if (path.starts_with("/sign-in"sv))
+            requests.append(ByteString::formatted("{} {}", path, cookies));
+        return Test::PageResponse { .body = "<!DOCTYPE html><title>ready</title>"sv };
+    } };
+    auto url = server.url("127.0.0.1"sv, "/"sv);
+    WebView::SessionKey const container { WebView::Application::containers()[0].id };
+    auto set_cookie = [&](WebView::SessionKey const& key, StringView cookie_string) {
+        auto cookie = HTTP::Cookie::parse_cookie(url, cookie_string).release_value();
+        MUST(WebView::Application::session_for(key))->cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+    };
+    set_cookie(container, "owner=container"sv);
+    set_cookie(WebView::DefaultSession {}, "owner=default"sv);
+
+    auto options_url = extension->options_url().value();
+    auto tab = WebView::HeadlessWebView::create(load_test_theme(), { 800, 600 }, container);
+    auto loaded = false;
+    tab->on_load_finish = [&](auto const& loaded_url) { loaded |= loaded_url == options_url; };
+    tab->load_from_browser_ui(options_url);
+    Core::EventLoop::current().spin_until([&] { return loaded; });
+    tab->run_javascript(MUST(String::formatted(R"js(
+        const signIn = (path, interactive) => browser.identity.launchWebAuthFlow({{ url: "{}" + path, interactive }}).catch(() => {{}});
+        signIn("sign-in-silent", false).then(() => signIn("sign-in-interactive", true));
+    )js",
+        url)));
+    Core::EventLoop::current().spin_until([&] { return requests.size() == 2; });
+
+    // Like any other call that names no store, it reaches no container.
+    EXPECT_EQ(requests, (Vector<ByteString> { "/sign-in-silent owner=default"sv, "/sign-in-interactive owner=default"sv }));
+    EXPECT_EQ(app->store_ids_of_opened_tabs(), Vector<String> { "firefox-default"_string });
+}
+
 TEST_CASE(v5_container_popup_passes_session_verify)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
