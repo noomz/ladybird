@@ -970,16 +970,18 @@ void Application::initialize_extensions(ProfileOwnership ownership)
     // NB: Site data that no extension's UUID owns is what a browser that stopped, or a store that failed, left of a
     //     forgotten UUID. Only the browser that owns the profile has its stores on disk to look in.
     if (ownership == ProfileOwnership::Owner) {
-        auto [first, end] = ExtensionRegistry::storage_key_range();
+        m_container_sessions->load_sessions_with_data();
+        auto range = ExtensionRegistry::storage_key_range();
         Vector<String> storage_keys;
-        auto& session = *m_default_session;
-        storage_keys.extend(session.storage_jar->storage_keys_in_range(first, end));
-        if (session.file_system_store)
-            storage_keys.extend(session.file_system_store->storage_keys_in_range(first, end));
-        if (session.indexed_db_store)
-            storage_keys.extend(session.indexed_db_store->storage_keys_in_range(first, end));
-        if (session.service_worker_store)
-            storage_keys.extend(session.service_worker_store->storage_keys_in_range(first, end));
+        for_each_live_session([&](BrowsingSession& session) {
+            storage_keys.extend(session.storage_jar->storage_keys_in_range(range.first, range.end));
+            if (session.file_system_store)
+                storage_keys.extend(session.file_system_store->storage_keys_in_range(range.first, range.end));
+            if (session.indexed_db_store)
+                storage_keys.extend(session.indexed_db_store->storage_keys_in_range(range.first, range.end));
+            if (session.service_worker_store)
+                storage_keys.extend(session.service_worker_store->storage_keys_in_range(range.first, range.end));
+        });
         m_extension_registry->find_orphaned_origins(storage_keys);
     }
     clear_site_data_of_forgotten_extensions();
@@ -1650,7 +1652,13 @@ void Application::remove_installed_extension(StringView id)
 //     stays in a page of another origin loses its connections as on any clearing of site data.
 void Application::clear_site_data_of_forgotten_extensions()
 {
-    for (auto const& origin_string : m_extension_registry->take_forgotten_origins()) {
+    auto forgotten_origins = m_extension_registry->take_forgotten_origins();
+    if (forgotten_origins.is_empty())
+        return;
+    // NB: A page in a container can have shown the extension in an earlier run, without any tab of it in this one.
+    m_container_sessions->load_sessions_with_data();
+
+    for (auto const& origin_string : forgotten_origins) {
         auto url = URL::Parser::basic_parse(origin_string);
         if (!url.has_value())
             continue;

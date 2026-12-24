@@ -692,6 +692,11 @@ void RequestServerManager::clear_cache_of_site(BrowsingSession& session, Utf16St
     if (!uses_site_request_servers() || !session.cache_directory.has_value())
         return;
 
+    // NB: Naming the cache of a site stores a key, which a session that never cached anything is not to get for this.
+    auto root = cache_root(session);
+    if (!m_site_cache_keys.contains(root) && !FileSystem::is_directory(sites_directory(root)))
+        return;
+
     auto path = cache_path_for_site(session, site);
     if (!is_live_cache_path(path)) {
         auto result = FileSystem::remove(path, FileSystem::RecursionMode::Allowed);

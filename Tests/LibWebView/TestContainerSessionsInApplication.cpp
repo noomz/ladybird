@@ -27,6 +27,7 @@
 #include <LibWebView/ContainerRegistry.h>
 #include <LibWebView/ContainerSessions.h>
 #include <LibWebView/CookieJar.h>
+#include <LibWebView/Extension.h>
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/IndexedDBStore.h>
@@ -514,6 +515,69 @@ private:
     }
 };
 
+// Leaves the containers as an earlier run of the browser would, with a site in the first one, and in the second one a
+// directory without any data of the site, which no session of the application has loaded.
+void leave_data_in_dormant_containers(WebView::Profile const& profile, URL::Origin const& origin)
+{
+    WebView::ContainerSessions earlier_run {
+        WebView::ContainerRegistry::load(profile.paths().config),
+        profile.paths().data,
+        { .disable_sql_database = WebView::DisableSQLDatabase::No, .might_share_profile = true, .previous_session_cookies = WebView::CookieJar::PreviousSessionCookies::Discard },
+    };
+    auto containers = earlier_run.registry().containers();
+    auto session = MUST(earlier_run.session_for(containers[0].id));
+    session->storage_jar->set_item(WebView::StorageEndpointType::LocalStorage, origin.serialize(), "marker"_utf16, "set"_utf16);
+    (void)MUST(earlier_run.session_for(containers[1].id));
+}
+
+// Whether the first container still has the data that leave_data_in_dormant_containers() left. The others are to have
+// gained nothing on disk.
+bool dormant_container_has_data(WebView::Profile const& profile, URL::Origin const& origin)
+{
+    auto const& data = profile.paths().data;
+    auto containers = WebView::Application::containers();
+    EXPECT(!FileSystem::exists(LexicalPath::join(WebView::ContainerSessions::container_directory(data, containers[1].id), "Cache"sv).string()));
+    EXPECT(!FileSystem::exists(WebView::ContainerSessions::container_directory(data, containers[2].id)));
+    auto session = MUST(WebView::Application::session_for(containers[0].id));
+    return session->storage_jar->get_item(WebView::StorageEndpointType::LocalStorage, origin.serialize(), "marker"_utf16).has_value();
+}
+
+constexpr auto forgotten_extension_url = "moz-extension://6f0c1c9e-6d0a-4c55-9c4f-0f6e5f6d7a11/"sv;
+
+// A browser that owns its profile, where an extension that is gone left data in a container before the start.
+class ProfileOwnerTestApplication : public Test::HeadlessApplication {
+    WEB_VIEW_APPLICATION(ProfileOwnerTestApplication)
+
+public:
+    explicit ProfileOwnerTestApplication(Optional<ByteString> ladybird_binary_path)
+        : Test::HeadlessApplication(move(ladybird_binary_path))
+    {
+    }
+
+private:
+    virtual bool should_coordinate_browser_process() const override { return true; }
+
+    virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions&, WebView::WebContentOptions& web_content_options) override
+    {
+        browser_options.headless_mode.clear();
+        browser_options.disable_sql_database = WebView::DisableSQLDatabase::No;
+        web_content_options.is_test_mode = WebView::IsTestMode::Yes;
+    }
+
+    // NB: This runs once the profile and its containers are there, and before the extensions are looked at.
+    virtual void create_platform_actions() override
+    {
+        // NB: Without the list of UUIDs, no data is taken for that of an extension that is gone.
+        auto extensions_directory = LexicalPath::join(profile().paths().data, "Extensions"sv).string();
+        MUST(Core::Directory::create(extensions_directory, Core::Directory::CreateDirectories::Yes));
+        auto uuids = MUST(Core::File::open(LexicalPath::join(extensions_directory, "ExtensionUUIDs.json"sv).string(), Core::File::OpenMode::Write));
+        MUST(uuids->write_until_depleted("{}"sv));
+
+        for (auto url : { forgotten_extension_url, "https://site.example.test/"sv })
+            leave_data_in_dormant_containers(profile(), URL::Parser::basic_parse(url)->origin());
+    }
+};
+
 ErrorOr<WebView::ClearContainerDataResult> clear_container_data(WebView::Application& app, WebView::ContainerId const& id)
 {
     Optional<WebView::ClearContainerDataResult> result;
@@ -563,6 +627,28 @@ Vector<StringView> data_left_in(WebView::BrowsingSession& session)
     return kinds;
 }
 
+}
+
+TEST_CASE(v19_removed_extension_leaves_no_data_in_dormant_containers)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+    auto directory = TRY_OR_FAIL(FileSystem::real_path("../LibWeb/Extensions/action"sv));
+    auto extension = MUST(app->load_extension(directory));
+    auto origin = extension->base_url().origin();
+    leave_data_in_dormant_containers(app->profile(), origin);
+
+    (void)MUST(app->forget_extension_and_load_again_for_testing(extension->id()));
+    EXPECT(!dormant_container_has_data(app->profile(), origin));
+}
+
+TEST_CASE(v19_start_clears_what_a_forgotten_extension_left_in_dormant_containers)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ProfileOwnerTestApplication>());
+    EXPECT(!dormant_container_has_data(app->profile(), URL::Parser::basic_parse(forgotten_extension_url)->origin()));
+    // The data of a site stays.
+    EXPECT(dormant_container_has_data(app->profile(), URL::Parser::basic_parse("https://site.example.test/"sv)->origin()));
 }
 
 TEST_CASE(v9_v15_container_page_closes_only_the_confirmed_tabs)
