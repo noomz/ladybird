@@ -133,7 +133,7 @@ V8: A ContainerId is generated once and is stable across restarts. The ID of a d
 
 V9: Removing a container follows a fixed order and is idempotent. [test: v9_*, v9_malformed_registry_never_sweeps]
 - The steps have this order:
-  1. The UI closes the tabs of the container, loaded or not. The confirmation counts the unloaded ones too. If one stays open, removal gives an error and does not mark the container.
+  1. The UI closes the tabs of the container, loaded or not. The confirmation counts the unloaded ones too. Whatever may stop the removal, such as a running download that the user wants to keep, is asked before any tab closes. If one stays open, removal gives an error and does not mark the container.
   2. Add the ID to `pending_delete` and persist it, under the V14 lock.
   3. End the session workers that have no owners, service workers included.
   4. Wait, for a bounded time, until every WebContent process of the session has exited.
@@ -172,7 +172,11 @@ V14: Every change to Containers.json takes `Containers.json.lock`, reads the fil
 
 V15: `clear_container_data(id)` wipes the data of a container and keeps its entry and assignments. [test: v15_*]
 - An ID that is unknown or in `pending_delete` gives an error. An open view (tab) of the container gives an error and nothing is cleared. The UI closes the tabs first, loaded or not (T25, T35). An unloaded tab keeps its sessionStorage in the browser, so it must not survive the clear.
-- Writers are terminated first. Nothing that a closing page still writes reaches the cleared stores. Session workers without owners are removed. The RequestServers of the session clear their own disk cache and are then retired.
+- Writers are terminated first. Nothing that a closing page still writes reaches the cleared stores.
+- A clear is reported as done only if it is complete. It checks for views again right before the wipe. If a process of the container does not end in time, a tab of it opened meanwhile, or its disk cache could not be deleted, the clear gives an error that the UI shows, and the user can try again. No wait is without a limit.
+- The ID is in `pending_clear` from before the first tab closes until the clear has ended, whichever way. If the browser quits or crashes in between, the next exclusive start finishes it.
+- Only one clear or removal of a container runs at a time. A second one gives an error.
+- A tab of the container can still be reopened after the clear, but only with its URLs. Page state (`history.state`, the state of the Navigation API, form data and sessionStorage) is dropped, also for tabs that were closed before the clear. Session workers without owners are removed. The RequestServers of the session clear their own disk cache and are then retired.
 - The wipe is in place, and the session object is kept (V5 identity, never a second session for one ID). It covers cookies, localStorage, IndexedDB, OPFS, service worker registrations, Cache API, HSTS, permission decisions with Permissions.json, certificate exceptions and rejections, HTTP credentials, and the dormant disk cache directories of the session.
 - For a dormant container whose directory exists, load the session and wipe it, as in V19. If there is no directory and no live session, do nothing and create no directory.
 - In shared-profile mode, add the ID to `pending_clear` under the V14 lock and do not wipe now. The result is Deferred, and the UI says so. The next exclusive start finishes the work before any container session loads. Under the lock, it reads the file again, deletes `<data>/Containers/<id>/` for each ID that is in `pending_clear` and in `containers` but not in `pending_delete`, empties `pending_clear` and persists. If the registry is malformed, it does none of this, as for the V9 sweep.
@@ -187,7 +191,7 @@ V18: A restored container tab reopens in the same container. Its load then follo
 
 V19: Code that loops over "default and private" sessions must iterate over all live sessions, containers included. [test: v19_container_session_follows_global_permission_defaults, v19_clear_browsing_data_reaches_container_sessions, v19_permission_expiry_runs_in_container_sessions]
 - This covers the site-data part of `clear_browsing_data`, the site clear for forgotten extensions (`clear_site_data_of_forgotten_extensions` and `clear_cache_of_site` per session), and permission expiry (the schedule and `run_expiry`).
-- The site clear for a removed extension, also the one at startup, covers dormant containers in the same way as the next rule.
+- The site clear for a removed extension, also the one at startup, covers dormant containers in the same way as the next rule. The startup scan loads a dormant container only if there is a removed extension whose data may be left, so an ordinary start loads none.
 - The site data of `clear_browsing_data` and the size estimate (`estimate_browsing_data_size_accessed_since`) also cover dormant containers. If an ID is in `containers` and not in `pending_delete`, and `<data>/Containers/<id>/` exists, load its session. Never create the directory. RequestServerManager `clear_cache` already reaches the caches of dormant containers in the same way.
 - The size estimate does not include the private session (unchanged).
 - Global permission defaults (`update_permission_defaults`, which calls `set_global_default`) and the OS denial of geolocation (`set_os_denies_geolocation`) apply to every live container session, at creation and on each change. The private session follows the default through its ordinary link (unchanged).
