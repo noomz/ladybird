@@ -397,6 +397,7 @@ T56|x|Extensions, the rest of I.ext: `cookieStoreId` for `downloads.download`, a
 T57|.|Process manager: keep the rows of one site apart by session, and name the container. Test|V7,V25,I.ui-qt
 T58|.|The startup scan for removed extensions loads a dormant container only if data of a removed extension may be left. This needs a persisted mark. Test that an ordinary start loads none|V19
 T59|.|Two browsers on one profile: a clear that fails must not take back the `pending_clear` mark that the other browser relies on. Test|V15,V14
+T60|.|A containers file that becomes unreadable during a run: a clear of a container whose session is first loaded after that, and Clear Browsing Data, give an error for the data on disk that they do not reach. Clear Browsing Data also covers stored tabs that wait for their containers (V18). Test|V14,V15,V19
 
 ## §B bugs
 
