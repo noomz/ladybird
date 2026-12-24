@@ -772,10 +772,10 @@ public:
 
     Function<void(WebView::HeadlessWebView&)> on_tab_opened;
 
-    virtual CloseViews close_views_in_ui(bool) override
+    virtual CloseTabs close_tabs_in_ui(bool) override
     {
-        return [this](Vector<u64> ids, Function<void()> done) {
-            m_opened_tabs.remove_all_matching([&](auto const& tab) { return ids.contains_slow(tab->view_id()); });
+        return [this](ContainerTabs tabs, Function<void()> done) {
+            m_opened_tabs.remove_all_matching([&](auto const& tab) { return tabs.view_ids.contains_slow(tab->view_id()); });
             done();
         };
     }

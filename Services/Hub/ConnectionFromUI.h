@@ -61,7 +61,7 @@ public:
     static void remove_container(WebView::ContainerId);
     static void remove_temporary_container(WebView::ContainerId);
     static void clear_container_data(WebView::ContainerId);
-    static void container_views_kept_open(u64 request_id);
+    static void container_tabs_kept_open(u64 request_id);
     static void open_context_menu_link_in_container(u64 view_id, u64 context_menu_id, WebView::ContainerId);
 
 private:

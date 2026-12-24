@@ -160,7 +160,7 @@ void ContainersUI::register_interfaces()
         if (m_pending_action.has_value()) {
             reply.set("id"sv, m_pending_action->id.to_string());
             reply.set("remove"sv, m_pending_action->remove);
-            reply.set("tabCount"sv, m_pending_action->view_ids.size());
+            reply.set("tabCount"sv, m_pending_action->tabs.size());
         }
         async_send_message("containerActionPrepared"sv, move(reply));
     });
@@ -181,9 +181,10 @@ Optional<ContainersUI::ContainerAction> ContainersUI::container_action(JsonValue
     if (!remove.has_value() || !Application::containers().first_matching([&](auto const& container) { return container.id == *id; }).has_value())
         return {};
 
-    auto view_ids = Application::the().container_view_ids(*id);
-    quick_sort(view_ids);
-    return ContainerAction { *id, *remove, move(view_ids) };
+    auto tabs = Application::the().container_tabs(*id);
+    quick_sort(tabs.view_ids);
+    quick_sort(tabs.unloaded_tab_ids);
+    return ContainerAction { *id, *remove, move(tabs) };
 }
 
 void ContainersUI::confirm_action(JsonValue const& data)
@@ -203,13 +204,13 @@ void ContainersUI::confirm_action(JsonValue const& data)
     auto failed = [finish](Error&) { finish("failed"_string); };
     auto& app = Application::the();
     if (action->remove) {
-        app.remove_container(action->id, app.close_views_in_ui(false))
+        app.remove_container(action->id, app.close_tabs_in_ui(false))
             ->when_resolved([finish](RemoveContainerResult result) {
                 finish(result == RemoveContainerResult::Deferred ? "deferred"_string : "removed"_string);
             })
             .when_rejected(move(failed));
     } else {
-        app.clear_container_data(action->id, app.close_views_in_ui(true))
+        app.clear_container_data(action->id, app.close_tabs_in_ui(true))
             ->when_resolved([finish](ClearContainerDataResult result) {
                 finish(result == ClearContainerDataResult::Deferred ? "deferred"_string : "cleared"_string);
             })

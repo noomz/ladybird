@@ -111,6 +111,8 @@ public:
     bool is_loaded() const { return m_view != nullptr; }
     WebView::SessionKey const& session_key() const;
     bool is_pointer_over_link() const { return !m_hover_text.isEmpty(); }
+    // What the Hub calls this tab for as long as it waits to load, if it is one of a container.
+    Optional<u64> unloaded_container_tab_id() const { return m_unloaded_container_tab_id; }
     // Builds the tab's view and toolbar, and restores its history, if it hasn't loaded yet.
     void ensure_loaded();
 
@@ -271,6 +273,8 @@ private:
     void update_tab_icon();
     int tab_index();
     void set_screen_wake_lock_state(Web::ScreenWakeLockState);
+    void tell_hub_of_unloaded_tab();
+    void tell_hub_that_tab_is_no_longer_unloaded();
 
     QPointer<MessagePopover> m_private_session_popover;
     QPointer<SiteSettingsPopover> m_site_settings_popover;
@@ -336,6 +340,7 @@ private:
 
     Optional<SessionTabId> m_session_tab_id;
     Optional<DeferredTab> m_deferred_tab;
+    Optional<u64> m_unloaded_container_tab_id;
     WebView::SessionKey m_session_key { WebView::DefaultSession {} };
 };
 

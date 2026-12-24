@@ -160,6 +160,7 @@ Tab::Tab(BrowserWindow* window, DeferredTab deferred_tab)
     , m_session_key(m_deferred_tab->session_key)
 {
     create_tab_shell();
+    tell_hub_of_unloaded_tab();
 }
 
 WebView::SessionKey const& Tab::session_key() const
@@ -696,7 +697,27 @@ Tab::~Tab()
         if (auto const* navigation = m_deferred_tab->first_load.get_pointer<Web::HTML::PreparedNavigationDescriptor>())
             WebContentView::release_held_navigation(navigation->navigation_id);
     }
+    // NB: The Hub takes the tab for gone with this, so it comes after what else the Hub kept for the tab.
+    tell_hub_that_tab_is_no_longer_unloaded();
     delete m_location_edit;
+}
+
+void Tab::tell_hub_of_unloaded_tab()
+{
+    auto* hub = HubConnection::the_if_connected();
+    auto const* container_id = session_key().get_pointer<WebView::ContainerId>();
+    if (!hub || !container_id)
+        return;
+    static u64 s_next_unloaded_container_tab_id = 1;
+    m_unloaded_container_tab_id = s_next_unloaded_container_tab_id++;
+    hub->async_add_unloaded_container_tab(*m_unloaded_container_tab_id, *container_id);
+}
+
+void Tab::tell_hub_that_tab_is_no_longer_unloaded()
+{
+    auto tab_id = exchange(m_unloaded_container_tab_id, {});
+    if (auto* hub = HubConnection::the_if_connected(); hub && tab_id.has_value())
+        hub->async_remove_unloaded_container_tab(*tab_id);
 }
 
 void Tab::park_location_editing()
@@ -722,6 +743,7 @@ void Tab::ensure_loaded()
     if (m_deferred_tab->allow_scripts_to_close)
         view().allow_scripts_to_close();
     m_deferred_tab.clear();
+    tell_hub_that_tab_is_no_longer_unloaded();
     m_favicon_shrunk_until_loaded = true;
     // NB: The view tells that its load started only later. Should no load start by then, the favicon grows back.
     QTimer::singleShot(LOAD_START_WAIT_FOR_SHRUNK_FAVICON_MS, this, [this] {

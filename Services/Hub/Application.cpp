@@ -590,48 +590,79 @@ void Application::destroy_view(u64 view_id)
         return;
     FFI::hub_remove_view(m_browser, view_id);
 
-    Vector<u64> finished;
-    for (auto& [request_id, views] : m_views_to_close) {
-        if (views.view_ids.remove(view_id) && views.view_ids.is_empty())
-            finished.append(request_id);
-    }
-    for (auto request_id : finished)
-        stop_waiting_for_views_to_close(request_id);
+    for (auto& [_, tabs] : m_tabs_to_close)
+        tabs.view_ids.remove(view_id);
+    finish_waiting_for_closed_tabs();
 }
 
-Application::CloseViews Application::close_views_in_ui(bool keep_for_reopening)
+void Application::add_unloaded_container_tab(u64 tab_id, WebView::ContainerId container_id)
 {
-    return [this, keep_for_reopening](Vector<u64> view_ids, Function<void()> done) {
+    m_unloaded_container_tabs.set(tab_id, move(container_id));
+}
+
+void Application::remove_unloaded_container_tab(u64 tab_id)
+{
+    m_unloaded_container_tabs.remove(tab_id);
+    for (auto& [_, tabs] : m_tabs_to_close)
+        tabs.unloaded_tab_ids.remove(tab_id);
+    finish_waiting_for_closed_tabs();
+}
+
+Vector<u64> Application::unloaded_tab_ids(WebView::ContainerId const& container_id) const
+{
+    Vector<u64> tab_ids;
+    for (auto const& [tab_id, container_of_tab] : m_unloaded_container_tabs) {
+        if (container_of_tab == container_id)
+            tab_ids.append(tab_id);
+    }
+    return tab_ids;
+}
+
+Application::CloseTabs Application::close_tabs_in_ui(bool keep_for_reopening)
+{
+    return [this, keep_for_reopening](ContainerTabs tabs, Function<void()> done) {
         auto* ui = ConnectionFromUI::the();
         if (!ui) {
             done();
             return;
         }
-        auto request_id = wait_for_views_to_close(view_ids, move(done));
-        ui->send<Messages::HubClient::CloseContainerViews>(request_id, move(view_ids), keep_for_reopening);
+        auto request_id = wait_for_tabs_to_close(tabs, move(done));
+        ui->send<Messages::HubClient::CloseContainerTabs>(request_id, move(tabs.view_ids), move(tabs.unloaded_tab_ids), keep_for_reopening);
     };
 }
 
-u64 Application::wait_for_views_to_close(Vector<u64> const& view_ids, Function<void()> done)
+u64 Application::wait_for_tabs_to_close(ContainerTabs const& tabs, Function<void()> done)
 {
-    auto request_id = m_next_views_to_close_id++;
-    ViewsToClose views { .view_ids = {}, .done = move(done) };
+    auto request_id = m_next_tabs_to_close_id++;
+    TabsToClose tabs_to_close { .view_ids = {}, .unloaded_tab_ids = {}, .done = move(done) };
     // NB: A view that the UI does not show, it cannot close, and it stays in the way of what waits.
-    for (auto view_id : view_ids) {
+    for (auto view_id : tabs.view_ids) {
         if (View::find_view_by_id(view_id).has_value())
-            views.view_ids.set(view_id);
+            tabs_to_close.view_ids.set(view_id);
     }
-    m_views_to_close.set(request_id, move(views));
-    if (m_views_to_close.get(request_id)->view_ids.is_empty())
-        stop_waiting_for_views_to_close(request_id);
+    for (auto tab_id : tabs.unloaded_tab_ids)
+        tabs_to_close.unloaded_tab_ids.set(tab_id);
+    m_tabs_to_close.set(request_id, move(tabs_to_close));
+    finish_waiting_for_closed_tabs();
     return request_id;
 }
 
-void Application::stop_waiting_for_views_to_close(u64 request_id)
+void Application::finish_waiting_for_closed_tabs()
+{
+    Vector<u64> finished;
+    for (auto const& [request_id, tabs] : m_tabs_to_close) {
+        if (tabs.view_ids.is_empty() && tabs.unloaded_tab_ids.is_empty())
+            finished.append(request_id);
+    }
+    for (auto request_id : finished)
+        stop_waiting_for_tabs_to_close(request_id);
+}
+
+void Application::stop_waiting_for_tabs_to_close(u64 request_id)
 {
     // NB: The views are gone from the session by now, but what waits runs after the IPC message that destroyed them.
-    if (auto views = m_views_to_close.take(request_id); views.has_value())
-        Core::deferred_invoke([done = move(views->done)] { done(); });
+    if (auto tabs = m_tabs_to_close.take(request_id); tabs.has_value())
+        Core::deferred_invoke([done = move(tabs->done)] { done(); });
 }
 
 NonnullOwnPtr<WebView::DefaultBrowser> Application::create_default_browser()

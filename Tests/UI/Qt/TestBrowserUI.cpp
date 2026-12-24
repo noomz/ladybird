@@ -6161,6 +6161,133 @@ static bool is_removed(WebView::ContainerId const& id)
     return QTest::qWaitFor([&] { return !is_listed(id); });
 }
 
+// A container that no other test has tabs in.
+static WebView::ContainerId create_container(StringView name)
+{
+    auto find = [&] { return RemoteContainers::the().state_for(WebView::IsPrivate::No).containers.first_matching([&](auto const& container) { return container.name == name; }); };
+    VERIFY(!find().has_value());
+    HubConnection::the().async_create_container(MUST(String::from_utf8(name)), WebView::ContainerColor::Red, WebView::ContainerIcon::Briefcase, false);
+    VERIFY(QTest::qWaitFor([&] { return find().has_value(); }));
+    return find()->id;
+}
+
+static void remove_or_clear(WebView::ContainerId const& id, bool removes)
+{
+    if (removes)
+        HubConnection::the().async_remove_container(id);
+    else
+        HubConnection::the().async_clear_container_data(id);
+}
+
+TEST_CASE(v9_v15_unloaded_tabs_close_with_their_container)
+{
+    auto containers = RemoteContainers::the().state_for(WebView::IsPrivate::No).containers;
+    VERIFY(containers.size() >= 2);
+    WebView::SessionKey const kept_container { containers[1].id };
+
+    for (auto removes : { false, true }) {
+        auto id = create_container("Closing"sv);
+        WebView::SessionKey const container { id };
+        auto loaded_count = 0;
+        auto add_unloaded_tab = [&](BrowserWindow& window, WebView::SessionKey const& key) -> Tab& {
+            auto& tab = window.create_deferred_tab(unreachable_url("unloaded"sv), BrowserWindow::TabLocation::end(), key);
+            VERIFY(!tab.is_loaded());
+            QObject::connect(&tab, &Tab::loaded, [&] { ++loaded_count; });
+            return tab;
+        };
+        auto& window = Application::the().new_window({ URL::about_blank() });
+
+        // The Hub has no view of the container here.
+        add_unloaded_tab(window, container);
+        QPointer<Tab> kept_tab = &add_unloaded_tab(window, kept_container);
+        if (!removes) {
+            remove_or_clear(id, false);
+            EXPECT(QTest::qWaitFor([&] { return window.tab_count() == 2; }));
+            add_unloaded_tab(window, container);
+        }
+
+        // A window with nothing but tabs of the container closes with them, and loads none before that.
+        QPointer<BrowserWindow> only_container = &Application::the().new_window({ URL::about_blank() });
+        only_container->new_tab_from_url(URL::about_blank(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), container);
+        close_tab_and_wait(*only_container, *only_container->tab_at(0));
+        add_unloaded_tab(*only_container, container);
+        add_unloaded_tab(*only_container, container);
+
+        remove_or_clear(id, removes);
+        EXPECT(QTest::qWaitFor([&] { return window.tab_count() == 2 && !only_container; }));
+        EXPECT(kept_tab && window.tab_index(kept_tab) == 1);
+        EXPECT_EQ(loaded_count, 0);
+        if (removes)
+            EXPECT(is_removed(id));
+
+        // A tab of a container that is gone could not load again, so it is not kept for reopening.
+        auto* reopened = Application::the().reopen_recently_closed_tab(&window);
+        EXPECT((reopened && reopened->session_key() == container) == !removes);
+        if (!removes) {
+            remove_or_clear(id, true);
+            VERIFY(is_removed(id));
+        }
+        for (auto* other_window : browser_windows())
+            close_window_and_wait(*other_window);
+    }
+}
+
+TEST_CASE(v15_unloaded_tab_that_is_reopened_after_the_clearing_has_lost_its_session_storage)
+{
+    Test::PageServer server { [](StringView) {
+        return Test::PageResponse { .body = "<!DOCTYPE html><script>document.title = sessionStorage.marker ?? 'none'; sessionStorage.marker = 'kept'</script>"sv };
+    } };
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto id = create_container("Reopened"sv);
+    WebView::SessionKey const container { id };
+    window.new_tab_from_url(server.url("127.0.0.1"sv, "/"sv), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), container);
+    auto shows = [&](QString const& title) {
+        return QTest::qWaitFor([&] { return window.tab_count() == 2 && window.tab_at(1)->is_loaded() && window.tab_at(1)->title() == title && !window.tab_at(1)->view().is_loading(); });
+    };
+    auto unload = [&] {
+        window.activate_tab(0);
+        window.tab_at(1)->view().unload_by_user();
+        VERIFY(QTest::qWaitFor([&] { return !window.tab_at(1)->is_loaded(); }));
+    };
+    VERIFY(shows("none"));
+    unload();
+    window.activate_tab(1);
+    VERIFY(shows("kept"));
+    unload();
+
+    remove_or_clear(id, false);
+    EXPECT(QTest::qWaitFor([&] { return window.tab_count() == 1; }));
+    auto* reopened = Application::the().reopen_recently_closed_tab(&window);
+    VERIFY(reopened);
+    EXPECT(reopened->session_key() == container);
+    EXPECT(shows("none"));
+    remove_or_clear(id, true);
+    EXPECT(is_removed(id));
+}
+
+TEST_CASE(v9_v15_containers_page_counts_unloaded_tabs)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto id = create_container("Counted"sv);
+    WebView::SessionKey const container { id };
+    auto& page = window.new_tab_from_url(URL::Parser::basic_parse("about:containers"sv).release_value(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end());
+    auto run = [&](StringView script) {
+        page.view().load(URL::Parser::basic_parse(MUST(String::formatted("javascript:void {}", script))).release_value());
+    };
+    VERIFY(QTest::qWaitFor([&] { return page.view().url().serialize() == "about:containers"sv && !page.view().is_loading(); }));
+
+    window.new_tab_from_url(URL::about_blank(), Web::HTML::ActivateTab::No, BrowserWindow::TabLocation::end(), container);
+    window.create_deferred_tab(unreachable_url("one"sv), BrowserWindow::TabLocation::end(), container);
+    window.create_deferred_tab(unreachable_url("two"sv), BrowserWindow::TabLocation::end(), container);
+    // NB: The page lists the containers a moment after it has loaded.
+    run(MUST(String::formatted("setInterval(() => {{ const clear = document.querySelector('[data-id=\"{}\"] .clear'); if (clear && !window.clicked) {{ window.clicked = true; clear.click(); }} document.title = document.querySelector('%23tab-count').textContent; }}, 10)", id)));
+    EXPECT(QTest::qWaitFor([&] { return page.title() == "This will close 3 open tabs in this container."; }));
+    run("document.querySelector('%23confirm-action').click()"sv);
+    EXPECT(QTest::qWaitFor([&] { return window.tab_count() == 2; }));
+    remove_or_clear(id, true);
+    EXPECT(is_removed(id));
+}
+
 TEST_CASE(v34_temporary_container_goes_with_its_last_tab)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });

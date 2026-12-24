@@ -53,15 +53,26 @@ public:
     {
     }
 
-    Function<void(Vector<u64> const&, bool)> on_close_views;
+    Function<void(ContainerTabs const&, bool)> on_close_tabs;
+    HashMap<u64, WebView::ContainerId> unloaded_tabs;
 
-    virtual CloseViews close_views_in_ui(bool keep_for_reopening) override
+    virtual CloseTabs close_tabs_in_ui(bool keep_for_reopening) override
     {
-        return [this, keep_for_reopening](Vector<u64> ids, Function<void()> done) {
-            if (on_close_views)
-                on_close_views(ids, keep_for_reopening);
+        return [this, keep_for_reopening](ContainerTabs tabs, Function<void()> done) {
+            if (on_close_tabs)
+                on_close_tabs(tabs, keep_for_reopening);
             done();
         };
+    }
+
+    virtual Vector<u64> unloaded_tab_ids(WebView::ContainerId const& id) const override
+    {
+        Vector<u64> tab_ids;
+        for (auto const& [tab_id, container_id] : unloaded_tabs) {
+            if (container_id == id)
+                tab_ids.append(tab_id);
+        }
+        return tab_ids;
     }
 };
 
@@ -704,7 +715,8 @@ TEST_CASE(v9_v15_container_page_closes_only_the_confirmed_tabs)
     run(confirm, "failed"sv);
     EXPECT_EQ(data_left_in(first->session()).size(), DATA_KIND_COUNT);
 
-    app->on_close_views = [&](Vector<u64> const& ids, bool keep_for_reopening) {
+    app->on_close_tabs = [&](WebView::Application::ContainerTabs const& tabs, bool keep_for_reopening) {
+        auto const& ids = tabs.view_ids;
         EXPECT_EQ(keep_for_reopening, !!second);
         EXPECT_EQ(ids.size(), second ? 2u : 1u);
         EXPECT(ids.contains_slow(first->view_id()));
@@ -834,7 +846,10 @@ ErrorOr<WebView::RemoveContainerResult> remove_container(WebView::Application& a
     auto rejected = false;
     app.remove_container(id)
         ->when_resolved([&](WebView::RemoveContainerResult removed) { result = removed; })
-        .when_rejected([&](Error&) { rejected = true; });
+        .when_rejected([&](Error& error) {
+            warnln("Removing the container failed: {}", error);
+            rejected = true;
+        });
     Core::EventLoop::current().spin_until([&] { return rejected || result.has_value(); });
     if (rejected)
         return Error::from_string_literal("Removing the container failed");
@@ -912,15 +927,15 @@ namespace {
 template<typename Result>
 struct ThroughTheUI {
     RefPtr<Core::Promise<Result>> promise;
-    Optional<Vector<u64>> asked_to_close;
+    Optional<WebView::Application::ContainerTabs> asked_to_close;
     Function<void()> done;
     Optional<Result> result;
     bool rejected { false };
 
-    WebView::Application::CloseViews close_views()
+    WebView::Application::CloseTabs close_tabs()
     {
-        return [this](Vector<u64> view_ids, Function<void()> closed) {
-            asked_to_close = move(view_ids);
+        return [this](WebView::Application::ContainerTabs tabs, Function<void()> closed) {
+            asked_to_close = move(tabs);
             done = move(closed);
         };
     }
@@ -952,10 +967,10 @@ TEST_CASE(v9_remove_container_closes_its_views_through_the_ui_first)
     auto view_of_default_session = TRY_OR_FAIL(ViewWithoutPage::create(theme, WebView::DefaultSession {}));
 
     ThroughTheUI<WebView::RemoveContainerResult> removal;
-    removal.watch(app->remove_container(container_id, removal.close_views()));
+    removal.watch(app->remove_container(container_id, removal.close_tabs()));
 
     // The UI is asked to close the views of that container alone, and nothing is removed while they stay open.
-    EXPECT(removal.asked_to_close == Vector<u64> { view->view_id() });
+    EXPECT(removal.asked_to_close == WebView::Application::ContainerTabs { .view_ids = { view->view_id() }, .unloaded_tab_ids = {} });
     Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
     EXPECT(!removal.result.has_value() && !removal.rejected);
     EXPECT(lists_container(container_id));
@@ -978,7 +993,7 @@ TEST_CASE(v9_remove_container_fails_when_the_ui_keeps_its_views_open)
     auto view = TRY_OR_FAIL(ViewWithoutPage::create(theme, container_id));
 
     ThroughTheUI<WebView::RemoveContainerResult> removal;
-    removal.watch(app->remove_container(container_id, removal.close_views()));
+    removal.watch(app->remove_container(container_id, removal.close_tabs()));
     EXPECT(removal.asked_to_close.has_value());
 
     // The user kept the tab, so the container is not marked for deletion, and stays as it was.
@@ -987,6 +1002,33 @@ TEST_CASE(v9_remove_container_fails_when_the_ui_keeps_its_views_open)
     EXPECT(removal.rejected);
     EXPECT(lists_container(container_id));
     EXPECT(!WebView::Application::session_for(container_id).is_error());
+}
+
+TEST_CASE(v9_v15_unloaded_tab_is_in_the_way_of_its_container_alone)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto containers = WebView::Application::containers();
+    auto id = containers[0].id;
+    constexpr u64 tab_id = 7;
+    app->unloaded_tabs.set(tab_id, id);
+    app->unloaded_tabs.set(tab_id + 1, containers[1].id);
+
+    // Nobody has used the container in this run, so it has no session either.
+    EXPECT(clear_container_data(*app, id).is_error());
+    EXPECT(remove_container(*app, id).is_error());
+    EXPECT(lists_container(id));
+
+    // The UI is asked to close it, and the change goes on once it is gone.
+    ThroughTheUI<WebView::RemoveContainerResult> removal;
+    removal.watch(app->remove_container(id, removal.close_tabs()));
+    EXPECT(removal.asked_to_close == WebView::Application::ContainerTabs { .view_ids = {}, .unloaded_tab_ids = { tab_id } });
+    Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
+    EXPECT(!removal.result.has_value() && !removal.rejected);
+    app->unloaded_tabs.remove(tab_id);
+    removal.done();
+    removal.wait();
+    EXPECT(removal.result == WebView::RemoveContainerResult::Removed);
 }
 
 TEST_CASE(v9_remove_container_without_views_asks_the_ui_for_nothing)
@@ -998,7 +1040,7 @@ TEST_CASE(v9_remove_container_without_views_asks_the_ui_for_nothing)
     auto view_of_other_container = TRY_OR_FAIL(ViewWithoutPage::create(theme, containers[1].id));
 
     ThroughTheUI<WebView::RemoveContainerResult> removal;
-    removal.watch(app->remove_container(containers[0].id, removal.close_views()));
+    removal.watch(app->remove_container(containers[0].id, removal.close_tabs()));
     removal.wait();
     EXPECT(!removal.asked_to_close.has_value());
     EXPECT(removal.result == WebView::RemoveContainerResult::Removed);
@@ -1014,8 +1056,8 @@ TEST_CASE(v15_clear_container_data_closes_its_views_through_the_ui_first)
     OwnPtr<ViewWithoutPage> view = TRY_OR_FAIL(ViewWithoutPage::create(theme, container_id));
 
     ThroughTheUI<WebView::ClearContainerDataResult> clearing;
-    clearing.watch(app->clear_container_data(container_id, clearing.close_views()));
-    EXPECT(clearing.asked_to_close == Vector<u64> { view->view_id() });
+    clearing.watch(app->clear_container_data(container_id, clearing.close_tabs()));
+    EXPECT(clearing.asked_to_close == WebView::Application::ContainerTabs { .view_ids = { view->view_id() }, .unloaded_tab_ids = {} });
     Core::EventLoop::current().pump(Core::EventLoop::WaitMode::PollForEvents);
     EXPECT(!clearing.result.has_value() && !clearing.rejected);
 
@@ -1148,7 +1190,7 @@ TEST_CASE(v34_container_whose_tabs_the_user_has_closed_to_remove_it_is_removed_o
     OwnPtr<ViewWithoutPage> view = TRY_OR_FAIL(ViewWithoutPage::create(theme, id));
 
     ThroughTheUI<WebView::RemoveContainerResult> removal;
-    removal.watch(app->remove_container(id, removal.close_views()));
+    removal.watch(app->remove_container(id, removal.close_tabs()));
     view.clear();
     // The UI asks as soon as the last tab is gone, while the removal that closed the tab has yet to go on.
     expect_refusal(*app, id);
@@ -1238,8 +1280,8 @@ TEST_CASE(v9_remove_container_after_its_tab_with_a_page_closes)
 
     // NB: The UI closes the tab later, as it deletes its tabs once back in its event loop.
     ThroughTheUI<WebView::RemoveContainerResult> removal;
-    removal.watch(app->remove_container(container_id, [&](Vector<u64> view_ids, Function<void()> done) {
-        removal.asked_to_close = move(view_ids);
+    removal.watch(app->remove_container(container_id, [&](WebView::Application::ContainerTabs tabs, Function<void()> done) {
+        removal.asked_to_close = move(tabs);
         Core::deferred_invoke([&view, done = move(done)] {
             view.clear();
             done();

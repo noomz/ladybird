@@ -35,10 +35,12 @@ public:
     View& create_view(View::InitialState, WebView::CanonicalTraversable&);
     View* create_view_for_new_tab(View::InitialState);
     void destroy_view(u64 view_id);
-    virtual CloseViews close_views_in_ui(bool keep_for_reopening) override;
+    virtual CloseTabs close_tabs_in_ui(bool keep_for_reopening) override;
     // Calls back once each of the views is destroyed, or once the UI says it keeps one, and returns the ID to say so with.
-    u64 wait_for_views_to_close(Vector<u64> const& view_ids, Function<void()>);
-    void stop_waiting_for_views_to_close(u64 request_id);
+    u64 wait_for_tabs_to_close(ContainerTabs const&, Function<void()>);
+    void stop_waiting_for_tabs_to_close(u64 request_id);
+    void add_unloaded_container_tab(u64 tab_id, WebView::ContainerId);
+    void remove_unloaded_container_tab(u64 tab_id);
 
     FFI::Browser const& browser() const { return *m_browser; }
 
@@ -131,12 +133,17 @@ private:
     UIArguments m_ui_arguments;
     mutable Optional<Hub::UIInfo> m_ui_info;
     FFI::Browser const* m_browser;
-    struct ViewsToClose {
+    virtual Vector<u64> unloaded_tab_ids(WebView::ContainerId const&) const override;
+    struct TabsToClose {
         HashTable<u64> view_ids;
+        HashTable<u64> unloaded_tab_ids;
         Function<void()> done;
     };
-    HashMap<u64, ViewsToClose> m_views_to_close;
-    u64 m_next_views_to_close_id { 1 };
+    void finish_waiting_for_closed_tabs();
+    HashMap<u64, TabsToClose> m_tabs_to_close;
+    u64 m_next_tabs_to_close_id { 1 };
+    // The tabs of containers that wait to load, by what the UI calls them.
+    HashMap<u64, WebView::ContainerId> m_unloaded_container_tabs;
     // NB: The Hub lives as long as the process does, and so does what its icons call back.
     WebView::ExtensionToolbarIcons m_extension_toolbar_icons { [this] { send_extension_actions_to_ui(); } };
     WebView::ExtensionToolbarIcons m_extension_sidebar_icons { [this] { send_extension_actions_to_ui(); } };

@@ -96,6 +96,8 @@ APPLICATION_METHODS = {
     "set_extension_pinned",
     "extension_sidebar_opened",
     "destroy_view",
+    "add_unloaded_container_tab",
+    "remove_unloaded_container_tab",
 }
 
 DOWNLOAD_METHODS = {
@@ -117,7 +119,7 @@ CONTAINER_METHODS = {
     "remove_container",
     "remove_temporary_container",
     "clear_container_data",
-    "container_views_kept_open",
+    "container_tabs_kept_open",
     "open_context_menu_link_in_container",
 }
 

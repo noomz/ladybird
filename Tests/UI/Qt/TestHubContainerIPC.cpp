@@ -129,14 +129,20 @@ TEST_CASE(hub_ipc_container_removal_closes_tabs_and_reports_back)
         EXPECT(removed->container_id() == id);
         auto cleared = receive_as<ClearContainerData, HubServerEndpoint>(bytes_of(MUST(ClearContainerData::static_encode(id))));
         EXPECT(cleared->container_id() == id);
-        auto kept_open = receive_as<ContainerViewsKeptOpen, HubServerEndpoint>(bytes_of(MUST(ContainerViewsKeptOpen::static_encode(7))));
+        auto kept_open = receive_as<ContainerTabsKeptOpen, HubServerEndpoint>(bytes_of(MUST(ContainerTabsKeptOpen::static_encode(7))));
         EXPECT_EQ(kept_open->request_id(), 7u);
+        auto unloaded = receive_as<AddUnloadedContainerTab, HubServerEndpoint>(bytes_of(MUST(AddUnloadedContainerTab::static_encode(9, id))));
+        EXPECT_EQ(unloaded->tab_id(), 9u);
+        EXPECT(unloaded->container_id() == id);
+        auto gone = receive_as<RemoveUnloadedContainerTab, HubServerEndpoint>(bytes_of(MUST(RemoveUnloadedContainerTab::static_encode(9))));
+        EXPECT_EQ(gone->tab_id(), 9u);
     }
 
     using namespace Messages::HubClient;
-    auto close = receive_as<CloseContainerViews, HubClientEndpoint>(bytes_of(MUST(CloseContainerViews::static_encode(7, Vector<u64> { 3, 5 }, true))));
+    auto close = receive_as<CloseContainerTabs, HubClientEndpoint>(bytes_of(MUST(CloseContainerTabs::static_encode(7, Vector<u64> { 3, 5 }, Vector<u64> { 9 }, true))));
     EXPECT_EQ(close->request_id(), 7u);
     EXPECT(close->view_ids() == Vector<u64> { 3, 5 });
+    EXPECT(close->unloaded_tab_ids() == Vector<u64> { 9 });
     EXPECT(close->keep_for_reopening());
 
     auto failed = receive_as<ContainerRemoved, HubClientEndpoint>(bytes_of(MUST(ContainerRemoved::static_encode(id, Optional<String> { "Container has open tabs"_string }, false))));

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <LibWebView/Application.h>
 #include <LibWebView/Container.h>
 #include <LibWebView/PermissionManager.h>
 #include <LibWebView/WebUI.h>
@@ -34,7 +35,7 @@ private:
     struct ContainerAction {
         ContainerId id;
         bool remove;
-        Vector<u64> view_ids;
+        Application::ContainerTabs tabs;
         bool operator==(ContainerAction const&) const = default;
     };
     static Optional<ContainerAction> container_action(JsonValue const&);

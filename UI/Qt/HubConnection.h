@@ -160,7 +160,7 @@ private:
     virtual void app_did_handle_download_path() override;
     virtual void settings_changed(ByteString settings_json, u64 last_applied_change_id) override;
     virtual void containers_changed(Vector<WebView::Container>, Vector<WebView::SiteAssignment>, bool is_read_only) override;
-    virtual void close_container_views(u64 request_id, Vector<u64> view_ids, bool keep_for_reopening) override;
+    virtual void close_container_tabs(u64 request_id, Vector<u64> view_ids, Vector<u64> unloaded_tab_ids, bool keep_for_reopening) override;
     virtual void container_removed(WebView::ContainerId, Optional<String> error, bool is_deferred) override;
     virtual void container_data_cleared(WebView::ContainerId, Optional<String> error, bool is_deferred) override;
     virtual void private_host_settings_forgotten() override;

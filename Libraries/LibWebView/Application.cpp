@@ -4849,22 +4849,13 @@ void Application::apply_permission_defaults(PermissionManager& manager)
     }
 }
 
-static bool has_view_of(BrowsingSession const& session)
-{
-    auto has_view = false;
-    ViewImplementation::for_each_view([&](ViewImplementation& view) {
-        has_view = &view.session() == &session;
-        return has_view ? IterationDecision::Break : IterationDecision::Continue;
-    });
-    return has_view;
-}
-
 NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_container_data(ContainerId const& id)
 {
     auto promise = Core::Promise<ClearContainerDataResult>::construct();
 
-    // NB: A tab of the container would go on writing what is cleared, so the UI closes them first.
-    if (auto session = m_container_sessions->loaded_session(id); session && has_view_of(*session)) {
+    // NB: A tab of the container would go on writing what is cleared, or bring its sessionStorage back as it loads, so the
+    //     UI closes them first.
+    if (container_tabs(id).size() > 0) {
         promise->reject(Error::from_string_literal("Container has open tabs"));
         return promise;
     }
@@ -4884,14 +4875,14 @@ NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_contai
     //     closed exits a moment later, and what its page wrote still arrives until then.
     WorkerAgentManager::the().remove_workers_without_owners_of(*session);
     session->service_worker_registry->stop_running_service_workers();
-    when_web_content_of_session_exits(*session, [this, promise, weak_session = session->make_weak_ptr()] {
+    when_web_content_of_session_exits(*session, [this, promise, id, weak_session = session->make_weak_ptr()] {
         auto session = weak_session.strong_ref();
         if (!session) {
             promise->reject(Error::from_string_literal("Container was removed"));
             return;
         }
         // NB: The container can be used meanwhile, and nothing is cleared under a tab that opened since.
-        if (has_view_of(*session)) {
+        if (container_tabs(id).size() > 0) {
             session->service_worker_registry->allow_running_service_workers();
             promise->reject(Error::from_string_literal("Container has open tabs"));
             return;
@@ -4911,7 +4902,7 @@ NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_containe
     auto promise = Core::Promise<RemoveContainerResult>::construct();
 
     // NB: A tab of the container would go on writing what is deleted, so the UI closes them first.
-    if (auto session = m_container_sessions->loaded_session(id); session && has_view_of(*session)) {
+    if (container_tabs(id).size() > 0) {
         promise->reject(Error::from_string_literal("Container has open tabs"));
         return promise;
     }
@@ -5008,28 +4999,28 @@ void Application::finish_web_content_exit_wait(u64 wait_id)
     Core::deferred_invoke([done = move(wait->done)] { done(); });
 }
 
-Vector<u64> Application::container_view_ids(ContainerId const& id) const
+Application::ContainerTabs Application::container_tabs(ContainerId const& id) const
 {
-    Vector<u64> view_ids;
+    ContainerTabs tabs { .view_ids = {}, .unloaded_tab_ids = unloaded_tab_ids(id) };
     auto session = m_container_sessions->loaded_session(id);
     if (!session)
-        return view_ids;
+        return tabs;
     ViewImplementation::for_each_view([&](ViewImplementation& view) {
         if (&view.session() == session.ptr())
-            view_ids.append(view.view_id());
+            tabs.view_ids.append(view.view_id());
         return IterationDecision::Continue;
     });
-    return view_ids;
+    return tabs;
 }
 
-Application::CloseViews Application::close_views_in_ui(bool)
+Application::CloseTabs Application::close_tabs_in_ui(bool)
 {
-    // NB: Without a UI the operation will fail if any views are still open.
-    return [](Vector<u64>, Function<void()> done) { done(); };
+    // NB: Without a UI the operation will fail if any tabs are still open.
+    return [](ContainerTabs, Function<void()> done) { done(); };
 }
 
 template<typename Result, typename OnSettled>
-static NonnullRefPtr<Core::Promise<Result>> after_closing_views(Vector<u64> view_ids, Application::CloseViews close_views, Function<NonnullRefPtr<Core::Promise<Result>>()> then, OnSettled on_settled)
+static NonnullRefPtr<Core::Promise<Result>> after_closing_tabs(Application::ContainerTabs tabs, Application::CloseTabs close_tabs, Function<NonnullRefPtr<Core::Promise<Result>>()> then, OnSettled on_settled)
 {
     auto promise = Core::Promise<Result>::construct();
     auto run = [promise, then = move(then), on_settled] {
@@ -5043,34 +5034,34 @@ static NonnullRefPtr<Core::Promise<Result>> after_closing_views(Vector<u64> view
                 promise->reject(move(error));
             });
     };
-    if (view_ids.is_empty())
+    if (tabs.size() == 0)
         run();
     else
-        close_views(move(view_ids), move(run));
+        close_tabs(move(tabs), move(run));
     return promise;
 }
 
-NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_container_data(ContainerId const& id, CloseViews close_views)
+NonnullRefPtr<Core::Promise<ClearContainerDataResult>> Application::clear_container_data(ContainerId const& id, CloseTabs close_tabs)
 {
     m_containers_closing_views.set(id);
-    return after_closing_views<ClearContainerDataResult>(
-        container_view_ids(id), move(close_views),
+    return after_closing_tabs<ClearContainerDataResult>(
+        container_tabs(id), move(close_tabs),
         [this, id] { return clear_container_data(id); },
         [this, id] { m_containers_closing_views.remove(id); });
 }
 
-NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_container(ContainerId const& id, CloseViews close_views)
+NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_container(ContainerId const& id, CloseTabs close_tabs)
 {
     m_containers_closing_views.set(id);
-    return after_closing_views<RemoveContainerResult>(
-        container_view_ids(id), move(close_views),
+    return after_closing_tabs<RemoveContainerResult>(
+        container_tabs(id), move(close_tabs),
         [this, id] { return remove_container(id); },
         [this, id] { m_containers_closing_views.remove(id); });
 }
 
 NonnullRefPtr<Core::Promise<RemoveContainerResult>> Application::remove_temporary_container(ContainerId const& id)
 {
-    // NB: All of this is checked before the container is marked as being deleted. remove_container() checks for views.
+    // NB: All of this is checked before the container is marked as being deleted. remove_container() checks for tabs.
     auto check = [&]() -> ErrorOr<void> {
         auto is_listed = any_of(containers(), [&](auto const& container) { return container.id == id && container.is_temporary; });
         if (!is_listed)

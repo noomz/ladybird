@@ -1020,29 +1020,34 @@ void HubConnection::containers_changed(Vector<WebView::Container> containers, Ve
     RemoteContainers::the().set_state(move(containers), move(site_assignments), is_read_only);
 }
 
-// NB: The Hub waits for each view to be destroyed, which happens once its tab is deleted, so only a tab that stays is
-//     reported, as is a view that has no tab to close.
-void HubConnection::close_container_views(u64 request_id, Vector<u64> view_ids, bool keep_for_reopening)
+// Closes the tab of any window that matches, and returns whether it closed, or nothing if there is none.
+static Optional<bool> close_tab_matching(Function<bool(Tab const&)> const& matches, SessionStore::KeepForReopening keep)
+{
+    // NB: Closing a tab may ask the user about downloads, while which other tabs and windows may go.
+    for (auto* widget : QApplication::topLevelWidgets()) {
+        auto* window = as_if<BrowserWindow>(widget);
+        for (int i = 0; window && i < window->tab_count(); ++i) {
+            if (matches(*window->tab_at(i)))
+                return window->close_tab(i, keep);
+        }
+    }
+    return {};
+}
+
+// NB: The Hub waits for each tab to be gone, which happens once it is deleted, so only a tab that stays is reported, as
+//     is a view that has no tab to close.
+void HubConnection::close_container_tabs(u64 request_id, Vector<u64> view_ids, Vector<u64> unloaded_tab_ids, bool keep_for_reopening)
 {
     auto keep = keep_for_reopening ? SessionStore::KeepForReopening::Yes : SessionStore::KeepForReopening::No;
     auto all_closed = true;
-    for (auto view_id : view_ids) {
-        auto closed = false;
-        // NB: Closing a tab may ask the user about downloads, while which other tabs and windows may go.
-        if (auto* view = RemoteView::find(view_id)) {
-            for (auto* widget : QApplication::topLevelWidgets()) {
-                auto* window = as_if<BrowserWindow>(widget);
-                auto* tab = window ? window->tab_for_view(*view) : nullptr;
-                if (tab) {
-                    closed = window->close_tab(window->tab_index(tab), keep);
-                    break;
-                }
-            }
-        }
-        all_closed = all_closed && closed;
-    }
+    // NB: Closing the current tab selects a neighbor, which loads it, so the tabs that wait to load close first. One that no
+    //     window has anymore is about to be deleted, of which the Hub hears.
+    for (auto tab_id : unloaded_tab_ids)
+        all_closed &= close_tab_matching([&](Tab const& tab) { return tab.unloaded_container_tab_id() == tab_id; }, keep).value_or(true);
+    for (auto view_id : view_ids)
+        all_closed &= close_tab_matching([&](Tab const& tab) { return tab.is_loaded() && tab.view().view_id() == view_id; }, keep).value_or(false);
     if (!all_closed)
-        async_container_views_kept_open(request_id);
+        async_container_tabs_kept_open(request_id);
 }
 
 // NB: The UI has no place for containers until about:containers (SPEC T35), so how a change ended is only logged.

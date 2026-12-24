@@ -169,14 +169,18 @@ endpoint HubServer
     update_container(WebView::Container container) =|
     set_site_assignment(String host_key, Optional<String> path, WebView::ContainerId container_id, bool never_ask) =|
     remove_site_assignment(String host_key, Optional<String> path) =|
-    // Removing a container or clearing what it keeps first asks the UI to close its tabs with close_container_views,
-    // then waits until their views are destroyed, or until the UI says with container_views_kept_open that a tab stays.
+    // Removing a container or clearing what it keeps first asks the UI to close its tabs with close_container_tabs, then
+    // waits until they are gone, or until the UI says with container_tabs_kept_open that a tab stays.
     // The UI hears how it ended with container_removed or container_data_cleared.
     remove_container(WebView::ContainerId container_id) =|
     // Closes no tab. The Hub refuses while the container is in use, and the UI hears of either with container_removed.
     remove_temporary_container(WebView::ContainerId container_id) =|
     clear_container_data(WebView::ContainerId container_id) =|
-    container_views_kept_open(u64 request_id) =|
+    container_tabs_kept_open(u64 request_id) =|
+    // A tab of a container that waits to load has no view, so the UI tells the Hub of it until it has one or is gone. The
+    // ID is not that of a view.
+    add_unloaded_container_tab(u64 tab_id, WebView::ContainerId container_id) =|
+    remove_unloaded_container_tab(u64 tab_id) =|
     // Opens the link that a context menu is about in a tab of the container, in the background.
     open_context_menu_link_in_container(u64 view_id, u64 context_menu_id, WebView::ContainerId container_id) =|
     ui_info_changed(Hub::UIInfo info) =|

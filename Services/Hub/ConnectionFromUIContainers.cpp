@@ -66,7 +66,7 @@ void ConnectionFromUI::remove_container(WebView::ContainerId container_id)
 {
     // NB: A tab of a container that is gone could not load again, so the UI does not keep it for reopening.
     auto& app = Application::the();
-    app.remove_container(container_id, app.close_views_in_ui(false))
+    app.remove_container(container_id, app.close_tabs_in_ui(false))
         ->when_resolved([container_id](WebView::RemoveContainerResult result) {
             if (auto* ui = ConnectionFromUI::the())
                 ui->send<Messages::HubClient::ContainerRemoved>(container_id, Optional<String> {}, result == WebView::RemoveContainerResult::Deferred);
@@ -102,7 +102,7 @@ void ConnectionFromUI::remove_temporary_container(WebView::ContainerId container
 void ConnectionFromUI::clear_container_data(WebView::ContainerId container_id)
 {
     auto& app = Application::the();
-    app.clear_container_data(container_id, app.close_views_in_ui(true))
+    app.clear_container_data(container_id, app.close_tabs_in_ui(true))
         ->when_resolved([container_id](WebView::ClearContainerDataResult result) {
             if (auto* ui = ConnectionFromUI::the())
                 ui->send<Messages::HubClient::ContainerDataCleared>(container_id, Optional<String> {}, result == WebView::ClearContainerDataResult::Deferred);
@@ -114,9 +114,9 @@ void ConnectionFromUI::clear_container_data(WebView::ContainerId container_id)
         });
 }
 
-void ConnectionFromUI::container_views_kept_open(u64 request_id)
+void ConnectionFromUI::container_tabs_kept_open(u64 request_id)
 {
-    Application::the().stop_waiting_for_views_to_close(request_id);
+    Application::the().stop_waiting_for_tabs_to_close(request_id);
 }
 
 void ConnectionFromUI::open_context_menu_link_in_container(u64 view_id, u64 context_menu_id, WebView::ContainerId container_id)

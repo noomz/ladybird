@@ -420,7 +420,7 @@ void handle_request(Extension const& extension, ExtensionAPIReply reply, StringV
             return;
         }
         auto& application = Application::the();
-        application.remove_container(container.value().id, application.close_views_in_ui(false))
+        application.remove_container(container.value().id, application.close_tabs_in_ui(false))
             ->when_resolved([respond, identity = identity_json(container.value())](RemoveContainerResult) { respond(JsonValue { identity }); })
             .when_rejected([respond](Error& error) { respond(message_of(error)); });
         return;

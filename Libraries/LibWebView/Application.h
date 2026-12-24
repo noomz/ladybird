@@ -376,14 +376,25 @@ public:
     NonnullRefPtr<Core::Promise<ClearContainerDataResult>> clear_container_data(ContainerId const&);
     // Removes the container, its sites, and what it keeps. Its tabs must be closed first.
     NonnullRefPtr<Core::Promise<RemoveContainerResult>> remove_container(ContainerId const&);
-    // Asks for the views with these IDs to close, and calls back once they are closed or the asker gives up on closing
-    // them, after which a view that is still open makes what was asked for fail.
-    using CloseViews = Function<void(Vector<u64> view_ids, Function<void()> done)>;
-    Vector<u64> container_view_ids(ContainerId const&) const;
-    virtual CloseViews close_views_in_ui(bool keep_for_reopening);
-    // The same, after the open views of the container are closed through the UI, which is skipped when it has none.
-    NonnullRefPtr<Core::Promise<ClearContainerDataResult>> clear_container_data(ContainerId const&, CloseViews);
-    NonnullRefPtr<Core::Promise<RemoveContainerResult>> remove_container(ContainerId const&, CloseViews);
+    // The tabs of a container, in any window. One that waits to load has no view, but may stand for a page that had one.
+    struct ContainerTabs {
+        Vector<u64> view_ids;
+        // What the UI calls the tabs that wait to load.
+        Vector<u64> unloaded_tab_ids;
+
+        size_t size() const { return view_ids.size() + unloaded_tab_ids.size(); }
+        bool operator==(ContainerTabs const&) const = default;
+    };
+    ContainerTabs container_tabs(ContainerId const&) const;
+    // Asks for these tabs to close, and calls back once they are closed or the asker gives up on closing them, after which
+    // a tab that is still open makes what was asked for fail.
+    using CloseTabs = Function<void(ContainerTabs, Function<void()> done)>;
+    virtual CloseTabs close_tabs_in_ui(bool keep_for_reopening);
+    // The tabs of the container that wait to load, which only the UI knows of. There are none without one.
+    virtual Vector<u64> unloaded_tab_ids(ContainerId const&) const { return {}; }
+    // The same, after the open tabs of the container are closed through the UI, which is skipped when it has none.
+    NonnullRefPtr<Core::Promise<ClearContainerDataResult>> clear_container_data(ContainerId const&, CloseTabs);
+    NonnullRefPtr<Core::Promise<RemoveContainerResult>> remove_container(ContainerId const&, CloseTabs);
     static ErrorOr<Container> create_container(String name, ContainerColor, ContainerIcon, bool is_isolated, Optional<HTTP::Proxy> proxy = {});
     static ErrorOr<Container> create_temporary_container();
     // Removes a temporary container that nothing uses. While something does, or while another browser may, it fails and
