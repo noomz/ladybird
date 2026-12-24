@@ -1431,7 +1431,9 @@ void Tab::show_site_settings_popover()
             view().reload();
         };
         m_site_settings_popover->on_open_all_site_settings = [this] {
-            m_window->new_tab_from_url(URL::Parser::basic_parse("about:settings#permissions"sv).release_value(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab());
+            // NB: The settings page shows the sites of the default session. A container's own are on the containers page.
+            auto url = session_key().has<WebView::ContainerId>() ? "about:containers"sv : "about:settings#permissions"sv;
+            m_window->new_tab_from_url(URL::Parser::basic_parse(url).release_value(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::after_current_tab());
         };
         m_site_settings_popover->on_report_broken_site = [] {
             Application::the().report_website_issue_action()->trigger();

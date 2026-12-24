@@ -2340,6 +2340,32 @@ TEST_CASE(v6_links_dropped_on_a_container_tab_stay_in_its_container)
     EXPECT(window.tab_at(0)->session_key() == container);
 }
 
+TEST_CASE(all_site_settings_of_a_container_tab_are_on_the_containers_page)
+{
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto open_all_site_settings = [&](Tab& tab) {
+        VERIFY(QTest::qWaitFor([&] { return !tab.view().is_loading(); }));
+        window.activate_tab(window.tab_index(&tab));
+        tab.location_edit().on_site_settings_requested();
+        for (auto* link : tab.findChildren<QPushButton*>("LadybirdPopoverLink")) {
+            if (link->text() == "All site settings" && link->isVisible()) {
+                link->click();
+                break;
+            }
+        }
+        VERIFY(window.current_tab() != &tab);
+        return window.current_tab();
+    };
+    auto* settings = open_all_site_settings(*window.tab_at(0));
+    EXPECT(settings->session_key() == WebView::SessionKey { WebView::DefaultSession {} });
+    EXPECT(QTest::qWaitFor([&] { return settings->url().serialize() == "about:settings#permissions"sv; }));
+
+    auto& container_tab = window.new_tab_from_url(URL::about_blank(), Web::HTML::ActivateTab::Yes, BrowserWindow::TabLocation::end(), first_container(window));
+    auto* containers = open_all_site_settings(container_tab);
+    EXPECT(containers->session_key() == WebView::SessionKey { WebView::DefaultSession {} });
+    EXPECT(QTest::qWaitFor([&] { return containers->url().serialize() == "about:containers"sv; }));
+}
+
 TEST_CASE(middle_click_opens_a_bookmark_in_the_clicked_window)
 {
     Application::settings().set_appearance({ .show_bookmarks_bar = WebView::ShowBookmarksBar::Always });
