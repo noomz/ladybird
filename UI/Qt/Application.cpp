@@ -819,11 +819,11 @@ ErrorOr<void> Application::connect_to_hub(Main::Arguments const& arguments)
     create_session_store(state.data_directory, state.persists_sessions);
     // NB: A start of the Hub has cleared these containers for an earlier run, which leaves what the session store keeps
     //     of their tabs. No tab is restored before this. A container that the Hub is not told of stays on its list, for
-    //     the next start to try again.
+    //     the next start to try again. So does one whose drop did not reach the sessions on disk, which still hold it.
     for (auto const& container_id : container_state.pending_page_state()) {
         if (auto result = m_session_store->drop_page_state_of(container_id); result.is_error())
             warnln("Unable to drop what the tabs of container {} kept of their pages: {}", container_id, result.error());
-        else
+        else if (result.value() == SessionStore::PageStateDrop::OnDisk)
             m_hub_connection->async_did_drop_pending_page_state(container_id);
     }
     create_history_store(state.data_directory, state.uses_sql_database);
@@ -1537,7 +1537,7 @@ void Application::create_session_store(ByteString const& data_directory, bool pe
     }();
     if (session_store.is_error()) {
         dbgln("Sessions will not be persisted this session: {}", session_store.error());
-        m_session_store = SessionStore::create(make_container_availability(), make_containers_are_known());
+        m_session_store = SessionStore::create(make_container_availability(), make_containers_are_known(), SessionStore::StoredSessions::Unreachable);
     } else {
         m_session_store = session_store.release_value();
     }

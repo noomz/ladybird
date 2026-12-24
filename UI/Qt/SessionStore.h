@@ -188,7 +188,13 @@ public:
     static ErrorOr<Database::MigrationOutcome> migrate_schema(Database::Database&, Database::MigrationMode = Database::MigrationMode::Apply);
 
     static ErrorOr<NonnullOwnPtr<SessionStore>> create(Database::Database&, SessionLaunchPolicy = SessionLaunchPolicy::None, ContainerAvailability = {}, ContainersAreKnown = {});
-    static NonnullOwnPtr<SessionStore> create(ContainerAvailability = {}, ContainersAreKnown = {});
+    // What is on disk beside a store that keeps everything in memory: nothing that this run is to keep, or the
+    // sessions of earlier runs, which could not be opened.
+    enum class StoredSessions : u8 {
+        NotKept,
+        Unreachable,
+    };
+    static NonnullOwnPtr<SessionStore> create(ContainerAvailability = {}, ContainersAreKnown = {}, StoredSessions = StoredSessions::NotKept);
 
     ~SessionStore();
 
@@ -242,8 +248,14 @@ public:
     // nothing.
     ErrorOr<void> remove_tabs_of_missing_containers();
     // Drops what the pages of the container kept with their history entries, in every tab that is stored, open or
-    // closed, so that such a tab comes back with its URLs alone.
-    ErrorOr<void> drop_page_state_of(WebView::ContainerId const&);
+    // closed, so that such a tab comes back with its URLs alone. It tells whether this reached the sessions on disk,
+    // which it does not in a run that keeps none there. Stored sessions that could not be opened are an error, as
+    // they still hold what was to be dropped.
+    enum class PageStateDrop : u8 {
+        InMemory,
+        OnDisk,
+    };
+    ErrorOr<PageStateDrop> drop_page_state_of(WebView::ContainerId const&);
 
     // The windows startup recovery kept open, in activation order with the frontmost last. It's handed over once.
     Vector<RestoredSessionWindow> take_launch_plan();
@@ -622,7 +634,7 @@ private:
         Vector<ClosedUnit> m_closed_units;
     };
 
-    SessionStore(Optional<PersistedStorage>, Containers);
+    SessionStore(Optional<PersistedStorage>, Containers, StoredSessions);
 
     bool is_container_available(Optional<WebView::ContainerId> const&) const;
     ErrorOr<void> run_startup_recovery(UnixDateTime recovered_at, SessionLaunchPolicy);
@@ -644,6 +656,7 @@ private:
 
     Optional<PersistedStorage> m_persisted_storage;
     Containers m_containers;
+    StoredSessions m_stored_sessions { StoredSessions::NotKept };
     TransientStorage m_transient_storage;
     RefPtr<Core::Timer> m_flush_timer;
     Vector<PendingTabClose> m_pending_tab_closes;

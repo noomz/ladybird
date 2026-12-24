@@ -453,7 +453,7 @@ ErrorOr<SessionStore::PersistedStorage> SessionStore::PersistedStorage::create(D
 ErrorOr<NonnullOwnPtr<SessionStore>> SessionStore::create(Database::Database& database, SessionLaunchPolicy policy, ContainerAvailability is_container_available, ContainersAreKnown containers_are_known)
 {
     auto persisted_storage = TRY(PersistedStorage::create(database));
-    auto store = adopt_own(*new SessionStore(move(persisted_storage), { move(is_container_available), move(containers_are_known) }));
+    auto store = adopt_own(*new SessionStore(move(persisted_storage), { move(is_container_available), move(containers_are_known) }, StoredSessions::NotKept));
     TRY(store->run_startup_recovery(UnixDateTime::now(), policy));
 
     store->m_flush_timer = Core::Timer::create_repeating(AK::Duration::from_milliseconds(FLUSH_TIMER_INTERVAL_MILLISECONDS), [store = store.ptr()]() {
@@ -464,14 +464,15 @@ ErrorOr<NonnullOwnPtr<SessionStore>> SessionStore::create(Database::Database& da
     return store;
 }
 
-NonnullOwnPtr<SessionStore> SessionStore::create(ContainerAvailability is_container_available, ContainersAreKnown containers_are_known)
+NonnullOwnPtr<SessionStore> SessionStore::create(ContainerAvailability is_container_available, ContainersAreKnown containers_are_known, StoredSessions stored_sessions)
 {
-    return adopt_own(*new SessionStore({}, { move(is_container_available), move(containers_are_known) }));
+    return adopt_own(*new SessionStore({}, { move(is_container_available), move(containers_are_known) }, stored_sessions));
 }
 
-SessionStore::SessionStore(Optional<PersistedStorage> persisted_storage, Containers containers)
+SessionStore::SessionStore(Optional<PersistedStorage> persisted_storage, Containers containers, StoredSessions stored_sessions)
     : m_persisted_storage(move(persisted_storage))
     , m_containers(move(containers))
+    , m_stored_sessions(stored_sessions)
 {
 }
 
@@ -2943,7 +2944,7 @@ ErrorOr<void> SessionStore::remove_tabs_of_missing_containers()
     });
 }
 
-ErrorOr<void> SessionStore::drop_page_state_of(WebView::ContainerId const& container_id)
+ErrorOr<SessionStore::PageStateDrop> SessionStore::drop_page_state_of(WebView::ContainerId const& container_id)
 {
     m_transient_storage.drop_page_state_of(container_id);
     // NB: A close whose write failed is written again from its copy.
@@ -2953,9 +2954,13 @@ ErrorOr<void> SessionStore::drop_page_state_of(WebView::ContainerId const& conta
         for (auto& member : pending.members)
             drop_page_state_of_tab(member.tab, container_id);
     }
-    if (!m_persisted_storage.has_value())
-        return {};
-    return m_persisted_storage->drop_page_state_of(container_id);
+    if (!m_persisted_storage.has_value()) {
+        if (m_stored_sessions == StoredSessions::Unreachable)
+            return Error::from_string_literal("The stored sessions could not be opened, so they keep what the tabs of the container kept of their pages");
+        return PageStateDrop::InMemory;
+    }
+    TRY(m_persisted_storage->drop_page_state_of(container_id));
+    return PageStateDrop::OnDisk;
 }
 
 ErrorOr<void> SessionStore::retry_pending_clear_closed_units()

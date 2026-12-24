@@ -3153,6 +3153,30 @@ TEST_CASE(v15_dropping_the_page_state_of_a_container_keeps_the_urls_of_its_tabs)
 
 // While the containers file cannot be read, the containers that the UI knows are stand-ins with new IDs (SPEC V14). The
 // tabs of the real containers are neither restored nor deleted, whatever a run does meanwhile.
+// A clear is done only once the page state is gone from where the tabs are stored (SPEC V15).
+TEST_CASE(v15_a_page_state_drop_tells_whether_it_reached_the_sessions_on_disk)
+{
+    auto cleared = ContainerId::generate();
+
+    auto database = create_session_database();
+    auto on_disk = TRY_OR_FAIL(SessionStore::create(*database));
+    EXPECT(TRY_OR_FAIL(on_disk->drop_page_state_of(cleared)) == SessionStore::PageStateDrop::OnDisk);
+
+    // A run that keeps no sessions has dropped all that it holds, and nothing on disk.
+    auto in_memory = SessionStore::create();
+    EXPECT(TRY_OR_FAIL(in_memory->drop_page_state_of(cleared)) == SessionStore::PageStateDrop::InMemory);
+
+    // One that could not open its sessions drops what it holds too, but they are left as they were.
+    auto without_its_sessions = SessionStore::create({}, {}, SessionStore::StoredSessions::Unreachable);
+    auto window = TRY_OR_FAIL(without_its_sessions->window_opened());
+    auto tab = MUST(without_its_sessions->tab_opened({ .window_id = window, .initial_url = parse_url("about:blank"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = cleared }));
+    without_its_sessions->update_tab_state({ .tab_id = tab, .history = make_snapshot_with_page_state(), .url = parse_url("https://b.example/"sv) });
+    EXPECT(without_its_sessions->drop_page_state_of(cleared).is_error());
+    auto history = without_its_sessions->load_tab_history(tab);
+    VERIFY(history.has_value());
+    EXPECT(!has_page_state(history->entries));
+}
+
 TEST_CASE(v14_v18_container_tabs_come_back_once_the_containers_are_known_again)
 {
     for (auto policy : { SessionLaunchPolicy::Everything, SessionLaunchPolicy::None }) {
