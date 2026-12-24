@@ -277,11 +277,12 @@ V34: A temporary container is removed, with its data, once it is unused. [test: 
 
 V35: Extensions read and change assignments as site associations, one for each host (I.ext). [test: v35_*]
 - **Mapping.** An association comes from the rules of a host that have no path and no port. An exact rule gives `includeSubdomains` false. A wildcard `*.<host>` gives true, because it covers the host too (V12). If both rules exist and lead to the same container, they are one association with true. If they lead to different containers, both are listed.
-- **Path and port rules.** An association cannot express them. The API never lists, reports, changes or removes them.
+- **Path, port and IPv6 rules.** An association cannot express them. The API never lists, reports, changes or removes them.
 - **Set.** With `includeSubdomains` true, only the wildcard rule of the host remains, and with false only the exact one. If it is omitted, an existing association keeps its value and a new one gets false. If the two rules lead to different containers, only the exact one changes. All of this is one change to the registry (V14).
-- **Asking first.** A rule that the call adds or moves to another container has never_ask set, because the API promises that the site loads there. A rule that already leads to that container keeps its never_ask. If nothing changes, there is no write and no event.
+- **Asking first.** A rule that the call adds or moves to another container has never_ask set, because the API promises that the site loads there. A rule that already leads to that container keeps its never_ask.
+- **No change.** If the host already has the association that the call asks for, all its rules stay, there is no write and no event. This also holds if an exact and a wildcard rule make up the association, as after "remember" on the confirm page (I.confirm-page).
 - **Remove.** Both rules of the host go. If there is none, the call succeeds and changes nothing.
-- **Get.** It returns the association that a load of the host follows by V12, without path and port rules, or null. `site` is then the host of the winning rule, which may be a parent domain.
+- **Get.** It returns the association that a load of the host follows by V12, without path, port and IPv6 rules, or null. `site` is then the host of the winning rule, which may be a parent domain.
 - **Errors.** A `site` with a port, path, wildcard, user or brackets is invalid. `includeSubdomains` is refused for an IP address and a public suffix. An unknown store and a read-only registry give an error.
 - **Event.** onSiteAssociationChanged fires once for each host whose associations changed, whoever changed them. It carries the association, or only `site` if there is none left. If the exact and the wildcard rule lead to different containers, it carries the exact one. A change to never_ask alone fires nothing. When a container is removed, these events come before onRemoved.
 - **Difference from Firefox.** An association covers only the default ports of http and https (V12). Firefox ignores the port.
