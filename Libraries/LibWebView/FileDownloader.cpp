@@ -460,7 +460,7 @@ void FileDownloader::stop_downloads_of(BrowsingSession& session)
 
     auto const session_key = Application::session_key_of(session);
     for (auto const& download : downloads()) {
-        if (download.status == DownloadStatus::InProgress && download.session_key == session_key)
+        if (status_is_active(download.status) && download.session_key == session_key)
             fail_download(download.id, "The data of the container was deleted"_string);
     }
 }

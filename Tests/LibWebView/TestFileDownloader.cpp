@@ -1581,6 +1581,51 @@ TEST_CASE(v9_v15_running_download_ends_with_the_data_of_its_container)
     }
 }
 
+// A paused download makes no request, but the user can resume it, with what was fetched for the container before.
+TEST_CASE(v9_v15_paused_download_ends_with_the_data_of_its_container)
+{
+    Test::HeadlessTestEnvironment environment { "TestFileDownloader"sv, 120 };
+    auto const& test_directory = environment.directory();
+    signal(SIGPIPE, SIG_IGN);
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto& downloader = app->file_downloader();
+    auto container = WebView::Application::containers()[0].id;
+    auto body = make_body(12 * MiB);
+
+    for (auto removes_container : { false, true }) {
+        TestHttpServer server { body, RangeSupport::Yes };
+        auto url = URL::Parser::basic_parse(ByteString::formatted("http://127.0.0.1:{}/file", server.port())).release_value();
+        auto name = removes_container ? "paused-removed"sv : "paused-cleared"sv;
+        auto pause_download = [&](WebView::SessionKey const& key, StringView prefix) {
+            DownloadWatcher watcher;
+            auto id = downloader.download_file(key, url, LexicalPath::join(test_directory, ByteString::formatted("{}{}.bin", prefix, name)));
+            watcher.watch(id);
+            watcher.on_update = [&](auto const& download) {
+                if (download.status == WebView::FileDownloader::DownloadStatus::InProgress && download.can_resume)
+                    downloader.pause_download(download.id);
+            };
+            Core::EventLoop::current().spin_until([&] { return watcher.status() == WebView::FileDownloader::DownloadStatus::Paused || watcher.is_finished(); });
+            EXPECT(watcher.status() == WebView::FileDownloader::DownloadStatus::Paused);
+            return id;
+        };
+        auto id = pause_download(container, ""sv);
+        auto other_id = pause_download(WebView::DefaultSession {}, "other-than-"sv);
+
+        auto is_done = false;
+        if (removes_container)
+            app->remove_container(container)->when_resolved([&](auto) { is_done = true; });
+        else
+            app->clear_container_data(container)->when_resolved([&](auto) { is_done = true; });
+        Core::EventLoop::current().spin_until([&] { return is_done; });
+
+        EXPECT(downloader.download(id)->status == WebView::FileDownloader::DownloadStatus::Failed);
+        downloader.resume_download(id);
+        EXPECT(downloader.download(id)->status == WebView::FileDownloader::DownloadStatus::Failed);
+        EXPECT(downloader.download(other_id)->status == WebView::FileDownloader::DownloadStatus::Paused);
+        downloader.cancel_download(other_id);
+    }
+}
+
 // The store keeps the downloads of the default session only, so quitting loses one of a container.
 TEST_CASE(v21_container_download_does_not_count_as_resumable_after_quitting)
 {
