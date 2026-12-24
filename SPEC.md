@@ -59,11 +59,12 @@ This is a Ladybird fork with containers for each tab. A container is a named, co
 
 ## §I interfaces
 
-- I.container-model: `WebView::Container { ContainerId id; String name; ContainerColor color; ContainerIcon icon; bool is_isolated; Optional<HTTP::Proxy> proxy; }`
+- I.container-model: `WebView::Container { ContainerId id; String name; ContainerColor color; ContainerIcon icon; bool is_isolated; Optional<HTTP::Proxy> proxy; bool is_temporary; }`
   - `ContainerId` is a distinct type over a UUID string. It is stable across restarts.
   - `ContainerColor` is one of blue, turquoise, green, yellow, orange, red, pink, purple, toolbar (the MDN contextualIdentities palette).
   - `ContainerIcon` is one of fingerprint, briefcase, dollar, cart, circle, gift, vacation, food, fruit, pet, tree, chill, fence.
   - `proxy` (T45) is the JSON string `<scheme>://<host>:<port>`. The scheme is http, https, socks4, socks4a, socks5 or socks5h. The field is optional on read. If it is missing, the browser-wide proxy configuration applies, so older files stay valid. It is written only if it is set. V31 has the rules.
+  - `is_temporary` (T49) is optional on read and written only if it is true, so older files stay valid. V34 has the rules.
   - The first run seeds Personal (blue, fingerprint), Work (orange, briefcase), Banking (green, dollar) and Shopping (pink, cart).
 - I.containers-json: `<config>/Containers.json` holds `{ "version": 1, "containers": [Container…], "assignments": [SiteAssignment…], "pending_delete": [ContainerId…], "pending_clear": [ContainerId…] }`. The `proxy` of a container is optional (T45). The lock file is `Containers.json.lock`. The array order is the UI order. `pending_clear` is optional on read and always written. If it is missing, it is empty, so files from before T19 stay valid.
 - I.site-assignment: `SiteAssignment { String host_key; Optional<String> path; ContainerId container; bool never_ask; }`
@@ -74,7 +75,7 @@ This is a Ladybird fork with containers for each tab. A container is a named, co
 - I.container-dir: `<data>/Containers/<id>/` holds `Ladybird.db`, `FileSystem/`, `ServiceWorkers/`, `Cache/` and `Permissions.json`.
 - I.session-key: `WebView::SessionKey = Variant<DefaultSession, PrivateSession, ContainerId>`. It replaces `IsPrivate` wherever code chooses a session. `IsPrivate` stays as a derived query.
 - I.app-api: `Application` has `containers()`, `create_container`, `update_container`, `remove_container`, `clear_container_data`, `session_for(SessionKey)`, `assignment_for(URL)`, `set_assignment` and `remove_assignment`. `remove_container` returns `Promise<RemoveContainerResult{Removed,Deferred}>`. It gives an error for an unknown ID, an open view or a read-only registry. The UI is notified of changes.
-- I.hub-ipc: NewViewRequest in `Services/Hub/HubServer.ipc` and `app_open_*` in `HubClient.ipc` carry a SessionKey. Messages between UI and Hub list, create, update and delete containers, and report changes to the registry.
+- I.hub-ipc: NewViewRequest in `Services/Hub/HubServer.ipc` and `app_open_*` in `HubClient.ipc` carry a SessionKey. Messages between UI and Hub list, create, update and delete containers, and report changes to the registry. A synchronous message creates a temporary container and returns it, so that the UI can open its tab at once. Another one removes a temporary container that is not in use (V34).
 - I.webui: the `about:containers` page (`Base/res/ladybird/about-pages/containers.html`) and the `ContainersUI` handlers follow the register_interfaces pattern of `WebUI/SettingsUI.cpp`. The container editor has a Proxy field (T45). If the field is empty, the browser-wide configuration applies. A saved value is shown in its canonical form. The page has a checkbox "choose a container for each new tab" (V33), which is hidden in a private page.
 - I.confirm-page: `about:container-confirm?token=<t>`
   - The token is single-use and opaque. It is bound to (view, session, target URL) and held in Application. The page URL never contains the raw target URL.
@@ -89,7 +90,7 @@ This is a Ladybird fork with containers for each tab. A container is a named, co
   - Ctrl+Shift+1…9,0 opens a new tab in container n.
   - Container tabs have a color line.
   - The context menu of a container tab has `Hide <name> Tabs` and `Move <name> Tabs to New Window` (T44).
-  - The New Container Tab menu lists `Show Hidden <name> Tabs (n)` below the containers (T42), then **Sort Tabs by Container** (T43).
+  - The New Container Tab menu lists `Show Hidden <name> Tabs (n)` below the containers (T42), then **Sort Tabs by Container** (T43). **New Temporary Container** (T49) follows the containers and opens a tab in a new one. It is disabled if the registry is read-only.
 - I.sessions-db: in the Sessions database of `UI/Qt/SessionStore`, the tab row gains a nullable `container_id`. The restored tab has `RestoredSessionTab.container_id: Optional<ContainerId>`.
 - I.hidden-tabs: `UI/Qt/HiddenContainerTabs` keeps rows of (container_id, url, pinned) in the order of hiding. They are in the Sessions database under a store name of their own, `HiddenContainerTabs`, so its version count does not collide with the upstream `Sessions` versions. If the SessionStore is not persistent, the rows are in memory only.
 - I.download: `WebView::Download` carries a SessionKey. `FileDownloader` finds the RequestServer by session, not by IsPrivate (`FileDownloader.cpp:252,641`, `.h:66,104-132`).
@@ -264,6 +265,15 @@ V33: The setting `chooseContainerForNewTab` makes the new-tab button ask for a c
 - Ctrl+T, **File > New Tab** and **New Tab** in the tab context menu are not affected, as in Firefox.
 - A change applies to open windows at once. A read-only Containers.json does not block the setting.
 
+V34: A temporary container is removed, with its data, once it is unused. [test: v34_*]
+- It is an ordinary container with `is_temporary` set. It is listed after the others, and every other rule applies to it. Its name is "Temporary n" with the lowest free n, and its color follows from n. An edit keeps the flag.
+- It is in use while any of these exists: a tab of it in any window, loaded or not; a hidden tab of it (V28); an active download of it, which a removal would end.
+- The check runs after a tab of the container is destroyed, and not before, because removal fails while the view exists (V9). It runs again when a download ends and when a window opens. Only a container that lost a tab in this run is checked, so a new one that has no tab yet stays.
+- A quit, a restart or a signal is not a close. Nor is closing the last ordinary window, because the session store counts it as left open until another window opens. The tabs come back in the container if the session is restored (V18).
+- After the windows of a start are restored, every temporary container that is not in use is removed. This does not run after an unclean exit, because the user may still restore the tabs, or if the session store is not persistent, because it then does not know them.
+- Removal follows V9 and closes no tab. If a view of the container exists, nothing is removed. In shared-profile mode nothing is removed or marked, because another browser may have tabs of the container. The next exclusive start removes it.
+- The last tab of the container cannot be reopened with Reopen Closed Tab (V18). An ordinary container is never removed by this rule. With a read-only registry (V14), no temporary container can be created.
+
 ## §T tasks
 
 ### P0 baseline
@@ -356,7 +366,7 @@ T45|x|Proxy per container: `Container.proxy` reaches the RequestServer instances
 T46|x|WebExtension `contextualIdentities` and a real `cookieStoreId` in cookies, tabs and windows. Content scripts, webRequest and messages in container tabs. Test|I.ext,V7,V22,V24,V25
 T47|x|Setting: pick a container for every new tab. Test|V33,V10,V13,V24,I.ui-qt,I.webui
 T48|x|Docs: `Documentation/Containers.md` (model, directories, invariants)|-
-T49|.|Temporary containers, deleted automatically when their last tab closes|V9
+T49|.|Temporary containers, deleted automatically when their last tab closes. Test|V34,V9,V14,V18,V28,I.container-model,I.hub-ipc,I.ui-qt
 T50|x|Wildcard and subdomain assignments per V12 (asked for in #6048): parse and match host_key, add in about:containers, name the covering rule in the URL-bar item. Test|V12,V14,I.site-assignment,I.webui,I.ui-qt
 T51|-|Sync containers and assignments. Dropped: there is no account system|-
 T54|x|Path prefix assignments per V12, after T50: `path` in model and JSON, match, set and remove by (host_key, path) over IPC, add in about:containers, name the covering rule in the URL-bar item. Test|V12,V14,I.site-assignment,I.hub-ipc,I.webui,I.ui-qt
