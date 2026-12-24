@@ -40,7 +40,7 @@ This is a Ladybird fork with containers for each tab. A container is a named, co
 - RequestServer and ImageDecoder already run per (session, site), so sockets, DNS and connection pools are isolated without more work (Documentation/ProcessArchitecture.md:32-33).
 - The UI is `UI/Qt` only, which serves Linux and macOS. Do not add a separate AppKit UI.
 - Containers share these, as in Firefox: history (HistoryStore), bookmarks, favicons (FaviconStore), the download list (DownloadStore), Settings.json, autocomplete, and per-host zoom and force-dark (`Settings.cpp:1349-1404`).
-- Extensions see the tabs, cookies, requests and documents of containers as they see those of the default session, each labelled with its store (I.ext), within the permissions they already have. Firefox does the same (user decision 2026-12-23). The private session stays hidden.
+- Extensions see the tabs, cookies, requests and documents of containers as they see those of the default session, each labelled with its store (I.ext), within the permissions they already have. Firefox does the same (user decision 2026-12-23). The private session stays hidden, unless the user allows an extension in private windows (V22).
 - In shared-profile mode (`might_share_profile`, `Application.cpp:2782`), the IndexedDB and service worker stores of containers are memory-only, as they are for the default session.
 - HSTS, permissions and certificate exceptions are isolated per container. This differs from Firefox on purpose. BrowsingSession already isolates them, and sharing them would let a site track the user across containers. Open question: an old wiki says that Firefox shares HSTS, which is unverified.
 - Sync is dropped. Ladybird has no account or sync system (rg Libraries/LibWebView UI Services, 2026-12-17).
@@ -101,7 +101,7 @@ This is a Ladybird fork with containers for each tab. A container is a named, co
   - `contextualIdentities` has its own permission, which shows no prompt. It has get, query, getSupportedColors, getSupportedIcons, create, update, move, remove, onCreated, onUpdated and onRemoved. remove deletes the container and its data without asking the user, as in Firefox (user decision 2026-12-24). An identity has name, icon, iconUrl, color, colorCode and cookieStoreId.
   - In `cookies.*`, `storeId` picks the cookie jar, and a missing one means the default store. `getAllCookieStores` returns the stores of open tabs with their tab IDs. `onChanged` covers every store that is not private.
   - `tabs.Tab.cookieStoreId` is the real store. `tabs.query` filters by it (a string or a list). `tabs.create` and `windows.create` open in it, and require the `cookies` permission for this. `tabs.duplicate` keeps the store.
-  - In `contentScripts.register` and `userScripts.register`, `cookieStoreId` (a string or a list) limits the script to those stores. An unknown store gives an error. webRequest details and `sessions.getRecentlyClosed` tabs carry `cookieStoreId`. The extension popup of a container tab runs in the default session, as the background page does.
+  - In `contentScripts.register` and `userScripts.register`, `cookieStoreId` (a string or a list) limits the script to those stores. An unknown store gives an error. webRequest details and `sessions.getRecentlyClosed` tabs carry `cookieStoreId`. The extension popup of a container tab and the extension sidebar over one run in the default session, as the background page does. A page that a popup or sidebar opens gets the session of that popup or sidebar.
   - `downloads.download` takes `cookieStoreId`, which requires the `cookies` permission. An unknown store gives an error and is never ignored. The download then belongs to that session (V21). A DownloadItem carries `cookieStoreId`, and `downloads.search` and `erase` filter by it.
   - The site association API of `contextualIdentities` has setSiteAssociation, removeSiteAssociation, getSiteAssociation, querySiteAssociations and onSiteAssociationChanged. A SiteAssociation is `{ site, cookieStoreId, includeSubdomains }`. `site` is a host without port, path or wildcard, in lowercase ASCII. V35 has the rules.
 
@@ -197,7 +197,9 @@ V20: When an assigned site reopens, the URL of the confirm page never enters his
 
 V21: A download from session S (start, retry or resume) uses only the RequestServers and cookies of S. [test: v21_download_uses_container_cookies]
 
-V22: Extensions never observe the private session. This covers tabs, cookies, webRequest, webNavigation and content scripts. [test: v22_*]
+V22: An extension never observes the private session, unless the user allows that extension in private windows (user decision 2026-12-24, as upstream does). This is off by default for each extension. It covers tabs, cookies, downloads, webRequest, webNavigation, messages and content scripts. [test: v22_*]
+- What an allowed extension sees of the private session carries the store ID `firefox-private`, never `firefox-default` or that of a container.
+- Allowing an extension there changes nothing about containers. No container exists in a private window.
 - Container data that an extension sees always carries the store ID of its container, never `firefox-default`. A cookie call without `storeId` never reads or changes the cookie jar of a container.
 - For an unknown store, `cookies.get`, `getAll` and `remove` find nothing, `set` gives an error, and a tab call gives an error.
 - Reading the cookies of a dormant container does not create its directory.
@@ -214,7 +216,7 @@ V24: A new top-level load takes its session from the first of these rules that a
 - An answer on the confirm page holds for its tab until the tab closes or the assignment changes (I.confirm-page).
 
 V25: Every filter or lookup across clients (`client.is_private() ==/!=`, `view.is_private() !=`) compares session identity. `is_private()` stays only for privacy policy (UI, extension gating). The allow-list in `Meta/check-session-filters.py` enforces this and runs with the tests. [test: check_session_filters]
-- There is one exception, for extension documents and their messages, ports and events. For these, the default session and the containers are one group, and the private session is apart. The background page lives in the default session, and a content script in a container tab must reach it. The test for the group is `Application::extensions_see` on both sessions.
+- There is one exception, for extension documents and their messages, ports and events. For these, the default session and the containers are one group. The private session is apart, and belongs to the group only for an extension that the user allows there (V22). The background page lives in the default session, and a content script in a container tab must reach it. The test for the group is whether this extension may run in both sessions.
 
 V26: `session_for(ContainerId)` gives an error for an ID that is unknown or in `pending_delete`. It must check the ID before any `create_persistent_session` call, because that factory, `Database::create` and `FileSystemStore::create` make missing directories. It never creates a directory for such an ID and never falls back to the default session. Callers (download retry, restore, IPC) pass the error on. [test: v26_retry_after_delete_fails_closed]
 
