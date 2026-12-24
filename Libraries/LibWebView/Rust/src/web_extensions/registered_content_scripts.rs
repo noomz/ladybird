@@ -915,6 +915,7 @@ impl RegisteredContentScripts {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn for_each_file_of_document<'a>(
         &'a self,
         url: &str,
