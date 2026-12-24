@@ -3150,3 +3150,165 @@ TEST_CASE(v15_dropping_the_page_state_of_a_container_keeps_the_urls_of_its_tabs)
         EXPECT(has_none_of_the_page_state(unit->tabs[0].history));
     }
 }
+
+// While the containers file cannot be read, the containers that the UI knows are stand-ins with new IDs (SPEC V14). The
+// tabs of the real containers are neither restored nor deleted, whatever a run does meanwhile.
+TEST_CASE(v14_v18_container_tabs_come_back_once_the_containers_are_known_again)
+{
+    for (auto policy : { SessionLaunchPolicy::Everything, SessionLaunchPolicy::None }) {
+        auto database = create_session_database();
+        auto work = ContainerId::generate();
+        auto containers_are_known = true;
+        auto start = [&] {
+            return MUST(SessionStore::create(
+                *database, policy,
+                [&](ContainerId const& id) { return containers_are_known && id == work; },
+                [&] { return containers_are_known; }));
+        };
+        auto count_container_tabs = [&] {
+            return select_i64(*database, MUST(String::formatted("SELECT COUNT(*) FROM SessionTabs WHERE container_id = '{}';", work)));
+        };
+        auto count_container_entries = [&] {
+            return select_i64(*database, MUST(String::formatted("SELECT COUNT(*) FROM SessionEntries INNER JOIN SessionHistories ON SessionEntries.history_id = SessionHistories.id INNER JOIN SessionTabs ON SessionHistories.tab_id = SessionTabs.id WHERE SessionTabs.container_id = '{}';", work)));
+        };
+        auto open_tab_with_history = [&](SessionStore& store, SessionWindowId window, StringView url, Optional<ContainerId> container_id) {
+            auto tab = MUST(store.tab_opened({ .window_id = window, .initial_url = parse_url(url), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = move(container_id) }));
+            store.update_tab_state({ .tab_id = tab, .history = make_snapshot({ url }), .url = parse_url(url) });
+            return tab;
+        };
+
+        {
+            auto store = start();
+            auto window = TRY_OR_FAIL(store->window_opened());
+            (void)open_tab_with_history(*store, window, "https://default.example/"sv, {});
+            (void)open_tab_with_history(*store, window, "https://open.example/"sv, work);
+            auto closed_tab = open_tab_with_history(*store, window, "https://closed.example/"sv, work);
+            auto window_of_the_container = TRY_OR_FAIL(store->window_opened());
+            (void)open_tab_with_history(*store, window_of_the_container, "https://alone.example/"sv, work);
+            TRY_OR_FAIL(store->tab_closed({ .tab_id = closed_tab, .closed_at = UnixDateTime::now() }));
+            store->flush_dirty_state();
+            quit_cleanly(*store, { window, window_of_the_container });
+        }
+        EXPECT_EQ(count_container_tabs(), 3);
+        EXPECT_EQ(count_container_entries(), 3);
+
+        containers_are_known = false;
+        for (auto run = 0; run < 2; ++run) {
+            auto store = start();
+            Vector<SessionWindowId> windows;
+            for (auto const& window : store->take_launch_plan()) {
+                windows.append(window.window_id);
+                for (auto const& tab : window.tabs)
+                    EXPECT(!tab.container_id.has_value());
+            }
+            for (auto const& unit : store->recently_closed_units(100))
+                EXPECT(!unit.container_id.has_value());
+            while (true) {
+                auto unit = TRY_OR_FAIL(store->take_most_recently_closed());
+                if (!unit.has_value())
+                    break;
+                for (auto const& tab : unit->tabs)
+                    EXPECT(!tab.container_id.has_value());
+            }
+
+            // NB: What the run closes prunes the closed units, and what it leaves open is recovered by the next start.
+            auto window = TRY_OR_FAIL(store->window_opened());
+            windows.append(window);
+            (void)open_tab_with_history(*store, window, "https://later.example/"sv, {});
+            auto later_closed_tab = open_tab_with_history(*store, window, "https://later-closed.example/"sv, {});
+            TRY_OR_FAIL(store->tab_closed({ .tab_id = later_closed_tab, .closed_at = UnixDateTime::now() }));
+            store->flush_dirty_state();
+            quit_cleanly(*store, windows);
+
+            EXPECT_EQ(count_container_tabs(), 3);
+            EXPECT_EQ(count_container_entries(), 3);
+        }
+
+        containers_are_known = true;
+        auto store = start();
+        Vector<ByteString> restored;
+        Vector<ByteString> reopenable;
+        for (auto const& window : store->take_launch_plan()) {
+            for (auto const& tab : window.tabs) {
+                if (tab.container_id != Optional<ContainerId> { work })
+                    continue;
+                restored.append(tab.url.serialize().to_byte_string());
+                auto history = store->load_tab_history(tab.tab_id);
+                VERIFY(history.has_value());
+                EXPECT_EQ(history->entries[0].url, tab.url);
+            }
+        }
+        while (true) {
+            auto unit = TRY_OR_FAIL(store->take_most_recently_closed());
+            if (!unit.has_value())
+                break;
+            for (auto const& tab : unit->tabs) {
+                if (tab.container_id != Optional<ContainerId> { work })
+                    continue;
+                reopenable.append(tab.active_url.serialize().to_byte_string());
+                VERIFY(tab.history.has_value());
+                EXPECT_EQ(tab.history->entries[0].url, tab.active_url);
+            }
+        }
+        quick_sort(restored);
+        quick_sort(reopenable);
+        // NB: A window that was left open is restored only if the user has the browser restore everything.
+        if (policy == SessionLaunchPolicy::Everything) {
+            EXPECT_EQ(restored, (Vector<ByteString> { "https://alone.example/", "https://open.example/" }));
+            EXPECT_EQ(reopenable, (Vector<ByteString> { "https://closed.example/" }));
+        } else {
+            EXPECT(restored.is_empty());
+            EXPECT_EQ(reopenable, (Vector<ByteString> { "https://alone.example/", "https://closed.example/", "https://open.example/" }));
+        }
+    }
+}
+
+// Reopening a closed window while the containers are not known leaves its container tabs where they are.
+TEST_CASE(v14_v18_reopening_a_closed_window_keeps_the_tabs_of_containers_that_are_not_known)
+{
+    auto work = ContainerId::generate();
+    for (auto persists : { true, false }) {
+        auto database = create_session_database();
+        auto containers_are_known = true;
+        auto is_available = [&]() -> SessionStore::ContainerAvailability {
+            return [&](ContainerId const& id) { return containers_are_known && id == work; };
+        };
+        auto are_known = [&]() -> SessionStore::ContainersAreKnown {
+            return [&] { return containers_are_known; };
+        };
+        auto store = persists ? TRY_OR_FAIL(SessionStore::create(*database, SessionLaunchPolicy::None, is_available(), are_known())) : SessionStore::create(is_available(), are_known());
+
+        auto window = TRY_OR_FAIL(store->window_opened());
+        (void)open_tab(*store, window, "https://default.example/"sv);
+        auto container_tab = MUST(store->tab_opened({ .window_id = window, .initial_url = parse_url("https://work.example/"sv), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = work }));
+        store->update_tab_state({ .tab_id = container_tab, .history = make_snapshot({ "https://work.example/"sv }), .url = parse_url("https://work.example/"sv) });
+        TRY_OR_FAIL(store->window_closing({ .window_id = window, .active_tab_index = 0, .closed_at = UnixDateTime::now() }));
+
+        containers_are_known = false;
+        EXPECT_EQ(store->recently_closed_units(10).size(), 1uz);
+        EXPECT_EQ(store->recently_closed_units(10)[0].tab_count, 1uz);
+        auto unit = TRY_OR_FAIL(store->take_most_recently_closed());
+        VERIFY(unit.has_value());
+        EXPECT_EQ(unit->tabs.size(), 1uz);
+        EXPECT_EQ(unit->tabs[0].active_url.serialize(), "https://default.example/"sv);
+        auto reopening_window = TRY_OR_FAIL(store->window_opened());
+        auto reopened = persists
+            ? Optional<SessionStore::ReopenedTab> { SessionStore::ReopenedTab { .unit_id = unit->id, .tab_id = *unit->tabs[0].tab_id, .active_url = unit->tabs[0].active_url, .current_used_step_index = unit->tabs[0].current_used_step_index } }
+            : Optional<SessionStore::ReopenedTab> {};
+        (void)TRY_OR_FAIL(store->tab_opened({ .window_id = reopening_window, .initial_url = unit->tabs[0].active_url, .insertion_index = {}, .is_active = SessionStore::IsActive::Yes }, move(reopened)));
+        EXPECT(!store->has_closed_units());
+        EXPECT(!TRY_OR_FAIL(store->take_most_recently_closed()).has_value());
+        if (persists)
+            EXPECT_EQ(select_i64(*database, MUST(String::formatted("SELECT COUNT(*) FROM SessionTabs WHERE container_id = '{}';", work))), 1);
+
+        containers_are_known = true;
+        EXPECT(store->has_closed_units());
+        auto rest = TRY_OR_FAIL(store->take_most_recently_closed());
+        VERIFY(rest.has_value());
+        EXPECT_EQ(rest->tabs.size(), 1uz);
+        EXPECT_EQ(rest->tabs[0].active_url.serialize(), "https://work.example/"sv);
+        EXPECT_EQ(rest->tabs[0].container_id, Optional<ContainerId> { work });
+        VERIFY(rest->tabs[0].history.has_value());
+        EXPECT_EQ(rest->tabs[0].history->entries[0].url.serialize(), "https://work.example/"sv);
+    }
+}

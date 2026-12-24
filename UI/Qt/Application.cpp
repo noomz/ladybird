@@ -1512,22 +1512,27 @@ void Application::create_session_store(ByteString const& data_directory, bool pe
             return RemoteContainers::the().container_for(container_id).has_value();
         };
     };
+    // NB: While the containers file cannot be read, the containers here are stand-ins with new IDs (SPEC V14), so a tab
+    //     of a container that the session store holds is not one of a container that is gone.
+    auto make_containers_are_known = []() -> SessionStore::ContainersAreKnown {
+        return [] { return !RemoteContainers::the().state_for(WebView::IsPrivate::No).is_read_only; };
+    };
     RefPtr<Database::Database> database_in_use;
     auto session_store = [&]() -> ErrorOr<NonnullOwnPtr<SessionStore>> {
         if (!persists_sessions)
-            return SessionStore::create(make_container_availability());
+            return SessionStore::create(make_container_availability(), make_containers_are_known());
 
         // Fall back without modifying the existing Sessions database.
         auto session_database = TRY(Database::Database::create(data_directory, "Sessions"sv, { .foreign_keys = Database::Database::ForeignKeys::Yes }));
         if (TRY(SessionStore::migrate_schema(session_database)) != Database::MigrationOutcome::Success)
             return Error::from_string_literal("Sessions database was created by a newer Ladybird version");
-        auto store = TRY(SessionStore::create(session_database, launch_restore_policy(), make_container_availability()));
+        auto store = TRY(SessionStore::create(session_database, launch_restore_policy(), make_container_availability(), make_containers_are_known()));
         database_in_use = move(session_database);
         return store;
     }();
     if (session_store.is_error()) {
         dbgln("Sessions will not be persisted this session: {}", session_store.error());
-        m_session_store = SessionStore::create(make_container_availability());
+        m_session_store = SessionStore::create(make_container_availability(), make_containers_are_known());
     } else {
         m_session_store = session_store.release_value();
     }

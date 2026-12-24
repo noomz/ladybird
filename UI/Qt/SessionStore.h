@@ -169,11 +169,26 @@ public:
     };
 
     using ContainerAvailability = Function<bool(WebView::ContainerId const&)>;
+    // Whether the containers are known at all, which they are not while the containers file cannot be read (SPEC V14).
+    using ContainersAreKnown = Function<bool()>;
+    // A stored tab of a container that is gone is deleted and never restored (SPEC V18). While the containers are not
+    // known, no tab of a container is restored, and none is deleted: it comes back once they are known again.
+    enum class ContainerState : u8 {
+        Available,
+        Gone,
+        Unknown,
+    };
+    struct Containers {
+        ContainerAvailability is_available;
+        ContainersAreKnown are_known;
+
+        ContainerState state_of(Optional<WebView::ContainerId> const&) const;
+    };
 
     static ErrorOr<Database::MigrationOutcome> migrate_schema(Database::Database&, Database::MigrationMode = Database::MigrationMode::Apply);
 
-    static ErrorOr<NonnullOwnPtr<SessionStore>> create(Database::Database&, SessionLaunchPolicy = SessionLaunchPolicy::None, ContainerAvailability = {});
-    static NonnullOwnPtr<SessionStore> create(ContainerAvailability = {});
+    static ErrorOr<NonnullOwnPtr<SessionStore>> create(Database::Database&, SessionLaunchPolicy = SessionLaunchPolicy::None, ContainerAvailability = {}, ContainersAreKnown = {});
+    static NonnullOwnPtr<SessionStore> create(ContainerAvailability = {}, ContainersAreKnown = {});
 
     ~SessionStore();
 
@@ -445,6 +460,12 @@ private:
         Optional<WebView::ContainerId> container_id {};
     };
 
+    // The tabs of a window that can be restored, and those that wait until their containers are known again.
+    struct RecoveredTabs {
+        Vector<RecoveredTab> tabs;
+        Vector<RecoveredTab> tabs_of_unknown_containers;
+    };
+
     struct RecoveredWindow {
         SessionWindowId id { 0 };
         Vector<RecoveredTab> tabs;
@@ -478,7 +499,7 @@ private:
             i64 active_tab_index { 0 };
         };
 
-        ErrorOr<RecoveryResult> recover_open_windows(RecoveryWrite const&, IdAllocator& session_id_allocator, IdAllocator& close_sequence_allocator, ContainerAvailability const&);
+        ErrorOr<RecoveryResult> recover_open_windows(RecoveryWrite const&, IdAllocator& session_id_allocator, IdAllocator& close_sequence_allocator, Containers const&);
         ErrorOr<void> clear_restore_at_launch();
         ErrorOr<void> clear_startup_recovery_origin();
         ErrorOr<void> delete_session_rows(SessionWindowId);
@@ -489,8 +510,8 @@ private:
 
         ErrorOr<IdAllocators> create_id_allocators();
         ErrorOr<WebView::SessionHistorySnapshot> load_tab_snapshot(SessionTabId, size_t current_used_step_index);
-        ErrorOr<Vector<ClosedUnit>> load_closed_units(ContainerAvailability const&);
-        ErrorOr<TakenClosedUnit> take_closed_unit(SessionWindowId, i64 active_tab_index, ContainerAvailability const&);
+        ErrorOr<Vector<ClosedUnit>> load_closed_units(Containers const&);
+        ErrorOr<TakenClosedUnit> take_closed_unit(SessionWindowId, i64 active_tab_index, Containers const&);
         ErrorOr<bool> compact_closed_unit(SessionWindowId);
 
         NonnullRefPtr<Database::Database> database;
@@ -506,7 +527,7 @@ private:
         ErrorOr<void> apply_window_metadata(WindowMetadataWrite const&);
         ErrorOr<void> insert_closed_unit_row(ClosedUnitWrite const&);
         ErrorOr<void> delete_tab_rows(SessionTabId);
-        ErrorOr<Vector<RecoveredTab>> read_recovered_tabs(SessionWindowId, ContainerAvailability const&);
+        ErrorOr<RecoveredTabs> read_recovered_tabs(SessionWindowId, Containers const&);
         ErrorOr<void> reparent_tabs(SessionWindowId, Vector<RecoveredTab> const&);
         ErrorOr<void> write_session_metadata(SessionWindowId, i64 active_tab_index, i64 activation_sequence);
         ErrorOr<void> write_session_geometry(SessionWindowId, SessionWindowGeometry const&);
@@ -593,7 +614,7 @@ private:
         Vector<ClosedUnit> m_closed_units;
     };
 
-    explicit SessionStore(Optional<PersistedStorage>, ContainerAvailability = {});
+    SessionStore(Optional<PersistedStorage>, Containers);
 
     bool is_container_available(Optional<WebView::ContainerId> const&) const;
     ErrorOr<void> run_startup_recovery(UnixDateTime recovered_at, SessionLaunchPolicy);
@@ -614,7 +635,7 @@ private:
     static u32 max_closed_units(UnitKind);
 
     Optional<PersistedStorage> m_persisted_storage;
-    ContainerAvailability m_is_container_available;
+    Containers m_containers;
     TransientStorage m_transient_storage;
     RefPtr<Core::Timer> m_flush_timer;
     Vector<PendingTabClose> m_pending_tab_closes;
