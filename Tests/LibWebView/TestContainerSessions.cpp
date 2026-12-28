@@ -8,6 +8,7 @@
 #include <LibCore/Directory.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/File.h>
+#include <LibDatabase/Database.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibTest/TemporaryDirectory.h>
 #include <LibTest/TestCase.h>
@@ -463,6 +464,85 @@ TEST_CASE(v15_clear_gives_an_error_for_data_that_cannot_be_loaded_since_the_regi
     auto data = TRY_OR_FAIL(sessions.prepare_to_clear_data(without_data));
     EXPECT(data.result == WebView::ClearContainerDataResult::Cleared);
     EXPECT(!data.session);
+
+    // A tab that opens now gets a session in memory, which does not reach the data on disk either.
+    (void)TRY_OR_FAIL(sessions.session_for(with_data));
+    EXPECT(sessions.prepare_to_clear_data(with_data).is_error());
+    EXPECT(!sessions.has_sessions_for_all_data_on_disk());
+}
+
+TEST_CASE(v15_clear_of_a_loaded_container_works_after_the_registry_became_read_only)
+{
+    Core::EventLoop event_loop;
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    auto sessions = sessions_in(directory, exclusive_test_options());
+    auto marked = sessions.registry().containers()[0].id;
+    auto unmarked = sessions.registry().containers()[1].id;
+    for (auto const& container_id : { marked, unmarked })
+        (void)TRY_OR_FAIL(sessions.session_for(container_id));
+    EXPECT(TRY_OR_FAIL(sessions.mark_pending_clear(marked)));
+
+    write_containers_file(directory, "{"sv);
+    EXPECT(sessions.registry().mark_pending_clear(unmarked).is_error());
+    EXPECT(sessions.registry().is_read_only());
+    EXPECT(sessions.has_sessions_for_all_data_on_disk());
+    for (auto const& container_id : { marked, unmarked })
+        EXPECT(TRY_OR_FAIL(sessions.prepare_to_clear_data(container_id)).session);
+
+    // The mark is still in the file, so the start that can read it again would clear the container once more.
+    EXPECT(sessions.unmark_pending_clear(marked, ContainerRegistry::PendingClearMarks::All).is_error());
+    EXPECT(!sessions.unmark_pending_clear(unmarked, ContainerRegistry::PendingClearMarks::All).is_error());
+}
+
+TEST_CASE(v19_data_of_a_container_of_another_browser_is_out_of_reach_once_the_registry_is_read_only)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    auto sessions = sessions_in(directory, exclusive_test_options());
+    // Another browser makes a container, and then the file cannot be read any more.
+    (void)make_container_directory(directory, unknown_id);
+    EXPECT(sessions.has_sessions_for_all_data_on_disk());
+    write_containers_file(directory, "{"sv);
+    EXPECT(sessions.registry().mark_pending_clear(sessions.registry().containers()[0].id).is_error());
+    EXPECT(!sessions.has_sessions_for_all_data_on_disk());
+}
+
+// The stores of such a container are in memory, so wiping them leaves everything on disk.
+TEST_CASE(v15_clear_gives_an_error_for_a_database_of_a_newer_version)
+{
+    Core::EventLoop event_loop;
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    auto container_id = [&] {
+        auto sessions = sessions_in(directory, exclusive_test_options());
+        auto container_id = sessions.registry().containers()[0].id;
+        (void)MUST(sessions.session_for(container_id));
+        EXPECT(MUST(sessions.prepare_to_clear_data(container_id)).session);
+        EXPECT(sessions.has_sessions_for_all_data_on_disk());
+        return container_id;
+    }();
+    {
+        auto database = MUST(Database::Database::create(ContainerSessions::container_directory(data_directory(directory), container_id), "Ladybird"sv));
+        database->execute_statement(MUST(database->prepare_statement("UPDATE SchemaVersions SET version = 100000;"sv)), {});
+    }
+    auto sessions = sessions_in(directory, exclusive_test_options());
+    EXPECT(sessions.prepare_to_clear_data(container_id).is_error());
+    EXPECT(!sessions.has_sessions_for_all_data_on_disk());
+}
+
+TEST_CASE(v19_data_of_containers_is_out_of_reach_if_the_registry_cannot_be_read_at_the_start)
+{
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    write_containers_file(directory, "{"sv);
+    // A file is not the data of a container.
+    MUST(Core::Directory::create(ContainerRegistry::containers_directory(data_directory(directory)), Core::Directory::CreateDirectories::Yes));
+    (void)MUST(Core::File::open(LexicalPath::join(ContainerRegistry::containers_directory(data_directory(directory)), ".DS_Store"sv).string(), Core::File::OpenMode::Write));
+    EXPECT(sessions_in(directory).has_sessions_for_all_data_on_disk());
+    (void)make_container_directory(directory, work_id);
+    EXPECT(!sessions_in(directory).has_sessions_for_all_data_on_disk());
+
+    // A run without the database keeps nothing on disk, so nothing there is its own to clear.
+    auto options = test_options();
+    options.disable_sql_database = WebView::DisableSQLDatabase::Yes;
+    EXPECT(sessions_in(directory, options).has_sessions_for_all_data_on_disk());
 }
 
 TEST_CASE(v9_exclusive_start_finishes_removal_interrupted_at_any_step)

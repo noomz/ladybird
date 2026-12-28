@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: BSD-2-Clause
  */
 
+#include <AK/AllOf.h>
 #include <AK/LexicalPath.h>
 #include <LibCore/DirIterator.h>
 #include <LibDatabase/Database.h>
@@ -107,6 +108,7 @@ ErrorOr<NonnullRefPtr<BrowsingSession>> ContainerSessions::session_for(Container
     //     good start. Nothing of a profile whose database is disabled is kept either.
     if (keeps_data_in_memory_only()) {
         session = create_memory_only_session();
+        m_containers_with_session_in_memory.set(id);
     } else {
         auto directory = container_directory(m_data_directory, id);
         auto cache_directory = cache_directory_in(directory);
@@ -137,6 +139,39 @@ RefPtr<BrowsingSession> ContainerSessions::loaded_session(ContainerId const& id)
     return nullptr;
 }
 
+// NB: Once the containers file cannot be read any more, a session that is created keeps nothing on disk, like that of a
+//     stand-in. The container is one of the profile, though, and no session reaches what it has there.
+bool ContainerSessions::has_data_out_of_reach(ContainerId const& id) const
+{
+    if (!m_registry_was_readable_at_start || !m_registry.is_read_only() || m_options.disable_sql_database == DisableSQLDatabase::Yes)
+        return false;
+    if (m_sessions.contains(id) && !m_containers_with_session_in_memory.contains(id))
+        return false;
+    return FileSystem::is_directory(container_directory(m_data_directory, id));
+}
+
+bool ContainerSessions::has_sessions_for_all_data_on_disk() const
+{
+    if (m_options.disable_sql_database == DisableSQLDatabase::Yes)
+        return true;
+    // NB: The directories tell what containers there are, as the registry does not if its file cannot be read: it has
+    //     stand-ins, or lacks a container that another browser has made since.
+    return all_of(ContainerRegistry::container_ids_on_disk(m_data_directory), [&](auto const& id) {
+        // NB: What is left of a container that is gone or being deleted goes with its removal.
+        if (m_registry.pending_delete().contains_slow(id) || (!m_registry.is_read_only() && !m_registry.find(id).has_value()))
+            return true;
+        return m_sessions.contains(id) && !m_containers_with_session_in_memory.contains(id) && !lacks_a_store_on_disk(id);
+    });
+}
+
+// NB: A browser that may share the profile never opens some of the stores, in the default session too, and says nothing
+//     of it there. In one that has the profile to itself, the data is there and cannot be opened, as that of a newer
+//     version.
+bool ContainerSessions::lacks_a_store_on_disk(ContainerId const& id) const
+{
+    return !m_options.might_share_profile && m_containers_with_stores_out_of_reach.contains(id);
+}
+
 ErrorOr<RefPtr<BrowsingSession>> ContainerSessions::session_with_data(ContainerId const& id)
 {
     if (!m_registry.find(id).has_value())
@@ -144,15 +179,11 @@ ErrorOr<RefPtr<BrowsingSession>> ContainerSessions::session_with_data(ContainerI
     if (m_registry.pending_delete().contains_slow(id))
         return Error::from_string_literal("Container is being deleted");
 
+    if (has_data_out_of_reach(id))
+        return Error::from_string_literal("The data of the container cannot be loaded until the containers file is fixed");
     if (auto session = loaded_session(id))
         return session;
-
-    auto has_data_on_disk = FileSystem::is_directory(container_directory(m_data_directory, id));
-    // NB: Once the containers file cannot be read any more, a session keeps nothing on disk, like that of a stand-in.
-    //     This container is one of the profile, though, and no session reaches what it has there.
-    if (has_data_on_disk && m_registry_was_readable_at_start && m_registry.is_read_only() && m_options.disable_sql_database == DisableSQLDatabase::No)
-        return Error::from_string_literal("The data of the container cannot be loaded until the containers file is fixed");
-    if (keeps_data_in_memory_only() || !has_data_on_disk)
+    if (keeps_data_in_memory_only() || !FileSystem::is_directory(container_directory(m_data_directory, id)))
         return RefPtr<BrowsingSession> {};
 
     return RefPtr<BrowsingSession> { TRY(session_for(id)) };
@@ -167,7 +198,10 @@ ErrorOr<ContainerSessions::DataToClear> ContainerSessions::prepare_to_clear_data
         return DataToClear { .result = ClearContainerDataResult::Deferred, .session = nullptr };
     }
 
-    return DataToClear { .result = ClearContainerDataResult::Cleared, .session = TRY(session_with_data(id)) };
+    auto session = TRY(session_with_data(id));
+    if (lacks_a_store_on_disk(id))
+        return Error::from_string_literal("The container has data that cannot be opened in this run");
+    return DataToClear { .result = ClearContainerDataResult::Cleared, .session = move(session) };
 }
 
 ErrorOr<bool> ContainerSessions::mark_pending_clear(ContainerId const& id)
@@ -180,8 +214,10 @@ ErrorOr<bool> ContainerSessions::mark_pending_clear(ContainerId const& id)
 
 ErrorOr<void> ContainerSessions::unmark_pending_clear(ContainerId const& id, ContainerRegistry::PendingClearMarks marks)
 {
-    // NB: A container that keeps nothing on disk was not cleared there, so a mark that an earlier run left stays.
-    if (keeps_data_in_memory_only())
+    // NB: A mark that was made before the containers file became unreadable is still in it, so not taking it back is an
+    //     error. Otherwise, a container that keeps nothing on disk was not cleared there, and a mark that an earlier run
+    //     left stays.
+    if (keeps_data_in_memory_only() && !(m_registry_was_readable_at_start && m_registry.pending_clear().contains_slow(id)))
         return {};
     return m_registry.unmark_pending_clear(id, marks);
 }

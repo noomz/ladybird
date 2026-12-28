@@ -1280,10 +1280,12 @@ ErrorOr<SessionStore::RecoveryResult> SessionStore::PersistedStorage::recover_op
                 //     counts as. As a closed window, an exit that keeps the pinned tabs alone would delete it.
                 if (!candidate.was_open)
                     TRY(reopen_session(candidate.id));
+                result.waiting_windows.append(candidate.id);
                 return Optional<Vector<RecoveredTab>> {};
             }
             auto waiting_window_id = TRY(session_id_allocator.allocate());
             TRY(insert_open_window(waiting_window_id));
+            result.waiting_windows.append(waiting_window_id);
             TRY(reparent_tabs(waiting_window_id, recovered.tabs_of_unknown_containers));
             TRY(write_session_metadata(waiting_window_id, 0, candidate.activation_sequence));
             if (candidate.geometry.has_value())
@@ -1981,6 +1983,8 @@ ErrorOr<void> SessionStore::run_startup_recovery(UnixDateTime recovered_at, Sess
         m_session_id_allocator, m_close_sequence_allocator, m_containers));
     m_consecutive_unclean_exits = recovery.consecutive_unclean_exits;
     m_follows_restart = recovery.follows_restart;
+    m_windows_waiting_for_containers = move(recovery.waiting_windows);
+    m_recovered_at = canonicalized_to_milliseconds(recovered_at);
 
     for (auto& window : recovery.windows) {
         m_transient_storage.open_window(window.id);
@@ -2907,6 +2911,10 @@ ErrorOr<void> SessionStore::remove_entries_accessed_since(UnixDateTime since)
             closed_units.append(unit_id);
     }
     m_units_being_reopened.remove_all_matching([&](auto, auto closed_at) { return closed_at >= since; });
+    // NB: The tabs of containers that are not known are not shown, but they are history all the same (SPEC V18). Nothing
+    //     tells when a window that waits was last used, so it counts as closed when this run recovered the windows.
+    if (m_recovered_at >= since)
+        closed_units.extend(move(m_windows_waiting_for_containers));
 
     for (auto closed_unit : closed_units) {
         if (!pending_clear.closed_units.contains_slow(closed_unit))

@@ -95,6 +95,10 @@ public:
     // the sessions show all that the containers of the profile have on disk, with no store that is in memory instead.
     bool load_sessions_with_data();
 
+    // Whether a session on disk was created for each container of the profile that has data there. A container whose
+    // session keeps its data in memory has data that no clearing of this run reaches.
+    bool has_sessions_for_all_data_on_disk() const;
+
     // Gives each session created so far the proxy that its container has now, and returns those whose proxy changed.
     Vector<NonnullRefPtr<BrowsingSession>> update_proxies();
 
@@ -102,6 +106,8 @@ public:
 
 private:
     bool keeps_data_in_memory_only() const;
+    bool has_data_out_of_reach(ContainerId const&) const;
+    bool lacks_a_store_on_disk(ContainerId const&) const;
     void sweep();
     void finish_pending_clears();
 
@@ -113,6 +119,8 @@ private:
     HashMap<ContainerId, NonnullRefPtr<BrowsingSession>> m_sessions;
     // The containers whose session lacks a store that is on disk, as when another browser holds it.
     HashTable<ContainerId> m_containers_with_stores_out_of_reach;
+    // The containers that got a session in memory, because the containers file could not be read.
+    HashTable<ContainerId> m_containers_with_session_in_memory;
 };
 
 }

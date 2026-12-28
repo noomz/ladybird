@@ -4603,6 +4603,7 @@ NonnullRefPtr<Core::Promise<Empty>> Application::clear_browsing_data(ClearBrowsi
 {
     RefPtr<Core::Promise<Empty>> promise;
     bool did_change_history = false;
+    bool reached_all_containers = true;
 
     if (options.delete_cached_files == ClearBrowsingDataOptions::Delete::Yes) {
         promise = m_request_server_manager->clear_cache(options.since);
@@ -4629,6 +4630,7 @@ NonnullRefPtr<Core::Promise<Empty>> Application::clear_browsing_data(ClearBrowsi
     if (options.delete_site_data == ClearBrowsingDataOptions::Delete::Yes) {
         // NB: The caches of containers that no tab used this run are cleared from disk, so their site data is too.
         m_container_sessions->load_sessions_with_data();
+        reached_all_containers = m_container_sessions->has_sessions_for_all_data_on_disk();
 
         for_each_live_session([&](BrowsingSession& session) {
             session.cookie_jar->expire_cookies_accessed_since(options.since);
@@ -4651,6 +4653,15 @@ NonnullRefPtr<Core::Promise<Empty>> Application::clear_browsing_data(ClearBrowsi
         Core::deferred_invoke([promise]() {
             promise->resolve({});
         });
+    }
+
+    if (!reached_all_containers) {
+        auto promise_with_error = Core::Promise<Empty>::construct();
+        promise->when_resolved([promise_with_error](Empty) {
+                   promise_with_error->reject(Error::from_string_literal("The data of some containers could not be reached"));
+               })
+            .when_rejected([promise_with_error](Error& error) { promise_with_error->reject(move(error)); });
+        return promise_with_error;
     }
 
     return promise.release_nonnull();

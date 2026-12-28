@@ -495,6 +495,8 @@ private:
         u32 consecutive_unclean_exits { 0 };
         bool follows_restart { false };
         Vector<RecoveredWindow> windows;
+        // The windows that hold the tabs of containers that are not known, and stay as they are in this run.
+        Vector<SessionWindowId> waiting_windows;
     };
 
     // Applies mutations atomically while preserving persisted row invariants.
@@ -669,6 +671,8 @@ private:
     u32 m_consecutive_unclean_exits { 0 };
     bool m_follows_restart { false };
     Vector<RestoredSessionWindow> m_launch_plan;
+    Vector<SessionWindowId> m_windows_waiting_for_containers;
+    UnixDateTime m_recovered_at;
 
     IdAllocator m_session_id_allocator;
     IdAllocator m_tab_id_allocator;

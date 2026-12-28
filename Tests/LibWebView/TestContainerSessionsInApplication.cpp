@@ -715,6 +715,36 @@ TEST_CASE(v19_start_clears_what_a_forgotten_extension_left_in_dormant_containers
     EXPECT_EQ(extension_origins_of(app->profile()).complete_list(), (Vector { URL::Parser::basic_parse(forgotten_extension_url)->origin().serialize() }));
 }
 
+TEST_CASE(v19_clear_browsing_data_gives_an_error_for_containers_out_of_reach)
+{
+    auto site_origin = URL::Parser::basic_parse("https://site.example.test/"sv)->origin();
+    for (auto becomes_unreadable : { false, true }) {
+        Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+        auto app = TRY_OR_FAIL(environment.create_application<ExclusiveTestApplication>());
+        leave_data_in_dormant_containers(app->profile(), site_origin);
+        auto& default_storage = *WebView::Application::default_session().storage_jar;
+        default_storage.set_item(WebView::StorageEndpointType::LocalStorage, site_origin.serialize(), "marker"_utf16, "set"_utf16);
+
+        if (becomes_unreadable) {
+            auto file = MUST(Core::File::open(LexicalPath::join(app->profile().paths().config, "Containers.json"sv).string(), Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
+            MUST(file->write_until_depleted("{"sv));
+            file->close();
+            EXPECT(WebView::Application::create_container("New"_string, WebView::ContainerColor::Red, WebView::ContainerIcon::Circle, false).is_error());
+            EXPECT(WebView::Application::containers_are_read_only());
+        }
+
+        auto cleared = false;
+        auto failed = false;
+        app->clear_browsing_data({ .delete_site_data = WebView::Application::ClearBrowsingDataOptions::Delete::Yes })
+            ->when_resolved([&](Empty) { cleared = true; })
+            .when_rejected([&](Error&) { failed = true; });
+        Core::EventLoop::current().spin_until([&] { return cleared || failed; });
+        EXPECT_EQ(failed, becomes_unreadable);
+        // What can be reached is cleared all the same.
+        EXPECT(!default_storage.get_item(WebView::StorageEndpointType::LocalStorage, site_origin.serialize(), "marker"_utf16).has_value());
+    }
+}
+
 // NB: The container has data of an extension that the list leaves out, which a start that looked there would delete.
 TEST_CASE(v19_ordinary_start_loads_no_dormant_container)
 {

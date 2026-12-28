@@ -202,6 +202,9 @@ document.addEventListener("WebUIMessage", event => {
         updateBrowsingDataSizes(event.detail.data);
     } else if (event.detail.name === "clearedBrowsingData") {
         estimateBrowsingDataSizes();
+    } else if (event.detail.name === "clearBrowsingDataFailed") {
+        estimateBrowsingDataSizes();
+        window.alert("Ladybird could not remove all of the data. Some of it is still on this device.");
     } else if (event.detail.name === "loadPasskeys") {
         updatePasskeys(event.detail.data);
     } else if (event.detail.name === "passkeyRemovalFailed") {

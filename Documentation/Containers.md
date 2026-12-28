@@ -45,6 +45,8 @@ History, bookmarks, favicons, settings, zoom levels and the list of downloads ar
 <data>/
     Ladybird.db                 The default session, and unfinished downloads
     Sessions.db                 Open, closed and hidden tabs, each with the ID of its container
+    Extensions/
+        ContainerExtensionOrigins.json  The extensions whose data a container may hold
     Containers/
         <container ID>/
             Ladybird.db         Cookies, localStorage, HSTS, IndexedDB, and records of service workers and caches
@@ -69,6 +71,7 @@ The file is parsed strictly. If any part of it is wrong, the whole file counts a
 1. `ContainerRegistry::load()` reads `Containers.json`. If there is no file, it writes one with the default containers. If there is no file but `<data>/Containers/` has directories of containers, it lists those as "Recovered 1" and so on, under their old IDs.
 2. The sweep deletes each directory in `<data>/Containers/` that belongs to no container, or to one in `pending_delete`. Directories whose name is not a container ID are left alone.
 3. The data of each container in `pending_clear` is deleted.
+4. If an extension in `ContainerExtensionOrigins.json` is gone, or that list is not complete, every container is loaded to delete what removed extensions left there. An ordinary start loads none.
 
 Steps 2 and 3 delete data, so they only run when the file was read without an error and no other browser can be using the profile.
 
@@ -194,7 +197,7 @@ The numbers are those of the rules in [SPEC.md](../SPEC.md).
 
 **Check the ID before you touch the disk (V26).** Making a persistent session creates its directories. Ask `ContainerSessions::session_for()`, which checks first. Use `session_with_data()` if you only want to look at what is there, as it makes no directory for a container that has none.
 
-**Reach every session (V19).** Code that handled "the default and the private session" must handle containers too. `Application::for_each_live_session()` covers the sessions in use. A container that no tab has used in this run has no session yet, so code that clears data calls `ContainerSessions::load_sessions_with_data()` first.
+**Reach every session (V19).** Code that handled "the default and the private session" must handle containers too. `Application::for_each_live_session()` covers the sessions in use. A container that no tab has used in this run has no session yet, so code that clears data calls `ContainerSessions::load_sessions_with_data()` first. It then asks `has_sessions_for_all_data_on_disk()`, and gives an error if some data was out of reach.
 
 **Leave the spare process to the default session (V4).** The **WebContent** process that is kept ready for the next tab already belongs to the default session.
 

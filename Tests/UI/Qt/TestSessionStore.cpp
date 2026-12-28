@@ -3287,6 +3287,52 @@ TEST_CASE(v14_v18_container_tabs_come_back_once_the_containers_are_known_again)
     }
 }
 
+// The tabs of containers that are not known are not shown, so the user could not delete them in any other way.
+TEST_CASE(v18_clearing_the_history_deletes_the_tabs_that_wait_for_their_containers)
+{
+    for (auto clears_all : { true, false }) {
+        auto database = create_session_database();
+        auto work = ContainerId::generate();
+        auto containers_are_known = true;
+        auto start = [&] {
+            return MUST(SessionStore::create(
+                *database, SessionLaunchPolicy::Everything,
+                [&](ContainerId const& id) { return containers_are_known && id == work; },
+                [&] { return containers_are_known; }));
+        };
+        auto count_tabs = [&](StringView condition) {
+            return select_i64(*database, MUST(String::formatted("SELECT COUNT(*) FROM SessionTabs WHERE container_id {};", condition)));
+        };
+        auto open_tab = [&](SessionStore& store, SessionWindowId window, StringView url, Optional<ContainerId> container_id) {
+            return MUST(store.tab_opened({ .window_id = window, .initial_url = parse_url(url), .insertion_index = {}, .is_active = SessionStore::IsActive::No, .container_id = move(container_id) }));
+        };
+
+        {
+            auto store = start();
+            auto mixed_window = TRY_OR_FAIL(store->window_opened());
+            (void)open_tab(*store, mixed_window, "https://default.example/"sv, {});
+            (void)open_tab(*store, mixed_window, "https://open.example/"sv, work);
+            auto closed_tab = open_tab(*store, mixed_window, "https://closed.example/"sv, work);
+            auto window_of_the_container = TRY_OR_FAIL(store->window_opened());
+            (void)open_tab(*store, window_of_the_container, "https://alone.example/"sv, work);
+            TRY_OR_FAIL(store->tab_closed({ .tab_id = closed_tab, .closed_at = UnixDateTime::now() }));
+            store->flush_dirty_state();
+            quit_cleanly(*store, { mixed_window, window_of_the_container });
+        }
+        EXPECT_EQ(count_tabs("IS NOT NULL"sv), 3);
+
+        containers_are_known = false;
+        auto store = start();
+        EXPECT_EQ(count_tabs("IS NOT NULL"sv), 3);
+        // Nothing of what waits is from after the start.
+        auto since = clears_all ? UnixDateTime::epoch() : UnixDateTime::now() + AK::Duration::from_seconds(3600);
+        TRY_OR_FAIL(store->remove_entries_accessed_since(since));
+        EXPECT_EQ(count_tabs("IS NOT NULL"sv), clears_all ? 0 : 3);
+        // The window that this run restored is open, and stays.
+        EXPECT_EQ(count_tabs("IS NULL"sv), 1);
+    }
+}
+
 // Reopening a closed window while the containers are not known leaves its container tabs where they are.
 TEST_CASE(v14_v18_reopening_a_closed_window_keeps_the_tabs_of_containers_that_are_not_known)
 {
