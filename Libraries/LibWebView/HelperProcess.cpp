@@ -206,7 +206,7 @@ enum class MayBeInspected : u8 {
 // identity. The policy is the one the helper enters once it runs, read here for the systems that confine a process from
 // outside.
 template<typename SpawnFunction>
-static ErrorOr<ChildIdentity> launch_helper_process(StringView server_name, Vector<ByteString> arguments, Sandbox::Policy const& sandbox_policy, IsPrivate is_private, SpawnFunction&& spawn, MayBeInspected may_be_inspected = MayBeInspected::Yes)
+static ErrorOr<ChildIdentity> launch_helper_process(StringView server_name, Vector<ByteString> arguments, Sandbox::Policy const& sandbox_policy, SessionKey const& session_key, SpawnFunction&& spawn, MayBeInspected may_be_inspected = MayBeInspected::Yes)
 {
     auto process_type = WebView::process_type_from_name(server_name).value();
     auto const& browser_options = WebView::Application::browser_options();
@@ -328,7 +328,7 @@ static ErrorOr<ChildIdentity> launch_helper_process(StringView server_name, Vect
 
         if (!result.is_error()) {
             auto process = result.release_value();
-            process.set_is_private(is_private);
+            process.set_session_key(session_key);
             if (crash_report)
                 process.set_crash_report(crash_report.release_nonnull());
 #if defined(AK_OS_LINUX)
@@ -369,11 +369,11 @@ static ErrorOr<NonnullRefPtr<ClientType>> launch_server_process(
     StringView server_name,
     Vector<ByteString> arguments,
     Sandbox::Policy const& sandbox_policy,
-    IsPrivate is_private,
+    SessionKey const& session_key,
     ClientArguments&&... client_arguments)
 {
     RefPtr<ClientType> client;
-    auto identity = TRY(launch_helper_process(server_name, move(arguments), sandbox_policy, is_private, [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<WebView::Process> {
+    auto identity = TRY(launch_helper_process(server_name, move(arguments), sandbox_policy, session_key, [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<WebView::Process> {
         auto [process, new_client] = TRY(WebView::Process::spawn<ClientType>(WebView::process_type_from_name(server_name).value(), options, capture_output, forward<ClientArguments>(client_arguments)...));
         client = move(new_client);
         return move(process);
@@ -388,6 +388,10 @@ static ErrorOr<NonnullRefPtr<ClientType>> launch_server_process(
 template<typename ClientType>
 static ErrorOr<NonnullRefPtr<ClientType>> launch_server_process_for(Optional<u64> owner_child_id, IsPrivate is_private, StringView server_name, Vector<ByteString> arguments, Sandbox::Policy const& sandbox_policy, Optional<Utf16String> const& site = {}, MayBeInspected may_be_inspected = MayBeInspected::Yes)
 {
+    // NB: A server works in the session of its owner, which the caller only tells apart by privacy.
+    auto owner = owner_child_id.has_value() ? Application::process_manager().find_child(*owner_child_id) : OptionalNone {};
+    auto session_key = owner.has_value() ? owner->session_key() : session_key_for(is_private);
+
     RefPtr<ClientType> client;
     auto spawn = [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<WebView::Process> {
         auto [process, new_client] = TRY(WebView::Process::spawn<ClientType>(WebView::process_type_from_name(server_name).value(), options, capture_output));
@@ -397,7 +401,7 @@ static ErrorOr<NonnullRefPtr<ClientType>> launch_server_process_for(Optional<u64
         client = move(new_client);
         return move(process);
     };
-    auto identity = TRY(launch_helper_process(server_name, move(arguments), sandbox_policy, is_private, spawn, may_be_inspected));
+    auto identity = TRY(launch_helper_process(server_name, move(arguments), sandbox_policy, session_key, spawn, may_be_inspected));
 
     if constexpr (requires { client->set_child_identity(ChildIdentity {}); })
         client->set_child_identity(identity);
@@ -459,7 +463,7 @@ ErrorOr<NonnullRefPtr<WebView::WebContentClient>> launch_web_content_process(Bro
     if (web_content_options.proxy_autoconfig_url.has_value())
         arguments.append(ByteString::formatted("--proxy-autoconfig-url={}", *web_content_options.proxy_autoconfig_url));
 
-    auto client = TRY(launch_server_process<WebView::WebContentClient>("ladybird-render"sv, move(arguments), RendererSandbox::sandbox_policy(s_ladybird_resource_root), session.is_private(), session, initial_page_id, root_navigable_id));
+    auto client = TRY(launch_server_process<WebView::WebContentClient>("ladybird-render"sv, move(arguments), RendererSandbox::sandbox_policy(s_ladybird_resource_root), Application::session_key_of(session), session, initial_page_id, root_navigable_id));
     TRY(connect_to_font_service(*client));
 
     // The test-only messages live on their own endpoint pair, over a transport that only exists in test mode.
@@ -497,7 +501,7 @@ ErrorOr<void> launch_webrtc_client_process(WebContentClient& client, IPC::Channe
     }
 
     // NB: The renderer's sandbox does not let it spawn processes, so the Browser launches the helper.
-    TRY(launch_helper_process("ladybird-webrtc"sv, move(arguments), WebRTCClient::sandbox_policy(network_access), client.is_private(), [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<WebView::Process> {
+    TRY(launch_helper_process("ladybird-webrtc"sv, move(arguments), WebRTCClient::sandbox_policy(network_access), Application::session_key_of(client.session()), [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<WebView::Process> {
         auto process = TRY(WebView::Process::spawn_with_startup_channel(ProcessType::WebRTCClient, options, capture_output, helper_end.handle()));
         process.set_owner_child_id(client.child_id());
         return process;
@@ -677,7 +681,7 @@ ErrorOr<NonnullRefPtr<WebView::CompositorClient>> launch_compositor_process(Byte
         arguments.append(builder.to_byte_string());
     }
 
-    auto client = TRY(launch_server_process<WebView::CompositorClient>("ladybird-gpu"sv, move(arguments), Compositor::sandbox_policy(s_ladybird_resource_root), IsPrivate::No));
+    auto client = TRY(launch_server_process<WebView::CompositorClient>("ladybird-gpu"sv, move(arguments), Compositor::sandbox_policy(s_ladybird_resource_root), DefaultSession {}));
     TRY(connect_to_font_service(*client));
     return client;
 }
@@ -737,7 +741,6 @@ static Vector<ByteString> files_that_requests_are_answered_from(StringView resou
 
 ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_process(ByteString const& cache_path, Optional<Utf16String> const& site, BrowsingSession const& session, HTTPDiskCacheMode http_disk_cache_mode)
 {
-    auto is_private = session.is_private();
     auto const& request_server_options = Application::request_server_options();
 
     Vector<ByteString> arguments;
@@ -779,7 +782,7 @@ ErrorOr<NonnullRefPtr<Requests::RequestControlClient>> launch_request_server_pro
     auto sandbox_policy = RequestServer::sandbox_policy(request_server_options.certificates, substituted_files, disk_cache_directory.map([](auto const& directory) -> StringView { return directory; }));
 
     RefPtr<Requests::RequestControlClient> client;
-    TRY(launch_helper_process("ladybird-net"sv, move(arguments), sandbox_policy, is_private, [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<Process> {
+    TRY(launch_helper_process("ladybird-net"sv, move(arguments), sandbox_policy, Application::session_key_of(session), [&](Core::ProcessSpawnOptions const& options, bool capture_output) -> ErrorOr<Process> {
         auto [process, new_client] = TRY(Process::spawn<Requests::RequestControlClient>(ProcessType::RequestServer, options, capture_output));
         if (site.has_value())
             process.set_site_url(URL::Parser::basic_parse(*site));

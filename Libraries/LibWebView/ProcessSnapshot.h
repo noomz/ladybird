@@ -17,6 +17,7 @@
 #include <LibWebView/Export.h>
 #include <LibWebView/Forward.h>
 #include <LibWebView/ProcessType.h>
+#include <LibWebView/SessionKey.h>
 
 namespace WebView {
 
@@ -54,7 +55,7 @@ struct ProcessSnapshot {
     u64 child_id { 0 };
     pid_t pid { 0 };
     ProcessType type { ProcessType::Browser };
-    IsPrivate is_private { IsPrivate::No };
+    SessionKey session_key { DefaultSession {} };
     Optional<Utf16String> title;
     Optional<URL::URL> site_url;
     Optional<u64> owner_child_id;

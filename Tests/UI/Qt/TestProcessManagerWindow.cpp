@@ -14,6 +14,7 @@
 #include <LibWebView/ProcessManager.h>
 #include <LibWebView/ProcessSnapshot.h>
 #include <UI/Qt/ProcessManagerWindow.h>
+#include <UI/Qt/RemoteContainers.h>
 
 #include <QAction>
 #include <QApplication>
@@ -122,7 +123,7 @@ TEST_CASE(sites_group_processes_by_privacy)
                 WebView::ProcessSnapshot process;
                 process.child_id = snapshots.size() + 1;
                 process.type = type;
-                process.is_private = is_private;
+                process.session_key = WebView::session_key_for(is_private);
                 process.site_url = site_url;
                 process.owner_child_id = owner;
                 process.memory_usage_bytes = process.child_id * 1024;
@@ -175,6 +176,61 @@ TEST_CASE(sites_group_processes_by_privacy)
     EXPECT(!private_site->isHidden());
     EXPECT(!private_site->child(0)->isHidden());
     EXPECT(!ungrouped_request_server->isHidden());
+}
+
+TEST_CASE(v7_sites_group_processes_by_session)
+{
+    Core::EventLoop event_loop;
+    Core::ResourceImplementation::install(make<Core::ResourceImplementationFile>(TEST_RESOURCE_ROOT ""sv));
+    auto work = WebView::ContainerId::generate();
+    // NB: The name holds a place marker of Qt, which must be shown as it is.
+    auto odd = WebView::ContainerId::generate();
+    auto unknown = WebView::ContainerId::generate();
+    auto& containers = Ladybird::RemoteContainers::the();
+    auto state = containers.state_for(WebView::IsPrivate::No);
+    ScopeGuard restore_containers = [&] { containers.set_state(state.containers, state.site_assignments, state.is_read_only); };
+    containers.set_state({ { .id = work, .name = "Work"_string }, { .id = odd, .name = "%1"_string } }, {}, false);
+
+    Ladybird::ProcessManagerWindow window({
+        .take_snapshots = [&]() -> Vector<WebView::ProcessSnapshot> {
+            using enum WebView::ProcessType;
+            auto site = URL::Parser::basic_parse("https://example.com/"sv);
+            Vector<WebView::ProcessSnapshot> snapshots;
+            auto add_process = [&](WebView::ProcessType type, WebView::SessionKey session_key, Optional<URL::URL> const& site_url) {
+                WebView::ProcessSnapshot process;
+                process.child_id = snapshots.size() + 1;
+                process.type = type;
+                process.session_key = move(session_key);
+                process.site_url = site_url;
+                snapshots.append(move(process));
+            };
+            add_process(WebContent, WebView::DefaultSession {}, site);
+            add_process(WebContent, WebView::PrivateSession {}, site);
+            add_process(WebContent, work, site);
+            add_process(RequestServer, work, site);
+            add_process(WebContent, odd, site);
+            add_process(WebContent, unknown, site);
+            add_process(RequestServer, work, {});
+            return snapshots;
+        },
+        .end_process = {},
+        .favicon_hash = {},
+        .favicon_png = {},
+    });
+    window.show();
+    auto* processes = window.findChild<QTreeWidget*>();
+    auto child_count_of = [&](QString const& name) {
+        auto rows = processes->findItems(name, Qt::MatchExactly);
+        return rows.size() == 1 ? rows.first()->childCount() : -1;
+    };
+    // The request server without a site, the sites heading, and the five sessions that have the site open.
+    EXPECT_EQ(processes->topLevelItemCount(), 7);
+    EXPECT_EQ(child_count_of("example.com"), 1);
+    EXPECT_EQ(child_count_of("example.com (Private)"), 1);
+    EXPECT_EQ(child_count_of("example.com (Work)"), 2);
+    EXPECT_EQ(child_count_of("example.com (%1)"), 1);
+    EXPECT_EQ(child_count_of("example.com (Container)"), 1);
+    EXPECT_EQ(child_count_of("ladybird-net (Work)"), 0);
 }
 
 TEST_CASE(browser_is_not_terminable_and_can_be_copied)

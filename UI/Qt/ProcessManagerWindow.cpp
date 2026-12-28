@@ -18,6 +18,7 @@
 #include <UI/Qt/HubConnection.h>
 #include <UI/Qt/Icon.h>
 #include <UI/Qt/ProcessManagerWindow.h>
+#include <UI/Qt/RemoteContainers.h>
 #include <UI/Qt/StringUtils.h>
 #include <UI/Qt/Theme.h>
 
@@ -88,7 +89,7 @@ enum class RowKind {
 };
 
 // Process rows are identified by the process's child ID, which, unlike its PID, never comes to name another process.
-// Site rows are identified by their site and privacy.
+// Site rows are identified by their site and session.
 constexpr int ChildIDRole = Qt::UserRole + 1;
 constexpr int KindRole = Qt::UserRole + 2;
 constexpr int SiteKeyRole = Qt::UserRole + 3;
@@ -454,6 +455,28 @@ private:
 
 }
 
+static QString key_of_session(WebView::SessionKey const& session_key)
+{
+    return session_key.visit(
+        [](WebView::DefaultSession) { return QStringLiteral("regular"); },
+        [](WebView::PrivateSession) { return QStringLiteral("private"); },
+        [](WebView::ContainerId const& id) { return QStringLiteral("container-") + qstring_from_ak_string(id.to_string()); });
+}
+
+// The name of a row, followed by the session that it belongs to, unless that is the ordinary one.
+static QString name_in_session(QString const& name, WebView::SessionKey const& session_key)
+{
+    return session_key.visit(
+        [&](WebView::DefaultSession) { return name; },
+        [&](WebView::PrivateSession) { return ProcessManagerWindow::tr("%1 (Private)").arg(name); },
+        [&](WebView::ContainerId const&) {
+            auto container = RemoteContainers::the().container_for(session_key);
+            auto container_name = container.has_value() ? qstring_from_ak_string(container->name) : ProcessManagerWindow::tr("Container");
+            // NB: Both are replaced at once, as a name may itself hold a place marker.
+            return ProcessManagerWindow::tr("%1 (%2)").arg(name, container_name);
+        });
+}
+
 // The processes that are the browser itself, which cannot go without taking everything else with them.
 static bool is_browser_process(WebView::ProcessType type)
 {
@@ -805,13 +828,12 @@ void ProcessManagerWindow::refresh()
             own_processes.append(&process);
             continue;
         }
-        auto is_private = process.is_private == WebView::IsPrivate::Yes;
-        auto site_key = (is_private ? QStringLiteral("private:") : QStringLiteral("regular:")) + site_name;
+        auto site_key = key_of_session(process.session_key) + ':' + site_name;
         auto site = sites.find_if([&](auto const& site) { return site.key == site_key; });
         if (site == sites.end()) {
             Site new_site;
             new_site.key = site_key;
-            new_site.name = is_private ? tr("%1 (Private)").arg(site_name) : site_name;
+            new_site.name = name_in_session(site_name, process.session_key);
             sites.append(AK::move(new_site));
             site = sites.end() - 1;
         }
@@ -855,8 +877,7 @@ void ProcessManagerWindow::refresh()
         if (is_ungrouped) {
             if (process.title.has_value() && process.type != WebView::ProcessType::WebContent)
                 name += QStringLiteral(" — ") + qstring_from_utf16_string(*process.title);
-            if (process.is_private == WebView::IsPrivate::Yes)
-                name = tr("%1 (Private)").arg(name);
+            name = name_in_session(name, process.session_key);
         }
         item->setText(Name, name);
         item->setToolTip(Name, name);

@@ -164,7 +164,7 @@ TEST_CASE(request_server_snapshots_report_session_privacy)
     auto site_url = URL::Parser::basic_parse(site);
     auto has_request_server = [&](Optional<URL::URL> const& url, WebView::IsPrivate is_private) {
         auto match = snapshots.first_matching([&](auto const& snapshot) {
-            return snapshot.type == WebView::ProcessType::RequestServer && snapshot.site_url == url && snapshot.is_private == is_private;
+            return snapshot.type == WebView::ProcessType::RequestServer && snapshot.site_url == url && WebView::is_private(snapshot.session_key) == is_private;
         });
         return match.has_value();
     };

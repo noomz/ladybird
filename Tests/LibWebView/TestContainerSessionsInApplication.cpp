@@ -32,9 +32,12 @@
 #include <LibWebView/Extension.h>
 #include <LibWebView/HSTSStore.h>
 #include <LibWebView/HeadlessWebView.h>
+#include <LibWebView/HelperProcess.h>
+#include <LibWebView/ImageDecoderControlClient.h>
 #include <LibWebView/IndexedDBStore.h>
 #include <LibWebView/PermissionManager.h>
 #include <LibWebView/ProcessManager.h>
+#include <LibWebView/ProcessSnapshot.h>
 #include <LibWebView/RequestServerManager.h>
 #include <LibWebView/ServiceWorkerRegistry.h>
 #include <LibWebView/SessionKey.h>
@@ -340,6 +343,37 @@ TEST_CASE(v6_pages_and_child_frames_of_a_tab_stay_in_its_session)
             EXPECT_EQ(&page.client().session(), &view->session());
         });
         EXPECT(hosting_pages >= 2);
+    }
+}
+
+// The Task Manager tells the rows of one site apart by the session that each process names.
+TEST_CASE(v7_process_snapshots_name_the_session)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<TestApplication>());
+    auto theme = TRY_OR_FAIL(load_test_theme());
+    auto const& containers = WebView::Application::containers();
+    auto site = "https://example.com"_utf16;
+
+    WebView::SessionKey const keys[] = { WebView::DefaultSession {}, WebView::PrivateSession {}, containers[0].id, containers[1].id };
+    for (auto const& key : keys) {
+        auto view = TRY_OR_FAIL(WebView::HeadlessWebView::try_create(theme, { 800, 600 }, key));
+        auto page_child_id = view->page().client().child_id();
+        (void)TRY_OR_FAIL(WebView::Application::request_server_manager().instance_for_site(view->session(), site));
+        auto image_decoder = TRY_OR_FAIL(WebView::launch_image_decoder_process(page_child_id, view->is_private(), site));
+
+        auto snapshots = WebView::process_snapshots(WebView::Application::process_manager());
+        auto count = [&](auto const& matches) {
+            size_t matching = 0;
+            for (auto const& snapshot : snapshots) {
+                if (snapshot.session_key == key && matches(snapshot))
+                    ++matching;
+            }
+            return matching;
+        };
+        EXPECT_EQ(count([&](auto const& snapshot) { return snapshot.child_id == page_child_id; }), 1u);
+        EXPECT_EQ(count([&](auto const& snapshot) { return snapshot.type == WebView::ProcessType::RequestServer && snapshot.site_url == URL::Parser::basic_parse(site); }), 1u);
+        EXPECT_EQ(count([&](auto const& snapshot) { return snapshot.type == WebView::ProcessType::ImageDecoder && snapshot.owner_child_id == page_child_id && snapshot.site_url.has_value(); }), 1u);
     }
 }
 
