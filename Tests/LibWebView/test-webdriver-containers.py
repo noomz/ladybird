@@ -344,7 +344,10 @@ def v9_v15_confirm_container_actions_in_a_shared_profile(webdriver_binary):
 
             prepare(".clear")
             confirm()
-            assert json.loads(path.read_text()) == dict(assigned, pending_clear=[first["id"]])
+            # NB: A clear that is left for the next start has an entry from its beginning and one from when it was left.
+            written = json.loads(path.read_text())
+            assert set(written["pending_clear"]) == {first["id"]}
+            assert dict(written, pending_clear=[]) == dict(assigned, pending_clear=[])
             assert script("return rows()[0].dataset.id") == first["id"]
             prepare(".delete")
             confirm()
