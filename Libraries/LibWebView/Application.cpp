@@ -61,6 +61,7 @@
 #include <LibWebView/BrowserArguments.h>
 #include <LibWebView/CompositorClient.h>
 #include <LibWebView/CompositorPresentationClient.h>
+#include <LibWebView/ContainerExtensionOrigins.h>
 #include <LibWebView/ContainerProxy.h>
 #include <LibWebView/ContainerSessions.h>
 #include <LibWebView/CookieJar.h>
@@ -948,6 +949,7 @@ void Application::initialize_extensions(ProfileOwnership ownership)
     auto ui_locale = m_settings->languages().is_empty() ? "en-US"_string : m_settings->languages().first();
     auto uuids_path = LexicalPath::join(profile().paths().data, "Extensions"sv, "ExtensionUUIDs.json"sv).string();
     m_extension_registry = make<ExtensionRegistry>(move(uuids_path), ui_locale);
+    m_container_extension_origins = make<ContainerExtensionOrigins>(LexicalPath::join(profile().paths().data, "Extensions"sv, "ContainerExtensionOrigins.json"sv).string());
     m_extension_registry->reserve_browser_shortcuts(browser_shortcuts());
     m_extension_registry->set_allow_unsigned(settings().config_variable_as_bool(ConfigVariableID::AllowUnsignedExtensions));
 
@@ -970,19 +972,7 @@ void Application::initialize_extensions(ProfileOwnership ownership)
     // NB: Site data that no extension's UUID owns is what a browser that stopped, or a store that failed, left of a
     //     forgotten UUID. Only the browser that owns the profile has its stores on disk to look in.
     if (ownership == ProfileOwnership::Owner) {
-        m_container_sessions->load_sessions_with_data();
-        auto range = ExtensionRegistry::storage_key_range();
-        Vector<String> storage_keys;
-        for_each_live_session([&](BrowsingSession& session) {
-            storage_keys.extend(session.storage_jar->storage_keys_in_range(range.first, range.end));
-            if (session.file_system_store)
-                storage_keys.extend(session.file_system_store->storage_keys_in_range(range.first, range.end));
-            if (session.indexed_db_store)
-                storage_keys.extend(session.indexed_db_store->storage_keys_in_range(range.first, range.end));
-            if (session.service_worker_store)
-                storage_keys.extend(session.service_worker_store->storage_keys_in_range(range.first, range.end));
-        });
-        m_extension_registry->find_orphaned_origins(storage_keys);
+        clear_site_data_of_extensions(take_origins_of_extensions_removed_before_start());
     }
     clear_site_data_of_forgotten_extensions();
 
@@ -1042,6 +1032,68 @@ static void fire_management_event(String const& name, Optional<JsonObject> info)
             continue;
         WebContentPage::for_each_extension_document(*observer, [&](WebContentPage& page, Web::HTML::CrossProcessId document_id) { page.async_deliver_extension_event(document_id, {}, 0, name, json); }, WebContentPage::IncludeDocumentsToCommit::Yes);
     }
+}
+
+// Finds the extensions that are gone and whose site data may be left. The containers are only loaded to look in them if
+// the list of the extensions that they may hold data of does not rule that out.
+Vector<String> Application::take_origins_of_extensions_removed_before_start()
+{
+    auto range = ExtensionRegistry::storage_key_range();
+    // Returns whether each store could tell what it has.
+    auto add_storage_keys_of = [&](BrowsingSession& session, Vector<String>& storage_keys) {
+        auto read_every_store = true;
+        auto add_storage_keys_in = [&](auto const& store) {
+            if (!store)
+                return;
+            auto keys = store->storage_keys_in_range(range.first, range.end);
+            if (keys.is_error()) {
+                warnln("Unable to list the storage keys of extensions: {}", keys.error());
+                read_every_store = false;
+                return;
+            }
+            storage_keys.extend(keys.release_value());
+        };
+        add_storage_keys_in(session.storage_jar);
+        add_storage_keys_in(session.file_system_store);
+        add_storage_keys_in(session.indexed_db_store);
+        add_storage_keys_in(session.service_worker_store);
+        return read_every_store;
+    };
+
+    Vector<String> storage_keys;
+    for_each_live_session([&](BrowsingSession& session) { (void)add_storage_keys_of(session, storage_keys); });
+    auto listed_origins = m_container_extension_origins->complete_list();
+    if (listed_origins.has_value())
+        storage_keys.extend(*listed_origins);
+    m_extension_registry->find_orphaned_origins(storage_keys);
+    auto removed_origins = m_extension_registry->take_forgotten_origins();
+
+    if (listed_origins.has_value() && !any_of(*listed_origins, [&](auto const& origin) { return removed_origins.contains_slow(origin); }))
+        return removed_origins;
+
+    auto read_every_container = m_container_sessions->load_sessions_with_data();
+    Vector<String> origins_in_containers;
+    m_container_sessions->for_each_session([&](BrowsingSession& session) {
+        if (!add_storage_keys_of(session, origins_in_containers))
+            read_every_container = false;
+    });
+    m_extension_registry->find_orphaned_origins(origins_in_containers);
+    for (auto& origin : m_extension_registry->take_forgotten_origins()) {
+        if (!removed_origins.contains_slow(origin))
+            removed_origins.append(move(origin));
+    }
+
+    if (read_every_container) {
+        // NB: What is found now is deleted next, but stays listed until a later scan has seen that it is gone.
+        Vector<String> origins_without_data;
+        for (auto const& origin : removed_origins) {
+            if (!origins_in_containers.contains_slow(origin))
+                origins_without_data.append(origin);
+        }
+        if (auto result = m_container_extension_origins->did_scan_containers(origins_in_containers, origins_without_data); result.is_error())
+            warnln("Unable to list the extensions whose data is in containers: {}", result.error());
+    }
+    return removed_origins;
 }
 
 ErrorOr<NonnullRefPtr<Extension>, String> Application::load_extension(StringView directory)
@@ -1256,6 +1308,9 @@ ErrorOr<void, String> Application::start_extension_background_page_for_testing(S
 
 void Application::did_load_extension(NonnullRefPtr<Extension> const& extension, ExtensionLoadEvent event)
 {
+    // NB: This comes before any page of the extension runs, as one can leave data in a container from then on.
+    if (auto result = m_container_extension_origins->add(extension->base_url().origin().serialize()); result.is_error())
+        warnln("Unable to list the extension {} as one that containers may have data of: {}", extension->id(), result.error());
     // NB: An extension that loads again sets the URL anew, if it sets one.
     m_uninstall_urls_of_removed_extensions.remove(extension->id());
     extension_settings_may_have_changed();
@@ -1652,7 +1707,11 @@ void Application::remove_installed_extension(StringView id)
 //     stays in a page of another origin loses its connections as on any clearing of site data.
 void Application::clear_site_data_of_forgotten_extensions()
 {
-    auto forgotten_origins = m_extension_registry->take_forgotten_origins();
+    clear_site_data_of_extensions(m_extension_registry->take_forgotten_origins());
+}
+
+void Application::clear_site_data_of_extensions(ReadonlySpan<String> forgotten_origins)
+{
     if (forgotten_origins.is_empty())
         return;
     // NB: A page in a container can have shown the extension in an earlier run, without any tab of it in this one.

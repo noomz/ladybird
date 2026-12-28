@@ -115,6 +115,8 @@ ErrorOr<NonnullRefPtr<BrowsingSession>> ContainerSessions::session_for(Container
         auto persistent_session = TRY(create_persistent_session({ .data_directory = move(directory), .permissions_file = move(permissions_file) }, m_options));
         if (persistent_session.database && !persistent_session.database_is_writable)
             warnln("Browsing database of container \"{}\" was created by a newer Ladybird version; its cookies, web storage, IndexedDB databases, service worker registrations, caches of the Cache API and HSTS policies will not be persisted this session", container->name);
+        if (!persistent_session.has_every_store_on_disk)
+            m_containers_with_stores_out_of_reach.set(id);
         session = move(persistent_session.session);
         session->cache_directory = move(cache_directory);
     }
@@ -253,16 +255,24 @@ Vector<NonnullRefPtr<BrowsingSession>> ContainerSessions::update_proxies()
     return changed;
 }
 
-void ContainerSessions::load_sessions_with_data()
+bool ContainerSessions::load_sessions_with_data()
 {
+    // NB: Without the containers file, the containers are stand-ins that do not have the data of the profile's own.
+    //     Nor does a session show what is on disk if the database is disabled.
+    auto shows_all_data = !keeps_data_in_memory_only();
     for (auto const& container : m_registry.containers()) {
-        if (m_sessions.contains(container.id) || m_registry.pending_delete().contains_slow(container.id))
+        if (m_registry.pending_delete().contains_slow(container.id))
             continue;
         if (!FileSystem::is_directory(container_directory(m_data_directory, container.id)))
             continue;
-        if (auto result = session_for(container.id); result.is_error())
+        if (auto result = session_for(container.id); result.is_error()) {
             warnln("Unable to load the data of container \"{}\": {}", container.name, result.error());
+            shows_all_data = false;
+        }
+        if (m_containers_with_stores_out_of_reach.contains(container.id))
+            shows_all_data = false;
     }
+    return shows_all_data;
 }
 
 }

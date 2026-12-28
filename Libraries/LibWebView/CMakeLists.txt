@@ -26,6 +26,8 @@ set(SOURCES
     CompositorPresentationClient.cpp
     Container.cpp
     ContainerConfirmation.cpp
+    ContainerExtensionOrigins.cpp
+    ContainerFile.cpp
     ContainerIPC.cpp
     ContainerNavigation.cpp
     ContainerProxy.cpp

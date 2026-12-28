@@ -10,6 +10,7 @@
 #include <AK/Error.h>
 #include <AK/Function.h>
 #include <AK/HashMap.h>
+#include <AK/HashTable.h>
 #include <AK/NonnullRefPtr.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/Container.h>
@@ -90,8 +91,9 @@ public:
     void for_each_session(Function<void(BrowsingSession&)> const&);
 
     // Creates the session of each container that has a directory, so that clearing data also reaches containers no
-    // tab has used this run. A container without a directory has nothing to clear and does not get one.
-    void load_sessions_with_data();
+    // tab has used this run. A container without a directory has nothing to clear and does not get one. Returns whether
+    // the sessions show all that the containers of the profile have on disk, with no store that is in memory instead.
+    bool load_sessions_with_data();
 
     // Gives each session created so far the proxy that its container has now, and returns those whose proxy changed.
     Vector<NonnullRefPtr<BrowsingSession>> update_proxies();
@@ -109,6 +111,8 @@ private:
     ByteString m_data_directory;
     PersistentSessionOptions m_options;
     HashMap<ContainerId, NonnullRefPtr<BrowsingSession>> m_sessions;
+    // The containers whose session lacks a store that is on disk, as when another browser holds it.
+    HashTable<ContainerId> m_containers_with_stores_out_of_reach;
 };
 
 }

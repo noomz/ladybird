@@ -615,18 +615,16 @@ Requests::CacheSizes ServiceWorkerStore::estimate_size_written_since(UnixDateTim
     return sizes;
 }
 
-Vector<String> ServiceWorkerStore::storage_keys_in_range(String const& first, String const& end) const
+ErrorOr<Vector<String>> ServiceWorkerStore::storage_keys_in_range(String const& first, String const& end) const
 {
     Vector<String> storage_keys;
-    auto result = m_database->try_execute_statement(
+    TRY(m_database->try_execute_statement(
         m_statements.select_storage_keys_in_range,
         [&](auto statement_id) -> ErrorOr<void> {
             storage_keys.append(m_database->result_column<String>(statement_id, 0));
             return {};
         },
-        first, end);
-    if (result.is_error())
-        warnln("Unable to list the storage keys of service worker registrations and caches: {}", result.error());
+        first, end));
     return storage_keys;
 }
 

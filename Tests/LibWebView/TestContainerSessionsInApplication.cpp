@@ -8,6 +8,7 @@
 #include "PageServer.h"
 #include <AK/AnyOf.h>
 #include <AK/LexicalPath.h>
+#include <AK/TemporaryChange.h>
 #include <AK/Utf16String.h>
 #include <LibCore/Directory.h>
 #include <LibCore/EventLoop.h>
@@ -26,6 +27,7 @@
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/Container.h>
+#include <LibWebView/ContainerExtensionOrigins.h>
 #include <LibWebView/ContainerRegistry.h>
 #include <LibWebView/ContainerSessions.h>
 #include <LibWebView/CookieJar.h>
@@ -590,6 +592,15 @@ bool dormant_container_has_data(WebView::Profile const& profile, URL::Origin con
 }
 
 constexpr auto forgotten_extension_url = "moz-extension://6f0c1c9e-6d0a-4c55-9c4f-0f6e5f6d7a11/"sv;
+constexpr auto forgotten_extension_without_data = "moz-extension://0c8b2c0e-1f4e-4a53-8a52-3a3f0b1d2c33"sv;
+
+// What an earlier run listed as the extensions whose data a container may hold, if it kept a complete list.
+Optional<Vector<String>> s_listed_extension_origins;
+
+WebView::ContainerExtensionOrigins extension_origins_of(WebView::Profile const& profile)
+{
+    return WebView::ContainerExtensionOrigins { LexicalPath::join(profile.paths().data, "Extensions"sv, "ContainerExtensionOrigins.json"sv).string() };
+}
 
 // A browser that owns its profile, where an extension that is gone left data in a container before the start.
 class ProfileOwnerTestApplication : public Test::HeadlessApplication {
@@ -622,6 +633,9 @@ private:
 
         for (auto url : { forgotten_extension_url, "https://site.example.test/"sv })
             leave_data_in_dormant_containers(profile(), URL::Parser::basic_parse(url)->origin());
+
+        if (s_listed_extension_origins.has_value())
+            MUST(extension_origins_of(profile()).did_scan_containers(*s_listed_extension_origins, {}));
     }
 };
 
@@ -696,6 +710,34 @@ TEST_CASE(v19_start_clears_what_a_forgotten_extension_left_in_dormant_containers
     EXPECT(!dormant_container_has_data(app->profile(), URL::Parser::basic_parse(forgotten_extension_url)->origin()));
     // The data of a site stays.
     EXPECT(dormant_container_has_data(app->profile(), URL::Parser::basic_parse("https://site.example.test/"sv)->origin()));
+
+    // The list is complete from now on. It keeps the extension until a later start has seen that its data is gone.
+    EXPECT_EQ(extension_origins_of(app->profile()).complete_list(), (Vector { URL::Parser::basic_parse(forgotten_extension_url)->origin().serialize() }));
+}
+
+// NB: The container has data of an extension that the list leaves out, which a start that looked there would delete.
+TEST_CASE(v19_ordinary_start_loads_no_dormant_container)
+{
+    TemporaryChange listed_origins { s_listed_extension_origins, Optional<Vector<String>> { Vector<String> {} } };
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ProfileOwnerTestApplication>());
+    EXPECT(dormant_container_has_data(app->profile(), URL::Parser::basic_parse(forgotten_extension_url)->origin()));
+
+    // An extension that loads is listed, as it can leave data in a container from then on.
+    auto extension = MUST(app->load_extension(TRY_OR_FAIL(FileSystem::real_path("../LibWeb/Extensions/action"sv))));
+    EXPECT_EQ(extension_origins_of(app->profile()).complete_list(), (Vector { extension->base_url().origin().serialize() }));
+}
+
+TEST_CASE(v19_start_clears_what_a_listed_extension_left_in_dormant_containers)
+{
+    auto forgotten_origin = URL::Parser::basic_parse(forgotten_extension_url)->origin();
+    TemporaryChange listed_origins { s_listed_extension_origins, Optional<Vector<String>> { Vector { forgotten_origin.serialize(), MUST(String::from_utf8(forgotten_extension_without_data)) } } };
+    Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ProfileOwnerTestApplication>());
+    EXPECT(!dormant_container_has_data(app->profile(), forgotten_origin));
+    EXPECT(dormant_container_has_data(app->profile(), URL::Parser::basic_parse("https://site.example.test/"sv)->origin()));
+    // The extension that left nothing is dropped, and the other one once a later start finds nothing of it.
+    EXPECT_EQ(extension_origins_of(app->profile()).complete_list(), (Vector { forgotten_origin.serialize() }));
 }
 
 TEST_CASE(v9_v15_container_page_closes_only_the_confirmed_tabs)

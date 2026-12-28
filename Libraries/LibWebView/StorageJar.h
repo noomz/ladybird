@@ -89,7 +89,7 @@ public:
     // Returns false if the items could not be removed from the database, which then keeps them.
     bool clear_storage_key(StorageEndpointType storage_endpoint, String const& storage_key);
     // The storage keys from the first up to the end, but not the end, that have local storage items kept on disk.
-    Vector<String> storage_keys_in_range(String const& first, String const& end) const;
+    ErrorOr<Vector<String>> storage_keys_in_range(String const& first, String const& end) const;
     // Reads don't reach the jar once a process mirrors a bottle, so a mirror marks the bottle accessed when it loads it.
     void mark_accessed(StorageEndpointType storage_endpoint, String const& storage_key);
     u64 usage(String const& storage_key);
@@ -163,7 +163,7 @@ private:
         ErrorOr<u64> usage(String const& storage_key);
         ErrorOr<u64> bottle_usage(StorageEndpointType storage_endpoint, String const& storage_key);
         ErrorOr<Requests::CacheSizes> estimate_storage_size_accessed_since(UnixDateTime since) const;
-        Vector<String> storage_keys_in_range(String const& first, String const& end) const;
+        ErrorOr<Vector<String>> storage_keys_in_range(String const& first, String const& end) const;
 
         // Warns of the first failure only, so that a page that keeps writing does not flood the log.
         void warn_of_failure(StringView operation, Error const&) const;

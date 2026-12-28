@@ -40,6 +40,8 @@ struct PersistentSession {
     RefPtr<Database::Database> database;
     // True if every store, the extra ones included, may write to the database.
     bool database_is_writable { false };
+    // True if every store is the one on disk, so that whatever the paths hold can be seen in the session.
+    bool has_every_store_on_disk { false };
 };
 
 // Creates a non-private session whose stores persist under the given paths. The stores of the session and the extra

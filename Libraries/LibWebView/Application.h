@@ -804,6 +804,8 @@ private:
     void load_installed_extension(StringView id, String const& error_title, ExtensionLoadEvent);
     ErrorOr<void, String> did_change_private_browsing_allowed(StringView id, ErrorOr<InstalledExtensionChange, String>);
     void clear_site_data_of_forgotten_extensions();
+    void clear_site_data_of_extensions(ReadonlySpan<String> origins);
+    Vector<String> take_origins_of_extensions_removed_before_start();
 
     void update_ui_process_loader_config();
 
@@ -1116,6 +1118,7 @@ private:
     RefPtr<BrowsingSession> m_default_session;
     WeakPtr<BrowsingSession> m_private_session;
     OwnPtr<ContainerSessions> m_container_sessions;
+    OwnPtr<ContainerExtensionOrigins> m_container_extension_origins;
     // What is being done to a container, from before its first tab closes until it has ended. A container has one at
     // most, so that neither a second one nor the removal of an unused temporary container gets in its way.
     struct ContainerOperation {

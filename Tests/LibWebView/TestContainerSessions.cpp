@@ -6,12 +6,14 @@
 
 #include <AK/LexicalPath.h>
 #include <LibCore/Directory.h>
+#include <LibCore/EventLoop.h>
 #include <LibCore/File.h>
 #include <LibFileSystem/FileSystem.h>
 #include <LibTest/TemporaryDirectory.h>
 #include <LibTest/TestCase.h>
 #include <LibURL/Parser.h>
 #include <LibWebView/ContainerSessions.h>
+#include <LibWebView/FileSystemStore.h>
 #include <LibWebView/PermissionManager.h>
 #include <LibWebView/SessionKey.h>
 #include <LibWebView/StorageJar.h>
@@ -217,7 +219,7 @@ TEST_CASE(v19_dormant_containers_with_data_load_for_clearing)
     auto sessions = sessions_in(directory);
     size_t created = 0;
     sessions.on_session_created = [&](WebView::ContainerId const&, WebView::BrowsingSession&) { ++created; };
-    sessions.load_sessions_with_data();
+    (void)sessions.load_sessions_with_data();
     EXPECT_EQ(created, 1u);
 
     size_t loaded = 0;
@@ -231,6 +233,41 @@ TEST_CASE(v19_dormant_containers_with_data_load_for_clearing)
     // Loading again creates nothing.
     sessions.load_sessions_with_data();
     EXPECT_EQ(created, 1u);
+}
+
+// NB: A start takes data that it does not see for data that is gone, so a store that is out of reach must be told.
+TEST_CASE(v19_loading_containers_tells_whether_all_of_their_data_is_seen)
+{
+    Core::EventLoop event_loop;
+    Test::TemporaryDirectory directory { "TestContainerSessions"sv };
+    auto options = test_options();
+    options.might_share_profile = false;
+    auto container_id = [&] {
+        auto sessions = sessions_in(directory, options);
+        auto container_id = sessions.registry().containers().first().id;
+        (void)MUST(sessions.session_for(container_id));
+        EXPECT(sessions.load_sessions_with_data());
+        return container_id;
+    }();
+    EXPECT(sessions_in(directory, options).load_sessions_with_data());
+
+    auto disabled_options = options;
+    disabled_options.disable_sql_database = WebView::DisableSQLDatabase::Yes;
+    EXPECT(!sessions_in(directory, disabled_options).load_sessions_with_data());
+
+    // A profile that may be shared has its IndexedDB and service workers in memory.
+    EXPECT(!sessions_in(directory, test_options()).load_sessions_with_data());
+
+    {
+        // Another browser has the file system store of the container.
+        auto path = LexicalPath::join(ContainerSessions::container_directory(data_directory(directory), container_id), "FileSystem"sv).string();
+        auto store = MUST(WebView::FileSystemStore::create(path));
+        auto sessions = sessions_in(directory, options);
+        EXPECT(!sessions.load_sessions_with_data());
+        // It is told again when the session is there already.
+        EXPECT(!sessions.load_sessions_with_data());
+    }
+    EXPECT(sessions_in(directory, options).load_sessions_with_data());
 }
 
 TEST_CASE(v14_read_only_registry_sessions_touch_no_disk)
@@ -249,6 +286,7 @@ TEST_CASE(v14_read_only_registry_sessions_touch_no_disk)
     EXPECT_EQ(session->storage_jar->get_item(WebView::StorageEndpointType::LocalStorage, "https://example.com"_string, "key"_utf16), "value"_utf16);
     EXPECT(session->is_private() == WebView::IsPrivate::No);
     EXPECT(!FileSystem::exists(data_directory(directory)));
+    EXPECT(!sessions.load_sessions_with_data());
 }
 
 TEST_CASE(v14_disabled_database_keeps_container_sessions_in_memory)

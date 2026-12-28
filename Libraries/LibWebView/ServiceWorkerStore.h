@@ -99,7 +99,7 @@ public:
     ErrorOr<void> delete_registration(Web::ServiceWorker::ServiceWorkerRegistrationId);
     Requests::CacheSizes estimate_size_written_since(UnixDateTime) const;
     // The storage keys from the first up to the end, but not the end, that have a registration or a cache kept.
-    Vector<String> storage_keys_in_range(String const& first, String const& end) const;
+    ErrorOr<Vector<String>> storage_keys_in_range(String const& first, String const& end) const;
 
 private:
     struct Statements {

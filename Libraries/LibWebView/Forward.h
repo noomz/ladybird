@@ -45,6 +45,7 @@ class CompositorPresentationClient;
 class ContainerConfirmations;
 class ContainerConfirmUI;
 class ContainerId;
+class ContainerExtensionOrigins;
 class ContainerRegistry;
 class ContainerSessions;
 class CookieJar;

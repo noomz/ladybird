@@ -346,11 +346,11 @@ Vector<Utf16String> StorageJar::TransientStorage::get_keys(StorageEndpointType s
     return bottle->items.keys();
 }
 
-Vector<String> StorageJar::storage_keys_in_range(String const& first, String const& end) const
+ErrorOr<Vector<String>> StorageJar::storage_keys_in_range(String const& first, String const& end) const
 {
     if (m_persisted_storage.has_value())
         return m_persisted_storage->storage_keys_in_range(first, end);
-    return {};
+    return Vector<String> {};
 }
 
 Requests::CacheSizes StorageJar::TransientStorage::estimate_storage_size_accessed_since(UnixDateTime since) const
@@ -566,18 +566,16 @@ u64 StorageJar::TransientStorage::usage(String const& storage_key)
     return current_size_in_bytes;
 }
 
-Vector<String> StorageJar::PersistedStorage::storage_keys_in_range(String const& first, String const& end) const
+ErrorOr<Vector<String>> StorageJar::PersistedStorage::storage_keys_in_range(String const& first, String const& end) const
 {
     Vector<String> storage_keys;
-    auto result = database->try_execute_statement(
+    TRY(database->try_execute_statement(
         statements.storage_keys_in_range,
         [&](auto statement_id) -> ErrorOr<void> {
             storage_keys.append(database->result_column<String>(statement_id, 0));
             return {};
         },
-        to_underlying(StorageEndpointType::LocalStorage), first, end);
-    if (result.is_error())
-        warnln("Unable to list the storage keys of Web Storage: {}", result.error());
+        to_underlying(StorageEndpointType::LocalStorage), first, end));
     return storage_keys;
 }
 

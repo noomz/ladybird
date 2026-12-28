@@ -14,6 +14,7 @@
 #include <LibCore/File.h>
 #include <LibCore/System.h>
 #include <LibFileSystem/FileSystem.h>
+#include <LibWebView/ContainerFile.h>
 #include <LibWebView/ContainerRegistry.h>
 #include <LibWebView/SiteAssociation.h>
 
@@ -158,36 +159,7 @@ static ErrorOr<Optional<ContainerRegistry::State>> read_state(ByteString const& 
 
 static ErrorOr<void> write_state(ByteString const& path, ContainerRegistry::State const& state)
 {
-    // NB: The file is replaced by a rename, so a reader never sees a file that is half written.
-    auto temporary_path = ByteString::formatted("{}.tmp", path);
-
-    auto result = [&]() -> ErrorOr<void> {
-        auto file = TRY(Core::File::open(temporary_path, Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
-        auto contents = serialize_state(state);
-        TRY(file->write_until_depleted(contents.bytes()));
-        return {};
-    }();
-    if (!result.is_error())
-        result = Core::System::rename(temporary_path, path);
-
-    if (result.is_error())
-        (void)Core::System::unlink(temporary_path);
-    return result;
-}
-
-// Holding the returned file holds the lock. The lock is on a file of its own, since a rename replaces Containers.json.
-static ErrorOr<NonnullOwnPtr<Core::File>> take_lock(ByteString const& lock_path, AK::Duration timeout)
-{
-    auto lock_file = TRY(Core::File::open(lock_path, Core::File::OpenMode::ReadWrite));
-    auto deadline = MonotonicTime::now() + timeout;
-
-    for (;;) {
-        if (TRY(lock_file->try_lock_until_closed()))
-            return lock_file;
-        if (MonotonicTime::now() >= deadline)
-            return Error::from_string_literal("Timed out waiting for the containers lock");
-        TRY(Core::System::sleep_ms(10));
-    }
+    return replace_container_file(path, serialize_state(state));
 }
 
 Vector<Container> ContainerRegistry::default_containers()
@@ -280,7 +252,7 @@ ErrorOr<void> ContainerRegistry::reload()
 {
     auto result = [&]() -> ErrorOr<LoadResult> {
         TRY(Core::Directory::create(LexicalPath { m_path }.parent(), Core::Directory::CreateDirectories::Yes));
-        auto lock = TRY(take_lock(lock_path(), m_lock_timeout));
+        auto lock = TRY(take_container_file_lock(lock_path(), m_lock_timeout));
 
         if (auto state = TRY(read_state(m_path)); state.has_value()) {
             m_state = state.release_value();
@@ -324,7 +296,7 @@ ErrorOr<void> ContainerRegistry::mutate(Function<ErrorOr<void>(State&)> change, 
     if (m_is_read_only)
         return Error::from_string_literal("Containers are read-only until the containers file is fixed");
 
-    auto lock = TRY(take_lock(lock_path(), m_lock_timeout));
+    auto lock = TRY(take_container_file_lock(lock_path(), m_lock_timeout));
 
     auto read_result = read_state(m_path);
     if (read_result.is_error()) {
@@ -579,7 +551,7 @@ ErrorOr<void> ContainerRegistry::sweep(StringView data_directory, Function<Error
     if (m_is_read_only)
         return Error::from_string_literal("Containers are read-only until the containers file is fixed");
 
-    auto lock = TRY(take_lock(lock_path(), m_lock_timeout));
+    auto lock = TRY(take_container_file_lock(lock_path(), m_lock_timeout));
 
     // NB: Unlike a change, the sweep never falls back to what was read before: it deletes what the file does not list.
     auto read_result = read_state(m_path);

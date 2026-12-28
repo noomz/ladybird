@@ -101,6 +101,7 @@ ErrorOr<PersistentSession> create_persistent_session(PersistentSessionPaths cons
         ? FileSystemStore::create(LexicalPath::join(paths.data_directory, "FileSystem"sv).string())
         : FileSystemStore::create_temporary();
     // NB: A browser that is already running on the profile has its store, as a headless run finds, for one.
+    result.has_every_store_on_disk = !file_system_store.is_error() && session->indexed_db_store && session->service_worker_store;
     if (file_system_store.is_error() && options.disable_sql_database == DisableSQLDatabase::No)
         file_system_store = FileSystemStore::create_temporary();
     if (file_system_store.is_error())
