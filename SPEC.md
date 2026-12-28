@@ -264,6 +264,7 @@ V30: Moving the tabs of container C from window W to a new window moves all tabs
 
 V31: If a container has a proxy, all its new http(s) and ws(s) connections go through that proxy, from every RequestServer of its session (with a site, without a site, or relaunched after a crash). [test: v31_*]
 - The proxy replaces the browser-wide proxy configuration from the environment, and `no_proxy` from the environment does not apply. A container without a proxy uses the browser-wide configuration, unchanged. Other sessions are not affected. The browser-wide PAC option is unchanged.
+- Loopback hosts are the exception, as upstream does for every proxy (user decision 2026-12-28): `localhost`, names that end in `.localhost`, 127.0.0.0/8 and [::1] connect directly. Such a connection never leaves the computer, and a proxy would take the host to mean itself.
 - If the proxy is unreachable, the load fails. It never falls back to a direct connection.
 - WebRTC of that session has no network access, by the same rule as for a browser-wide proxy (`HelperProcess.cpp:470`).
 - When the proxy changes, the live RequestServers of the session are told at once, and running WebRTC helpers of the session are ended. This includes a change by another instance that a V14 read finds. An open WebSocket and a request in flight keep the old route. A session whose ID is not in the registry keeps its proxy.
