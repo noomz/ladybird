@@ -91,6 +91,7 @@ This is a Ladybird fork with containers for each tab. A container is a named, co
   - Container tabs have a color line.
   - The context menu of a container tab has `Hide <name> Tabs` and `Move <name> Tabs to New Window` (T44).
   - The New Container Tab menu lists `Show Hidden <name> Tabs (n)` below the containers (T42), then **Sort Tabs by Container** (T43). **New Temporary Container** (T49) follows the containers and opens a tab in a new one. It is disabled if the registry is read-only.
+  - **Manage Containers…** (T61) is the last item of the New Container Tab menu and of the menu of the container label. It goes to the tab that shows about:containers, or opens one in the default session, so that the page outlives the container it is asked to delete.
 - I.sessions-db: in the Sessions database of `UI/Qt/SessionStore`, the tab row gains a nullable `container_id`. The restored tab has `RestoredSessionTab.container_id: Optional<ContainerId>`.
 - I.hidden-tabs: `UI/Qt/HiddenContainerTabs` keeps rows of (container_id, url, pinned) in the order of hiding. They are in the Sessions database under a store name of their own, `HiddenContainerTabs`, so its version count does not collide with the upstream `Sessions` versions. If the SessionStore is not persistent, the rows are in memory only.
 - I.download: `WebView::Download` carries a SessionKey. `FileDownloader` finds the RequestServer by session, not by IsPrivate (`FileDownloader.cpp:252,641`, `.h:66,104-132`).
@@ -398,6 +399,7 @@ T57|.|Process manager: keep the rows of one site apart by session, and name the 
 T58|.|The startup scan for removed extensions loads a dormant container only if data of a removed extension may be left. This needs a persisted mark. Test that an ordinary start loads none|V19
 T59|.|Two browsers on one profile: a clear that fails must not take back the `pending_clear` mark that the other browser relies on. Test|V15,V14
 T60|.|A containers file that becomes unreadable during a run: a clear of a container whose session is first loaded after that, and Clear Browsing Data, give an error for the data on disk that they do not reach. Clear Browsing Data also covers stored tabs that wait for their containers (V18). Test|V14,V15,V19
+T61|.|**Manage Containers…** in the New Container Tab menu and in the menu of the container label. Test|I.ui-qt,I.webui,V10
 
 ## §B bugs
 
