@@ -586,25 +586,25 @@ ErrorOr<void> ContainerRegistry::sweep(StringView data_directory, Function<Error
     return {};
 }
 
-ErrorOr<bool> ContainerRegistry::mark_pending_clear(ContainerId const& id)
-{
-    auto was_marked = false;
-    TRY(mutate([&](State& state) -> ErrorOr<void> {
-        if (!index_of(state, id).has_value() || state.pending_delete.contains_slow(id))
-            return Error::from_string_literal("Container does not exist");
-        was_marked = state.pending_clear.contains_slow(id);
-        if (!was_marked)
-            state.pending_clear.append(id);
-        return {};
-    },
-        IfUnchanged::DoNothing));
-    return !was_marked;
-}
-
-ErrorOr<void> ContainerRegistry::unmark_pending_clear(ContainerId const& id)
+ErrorOr<void> ContainerRegistry::mark_pending_clear(ContainerId const& id)
 {
     return mutate([&](State& state) -> ErrorOr<void> {
-        state.pending_clear.remove_all_matching([&](auto const& pending_id) { return pending_id == id; });
+        if (!index_of(state, id).has_value() || state.pending_delete.contains_slow(id))
+            return Error::from_string_literal("Container does not exist");
+        state.pending_clear.append(id);
+        return {};
+    },
+        IfUnchanged::DoNothing);
+}
+
+ErrorOr<void> ContainerRegistry::unmark_pending_clear(ContainerId const& id, PendingClearMarks marks)
+{
+    return mutate([&](State& state) -> ErrorOr<void> {
+        auto is_mark = [&](auto const& pending_id) { return pending_id == id; };
+        if (marks == PendingClearMarks::One)
+            state.pending_clear.remove_first_matching(is_mark);
+        else
+            state.pending_clear.remove_all_matching(is_mark);
         return {};
     },
         IfUnchanged::DoNothing);
@@ -614,9 +614,13 @@ ErrorOr<void> ContainerRegistry::finish_pending_clears(Function<ErrorOr<void>(Co
 {
     return mutate([&](State& state) -> ErrorOr<void> {
         Vector<ContainerId> still_pending;
+        HashTable<ContainerId> seen_ids;
         for (auto const& id : state.pending_clear) {
             // NB: The data of a container that is gone or being deleted is left to its removal.
             if (!index_of(state, id).has_value() || state.pending_delete.contains_slow(id))
+                continue;
+            // NB: The marks of several requests are finished as one.
+            if (seen_ids.set(id) != HashSetResult::InsertedNewEntry)
                 continue;
             if (clear_data(id).is_error()) {
                 still_pending.append(id);

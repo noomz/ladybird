@@ -46,7 +46,7 @@ public:
         // the profile to itself deletes what is left of them.
         Vector<ContainerId> pending_delete;
         // Containers whose data a browser that may share the profile was asked to clear. The next browser that has the
-        // profile to itself clears it before it loads any container.
+        // profile to itself clears it before it loads any container. A container is in it once for each request.
         Vector<ContainerId> pending_clear;
         // Containers that a start has cleared for an earlier run. What the UI keeps of the pages of their tabs is not in
         // their directories, so it is still to be dropped.
@@ -106,9 +106,15 @@ public:
     ErrorOr<void> set_site_association(StringView site, ContainerId const&, Optional<bool> includes_subdomains);
     ErrorOr<void> remove_site_association(StringView site);
 
-    // A container that is being deleted cannot have its data cleared. Tells whether the container was not marked yet.
-    ErrorOr<bool> mark_pending_clear(ContainerId const&);
-    ErrorOr<void> unmark_pending_clear(ContainerId const&);
+    // Each request to clear a container adds a mark of its own, so that one that fails takes back its own and not that
+    // of another browser, which leaves its clear to the next start. A container that is being deleted cannot have its
+    // data cleared.
+    ErrorOr<void> mark_pending_clear(ContainerId const&);
+    enum class PendingClearMarks : u8 {
+        One,
+        All,
+    };
+    ErrorOr<void> unmark_pending_clear(ContainerId const&, PendingClearMarks);
     // Calls the function with each container whose data is still to be cleared, under the lock. Each container that it
     // succeeds for is from then on one whose page state is still to be dropped. One that it fails for stays as it is,
     // for the next start to try again, and does not hold up the others.

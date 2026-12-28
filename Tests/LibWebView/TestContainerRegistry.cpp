@@ -1086,6 +1086,36 @@ TEST_CASE(v9_sweep_never_runs_on_a_file_that_is_gone)
     EXPECT(!file_exists(containers_path(directory)));
 }
 
+TEST_CASE(v15_each_request_to_clear_has_a_mark_of_its_own)
+{
+    Test::TemporaryDirectory directory { "TestContainerRegistry"sv };
+    using Marks = ContainerRegistry::PendingClearMarks;
+    auto registry = ContainerRegistry::load(config_directory(directory));
+    auto id = registry.containers()[0].id;
+    auto other_id = registry.containers()[1].id;
+    auto other_browser = ContainerRegistry::load(config_directory(directory));
+
+    TRY_OR_FAIL(registry.mark_pending_clear(id));
+    TRY_OR_FAIL(other_browser.mark_pending_clear(id));
+    TRY_OR_FAIL(registry.mark_pending_clear(other_id));
+    EXPECT_EQ(registry.pending_clear(), (Vector { id, id, other_id }));
+
+    TRY_OR_FAIL(registry.unmark_pending_clear(id, Marks::One));
+    EXPECT_EQ(registry.pending_clear(), (Vector { id, other_id }));
+
+    // The next start clears the container once, however many asked for it.
+    TRY_OR_FAIL(registry.mark_pending_clear(id));
+    size_t clears = 0;
+    TRY_OR_FAIL(registry.finish_pending_clears([&](auto const&) -> ErrorOr<void> { ++clears; return {}; }));
+    EXPECT_EQ(clears, 2u);
+    EXPECT(registry.pending_clear().is_empty());
+
+    TRY_OR_FAIL(registry.mark_pending_clear(id));
+    TRY_OR_FAIL(registry.mark_pending_clear(id));
+    TRY_OR_FAIL(registry.unmark_pending_clear(id, Marks::All));
+    EXPECT(ContainerRegistry::load(config_directory(directory)).pending_clear().is_empty());
+}
+
 // A start that could not clear one container kept every mark, also those of the containers that it had cleared, and
 // the next start deleted what the user had saved in them since.
 TEST_CASE(v15_each_pending_clear_is_finished_by_itself)
@@ -1096,7 +1126,7 @@ TEST_CASE(v15_each_pending_clear_is_finished_by_itself)
     auto failing = registry.containers()[1].id;
     auto being_deleted = registry.containers()[2].id;
     for (auto const& container_id : { cleared, failing, being_deleted })
-        EXPECT(TRY_OR_FAIL(registry.mark_pending_clear(container_id)));
+        TRY_OR_FAIL(registry.mark_pending_clear(container_id));
     TRY_OR_FAIL(registry.mark_pending_delete(being_deleted));
 
     auto expect_pending = [&](Vector<WebView::ContainerId> const& clear, Vector<WebView::ContainerId> const& page_state) {

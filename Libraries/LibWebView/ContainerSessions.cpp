@@ -161,6 +161,8 @@ ErrorOr<RefPtr<BrowsingSession>> ContainerSessions::session_with_data(ContainerI
 ErrorOr<ContainerSessions::DataToClear> ContainerSessions::prepare_to_clear_data(ContainerId const& id)
 {
     if (defers_deleting_data()) {
+        // NB: The mark from the start of the clear can be gone, as another browser that started since then has finished
+        //     it. One that is there now can be of a clear of that browser, which takes it back if it fails.
         TRY(m_registry.mark_pending_clear(id));
         return DataToClear { .result = ClearContainerDataResult::Deferred, .session = nullptr };
     }
@@ -172,15 +174,16 @@ ErrorOr<bool> ContainerSessions::mark_pending_clear(ContainerId const& id)
 {
     if (keeps_data_in_memory_only())
         return false;
-    return m_registry.mark_pending_clear(id);
+    TRY(m_registry.mark_pending_clear(id));
+    return true;
 }
 
-ErrorOr<void> ContainerSessions::unmark_pending_clear(ContainerId const& id)
+ErrorOr<void> ContainerSessions::unmark_pending_clear(ContainerId const& id, ContainerRegistry::PendingClearMarks marks)
 {
     // NB: A container that keeps nothing on disk was not cleared there, so a mark that an earlier run left stays.
     if (keeps_data_in_memory_only())
         return {};
-    return m_registry.unmark_pending_clear(id);
+    return m_registry.unmark_pending_clear(id, marks);
 }
 
 ErrorOr<void> ContainerSessions::did_drop_pending_page_state(ContainerId const& id)

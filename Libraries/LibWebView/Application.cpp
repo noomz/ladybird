@@ -5058,7 +5058,9 @@ void Application::end_container_operation(ContainerId const& id, Core::Promise<R
     auto is_deferred = !result.is_error() && result.value() == Result::Deferred;
     auto is_done_clear = operation->kind == ContainerOperation::Kind::Clear && !result.is_error() && !is_deferred;
     if ((operation->marked_pending_clear && !is_deferred) || is_done_clear) {
-        if (auto unmarked = m_container_sessions->unmark_pending_clear(id); unmarked.is_error() && !result.is_error())
+        // NB: Another browser may have marked the container since this clear began, and relies on that if this one fails.
+        auto marks = is_done_clear ? ContainerRegistry::PendingClearMarks::All : ContainerRegistry::PendingClearMarks::One;
+        if (auto unmarked = m_container_sessions->unmark_pending_clear(id, marks); unmarked.is_error() && !result.is_error())
             result = unmarked.release_error();
     }
 

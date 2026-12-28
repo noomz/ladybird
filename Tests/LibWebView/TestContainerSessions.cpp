@@ -352,6 +352,17 @@ TEST_CASE(v15_shared_profile_defers_clear_to_next_exclusive_start)
     // The data of a container that is being deleted is left to its removal, which the sweep finishes.
     MUST(Core::Directory::create(deleted_directory, Core::Directory::CreateDirectories::Yes));
 
+    // A clear that is left for later has a mark of its own, which stays if another browser takes back the one it made.
+    {
+        auto shared = sessions_in(directory);
+        auto other_browser = ContainerRegistry::load(config_directory(directory));
+        TRY_OR_FAIL(other_browser.mark_pending_clear(id(work_id)));
+        EXPECT(TRY_OR_FAIL(shared.prepare_to_clear_data(id(work_id))).result == WebView::ClearContainerDataResult::Deferred);
+        for (size_t i = 0; i < 2; ++i)
+            TRY_OR_FAIL(other_browser.unmark_pending_clear(id(work_id), ContainerRegistry::PendingClearMarks::One));
+        EXPECT_EQ(ContainerRegistry::load(config_directory(directory)).pending_clear(), Vector { id(work_id) });
+    }
+
     // Another browser that may share the profile leaves the clearing for later too.
     {
         auto shared_again = sessions_in(directory);

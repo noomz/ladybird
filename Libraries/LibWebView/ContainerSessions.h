@@ -63,7 +63,7 @@ public:
     // itself clears what this run does not, and tells whether this added the mark. A container that keeps nothing on
     // disk is not marked.
     ErrorOr<bool> mark_pending_clear(ContainerId const&);
-    ErrorOr<void> unmark_pending_clear(ContainerId const&);
+    ErrorOr<void> unmark_pending_clear(ContainerId const&, ContainerRegistry::PendingClearMarks);
     // The UI has dropped what it keeps of the pages of the tabs of a container that a start cleared for an earlier run
     // (see ContainerRegistry::State::pending_page_state), so the container is no longer one that waits for it.
     ErrorOr<void> did_drop_pending_page_state(ContainerId const&);
