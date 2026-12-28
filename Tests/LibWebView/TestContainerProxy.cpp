@@ -231,10 +231,15 @@ TEST_CASE(v31_only_the_container_connects_through_its_proxy)
 
     // The change reaches the RequestServers that already run.
     set_proxy(containers[0].id, proxy_at(proxy));
-    auto during = origin.url("127.0.0.1"sv, "/during"sv);
+    // NB: This address reaches the server too, but is no loopback one.
+    auto during = origin.url("0.0.0.0"sv, "/during"sv);
     load(*view, during);
     EXPECT(proxied.contains_slow(during.to_byte_string()));
     EXPECT(!direct.contains_slow("/during"sv));
+
+    // The proxy would take a loopback host to mean itself.
+    load(*view, origin.url("127.0.0.1"sv, "/loopback"sv));
+    EXPECT(direct.contains_slow("/loopback"sv));
 
     // The proxy looks the name up, so one that does not exist loads through it.
     auto nowhere = URL::Parser::basic_parse("http://container-proxy.invalid/page"sv).release_value();
@@ -245,13 +250,13 @@ TEST_CASE(v31_only_the_container_connects_through_its_proxy)
     for (auto const& key : { WebView::SessionKey { WebView::DefaultSession {} }, WebView::SessionKey { WebView::PrivateSession {} }, WebView::SessionKey { containers[1].id } }) {
         direct.clear();
         auto other = WebView::HeadlessWebView::create(theme, { 800, 600 }, key);
-        load(*other, origin.url("127.0.0.1"sv, "/other"sv));
+        load(*other, origin.url("0.0.0.0"sv, "/other"sv));
         EXPECT(direct.contains_slow("/other"sv));
     }
     EXPECT_EQ(proxied.size(), proxied_so_far);
 
     set_proxy(containers[0].id, {});
-    load(*view, origin.url("127.0.0.1"sv, "/after"sv));
+    load(*view, origin.url("0.0.0.0"sv, "/after"sv));
     EXPECT(direct.contains_slow("/after"sv));
     EXPECT_EQ(proxied.size(), proxied_so_far);
 }
@@ -277,7 +282,7 @@ TEST_CASE(v31_unreachable_proxy_never_falls_back_to_a_direct_connection)
     set_proxy(containers[0].id, TRY_OR_FAIL(WebView::parse_container_proxy(ByteString::formatted("http://127.0.0.1:{}", closed_port))));
 
     auto view = WebView::HeadlessWebView::create(load_theme(), { 800, 600 }, containers[0].id);
-    load(*view, origin.url("127.0.0.1"sv, "/"sv));
+    load(*view, origin.url("0.0.0.0"sv, "/"sv));
     EXPECT(view->title() != "origin"sv);
     EXPECT_EQ(requests, 0u);
 }
