@@ -1142,13 +1142,14 @@ TEST_CASE(v24_file_menu_opens_the_chosen_container_in_the_same_window)
     EXPECT(menu->menuAction()->isVisible());
     menu->popup(window.mapToGlobal(QPoint {}));
     auto actions = menu->actions();
-    // The containers, then "New Temporary Container".
-    VERIFY(static_cast<size_t>(actions.size()) == containers.size() + 1);
+    // The containers, then "New Temporary Container", a separator and "Manage Containers…".
+    VERIFY(static_cast<size_t>(actions.size()) == containers.size() + 3);
     for (size_t i = 0; i < containers.size(); ++i) {
         EXPECT(unescape_ampersands(actions.at(i)->text()) == qstring_from_ak_string(containers[i].name));
         EXPECT(!actions.at(i)->icon().isNull());
     }
-    EXPECT_EQ(actions.last()->text(), "New Temporary Container");
+    EXPECT_EQ(actions.at(static_cast<qsizetype>(containers.size()))->text(), "New Temporary Container");
+    EXPECT_EQ(actions.last()->text(), "Manage Containers…");
     menu->hide();
     actions.at(static_cast<qsizetype>(containers.size()) - 1)->trigger();
     EXPECT_EQ(window.tab_count(), 3);
@@ -1358,7 +1359,7 @@ TEST_CASE(v17_container_line_and_label_follow_the_tab_and_hub_changes)
     EXPECT(!label->isVisible());
 }
 
-static QAction& container_site_action(Tab& tab)
+static QMenu& container_label_menu(Tab& tab)
 {
     auto* label = tab.location_edit().findChild<QLabel*>("LadybirdLocationContainer");
     VERIFY(label);
@@ -1371,8 +1372,52 @@ static QAction& container_site_action(Tab& tab)
     VERIFY(menu);
     EXPECT(menu->isVisible());
     menu->hide();
-    VERIFY(menu->actions().size() == 1);
-    return *menu->actions().first();
+    return *menu;
+}
+
+static QAction& container_site_action(Tab& tab)
+{
+    auto actions = container_label_menu(tab).actions();
+    // The site, a separator and "Manage Containers…".
+    VERIFY(actions.size() == 3);
+    return *actions.first();
+}
+
+TEST_CASE(container_menus_lead_to_the_containers_page)
+{
+    // NB: An extension supplies about:newtab here, so another page of the browser is the new tab page.
+    auto original = Application::settings().new_tab_page_url();
+    ScopeGuard restore([&] { set_new_tab_page(original); });
+    set_new_tab_page(URL::about_version());
+
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    window.open_new_tab(BrowserWindow::TabLocation::end(), first_container(window));
+    auto& container_tab = *window.current_tab();
+
+    VERIFY(QTest::qWaitFor([&] { return Application::settings().is_builtin_new_tab_page(container_tab.url()) && !container_tab.view().is_loading(); }));
+
+    // The page opens beside the new tab page of the container, which it does not replace.
+    auto* from_label = container_label_menu(container_tab).actions().last();
+    EXPECT_EQ(from_label->text(), "Manage Containers…");
+    from_label->trigger();
+    VERIFY(window.tab_count() == 3);
+    auto* page = window.current_tab();
+    EXPECT(page != &container_tab);
+    EXPECT(session_in_hub(*page) == WebView::SessionKey { WebView::DefaultSession {} });
+    EXPECT(QTest::qWaitFor([&] { return page->view().url() == URL::about_containers() && !page->view().is_loading(); }));
+
+    // Once it is open, both menus go to its tab.
+    window.activate_tab(window.tab_index(&container_tab));
+    container_label_menu(container_tab).actions().last()->trigger();
+    EXPECT_EQ(window.current_tab(), page);
+    window.activate_tab(0);
+    auto* menu = file_container_menu(window);
+    VERIFY(menu);
+    menu->popup(window.mapToGlobal(QPoint {}));
+    menu->hide();
+    action_with_text(*menu, "Manage Containers…").trigger();
+    EXPECT_EQ(window.current_tab(), page);
+    EXPECT_EQ(window.tab_count(), 3);
 }
 
 TEST_CASE(v12_container_label_menu_assigns_the_site_of_the_page_and_takes_it_back)

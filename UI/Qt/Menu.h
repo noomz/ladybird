@@ -43,6 +43,8 @@ void add_container_actions(QMenu&, ReadonlySpan<WebView::Container>, ContainerAc
 void add_open_link_in_container_menu(QMenu&, RemoteView&, URL::URL const&, ContainerAction);
 // Lets the user assign the site of the page to the container, or take that assignment back.
 void populate_container_site_menu(QMenu&, WebView::Container const&, URL::URL const& page_url);
+// Puts the item that leads to about:containers at the end of the menu.
+void add_manage_containers_action(QMenu&);
 bool populate_reopen_in_container_menu(QMenu&, WebView::SessionKey const& current_session, ReadonlySpan<WebView::Container>, SessionKeyAction const&);
 
 void add_history_navigation_actions(QMenu&, QAction& back, QAction& forward, QAction& home);

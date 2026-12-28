@@ -151,6 +151,12 @@ void populate_container_site_menu(QMenu& menu, WebView::Container const& contain
     });
 }
 
+void add_manage_containers_action(QMenu& menu)
+{
+    menu.addSeparator();
+    add_menu_action(menu, "Manage Containers…"sv, [] { Application::the().open_containers_page(); });
+}
+
 bool populate_reopen_in_container_menu(QMenu& menu, WebView::SessionKey const& current_session, ReadonlySpan<WebView::Container> containers, SessionKeyAction const& on_selected)
 {
     menu.clear();

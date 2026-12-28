@@ -143,7 +143,7 @@ Because the first step is written to disk, a crash at any later point is safe: t
 
 ### Temporary containers
 
-A temporary container is an ordinary one that is removed once nothing uses it. **New Temporary Container** in **File > New Container Tab**, which is also the menu of the New Tab button, creates one. That menu is hidden if there are no containers.
+A temporary container is an ordinary one that is removed once nothing uses it. **New Temporary Container** in **File > New Container Tab**, which is also the menu of the New Tab button, creates one. That menu is hidden if there are no containers. Its last item, **Manage Containers…**, leads to `about:containers`, as does the menu of the container label in the URL bar.
 
 **Hub** cannot tell on its own that a container is unused, because it has no view for a tab that has not loaded, and does not know about hidden tabs. So `TemporaryContainers` in **UI** decides, and asks **Hub** to remove the container. **Hub** refuses if the container still has a view or an active download, or if the profile may be shared. The container then stays as it was, and **UI** asks again after the next event that may have freed it.
 

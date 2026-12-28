@@ -2775,6 +2775,15 @@ void Application::activate_or_open_tab_with_url(URL::URL const& url)
     open_url_in_new_tab(url, Web::HTML::ActivateTab::Yes, {}, WebView::session_key_for(m_active_window ? m_active_window->is_private() : WebView::IsPrivate::No));
 }
 
+// NB: Unlike other pages of the browser, this one never takes the place of a new tab page. That may be in a container,
+//     and the page would close along with the container that the user deletes on it.
+void Application::open_containers_page()
+{
+    auto const& url = URL::about_containers();
+    if (!activate_tab_with_url(url, URL::ExcludeFragment::Yes))
+        open_url_in_new_tab(url, Web::HTML::ActivateTab::Yes, {}, WebView::DefaultSession {});
+}
+
 BrowserWindow* Application::window_of_view(u64 view_id) const
 {
     auto* view = RemoteView::find(view_id);

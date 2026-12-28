@@ -1352,6 +1352,7 @@ void Tab::show_container_menu()
     }
     // The page and the sites of the container may differ each time the menu is shown.
     populate_container_site_menu(*m_container_menu, *container, view().url());
+    add_manage_containers_action(*m_container_menu);
     m_container_menu->popup(m_location_edit->mapToGlobal(m_location_edit->container_label_geometry().bottomLeft()));
 }
 

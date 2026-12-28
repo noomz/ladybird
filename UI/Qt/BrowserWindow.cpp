@@ -731,6 +731,7 @@ void BrowserWindow::initialize_application_menu()
             new_temporary_container_action->setEnabled(!container_state().is_read_only);
             add_show_hidden_tabs_actions(*container_menu);
             add_sort_tabs_by_container_action(*container_menu);
+            add_manage_containers_action(*container_menu);
         });
     }
     setMenuBar(Application::the().create_application_menu_bar(Application::ForBrowserWindow::Yes, container_menu));

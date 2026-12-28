@@ -240,6 +240,7 @@ public:
     QAction* search_tabs_action() const { return m_search_tabs_action; }
 
     QAction* open_settings_action() const { return m_open_settings_action; }
+    void open_containers_page();
     QAction* open_downloads_action() const { return m_open_downloads_action; }
     QAction* open_extensions_action() const { return m_open_extensions_action; }
     QAction* view_source_action() const { return m_view_source_action; }
