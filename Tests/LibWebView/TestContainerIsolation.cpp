@@ -1418,8 +1418,9 @@ start(async () => {
     expect("privateScript"sv, "refused"sv);
 }
 
-// The opener that an extension gives a tab says where the tab belongs in the strip, not which session it is in.
-TEST_CASE(v6_v22_opener_that_an_extension_names_changes_no_container)
+// The store that an extension names comes before that of the opener, and a tab that is there already stays in its session
+// when it gets an opener.
+TEST_CASE(v6_v22_opener_changes_no_container_that_the_extension_named)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
     auto app = TRY_OR_FAIL(environment.create_application<ExtensionTabsApplication>());
@@ -1476,6 +1477,91 @@ TEST_CASE(v6_v22_opener_that_an_extension_names_changes_no_container)
     EXPECT(extension.tabs[0]->session_key() == NamingExtension::work());
     EXPECT(extension.tabs[1]->session_key() == NamingExtension::personal());
     EXPECT(extension.tabs[2]->session_key() == WebView::SessionKey { WebView::DefaultSession {} });
+}
+
+// A tab that an extension opens from an opener is in the session of that one, as one that a page opens is.
+TEST_CASE(v6_v24_tab_that_an_extension_opens_inherits_the_container_of_its_opener)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExtensionTabsApplication>());
+    Vector<ByteString> cookies;
+    NamingExtension extension {
+        *app, R"js(start(async () => {
+    const work = await storeOf("Work");
+    const names = { [work]: "work", "firefox-default": "default" };
+    const nameOf = tab => names[tab.cookieStoreId] ?? tab.cookieStoreId;
+    const opener = await open("opener", work);
+    const openerTabId = opener.id;
+    const child = await browser.tabs.create({ url: server + "child", openerTabId });
+    log.child = nameOf(await loaded(child.id));
+    log.opener = String(child.openerTabId === openerTabId);
+    const discarded = await browser.tabs.create({ url: server + "discarded", openerTabId, active: false, discarded: true });
+    log.discarded = discarded.discarded && nameOf(discarded);
+    await browser.tabs.update(discarded.id, { active: true });
+    log.activated = nameOf(await loaded(discarded.id));
+    log.withoutURL = nameOf(await browser.tabs.create({ openerTabId }));
+    log.named = nameOf(await open("named", "firefox-default", { openerTabId }));
+    log.withoutOpener = nameOf(await loaded((await browser.tabs.create({ url: server + "alone" })).id));
+    const defaultOpener = await open("default-opener", "firefox-default");
+    log.defaultChild = nameOf(await loaded((await browser.tabs.create({ url: server + "default-child", openerTabId: defaultOpener.id })).id));
+});
+)js"sv
+    };
+    extension.server.on_request = [&](StringView request) {
+        auto path = request.split_view(' ')[1];
+        for (auto line : request.split_view("\r\n"sv)) {
+            if (path.is_one_of("/child"sv, "/discarded"sv, "/named"sv, "/alone"sv, "/default-child"sv) && line.starts_with("Cookie: "sv, CaseSensitivity::CaseInsensitive))
+                cookies.append(ByteString::formatted("{} {}", path, line.substring_view("Cookie: "sv.length())));
+        }
+    };
+    extension.wait_for_log();
+
+    expect_logged(*extension.log, "opener"sv, "true"sv);
+    for (auto key : { "child"sv, "discarded"sv, "activated"sv, "withoutURL"sv })
+        expect_logged(*extension.log, key, "work"sv);
+    for (auto key : { "named"sv, "withoutOpener"sv, "defaultChild"sv })
+        expect_logged(*extension.log, key, "default"sv);
+    EXPECT_EQ(cookies, (Vector<ByteString> { "/child owner=work"sv, "/discarded owner=work"sv, "/named owner=default"sv, "/alone owner=default"sv, "/default-child owner=default"sv }));
+}
+
+// The opener is no explicit choice of a session, so the rules of the user come first.
+TEST_CASE(v24_assignments_and_isolate_mode_come_before_the_opener_that_an_extension_names)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExtensionTabsApplication>());
+    NamingExtension extension {
+        *app, R"js(start(async () => {
+    const opener = await open("opener", await storeOf("Work"));
+    await fetch(server + "add-rules");
+    await browser.tabs.create({ url: server.replace("127.0.0.1", "localhost") + "assigned", openerTabId: opener.id });
+    await browser.tabs.create({ url: server + "unassigned", openerTabId: opener.id });
+});
+)js"sv,
+        [&](StringView path) -> Test::PageResponse {
+            if (path != "/add-rules"sv)
+                return {};
+            auto work = WebView::Application::containers()[1];
+            work.is_isolated = true;
+            MUST(WebView::Application::update_container(work));
+            MUST(WebView::Application::set_assignment(*WebView::host_key_for_url(extension.server.url("localhost"sv, "/"sv)), WebView::Application::containers()[0].id, true));
+            return { .body = "added"sv };
+        }
+    };
+    Vector<ByteString> reopenings;
+    app->on_tab_opened = [&](auto& tab) {
+        extension.tabs.append(&tab);
+        tab.on_reopen_in_container = [&](auto const& url, auto const& target, auto) {
+            reopenings.append(ByteString::formatted("{} {}", url.serialize_path(), WebView::ExtensionCookieStores::id_of(target)));
+        };
+    };
+    extension.wait_for_log();
+    Core::EventLoop::current().spin_until([&] { return reopenings.size() == 2; });
+
+    EXPECT(reopenings.contains_slow(ByteString::formatted("/assigned {}", WebView::ExtensionCookieStores::id_of(NamingExtension::personal()))));
+    EXPECT(reopenings.contains_slow("/unassigned firefox-default"sv));
+    VERIFY(extension.tabs.size() == 3);
+    for (auto const* tab : extension.tabs)
+        EXPECT(tab->session_key() == NamingExtension::work());
 }
 
 // Two containers show the same URL, and a capture of either tab has the page of that one.

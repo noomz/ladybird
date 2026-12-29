@@ -2141,8 +2141,12 @@ static void handle_request(WebContentPage& page, Extension const& extension, Can
             if (auto in_window = active_tab_of(window_id); in_window.has_value())
                 opener = in_window;
         }
-        // NB: A tab opens in a container only if the extension names it.
-        auto session_key = named_session.value_or(session_key_for(opener.has_value() ? opener->is_private() : IsPrivate::No));
+        // NB: A tab opens in a container only if the extension names it, or names an opener that is in one. The opener is
+        //     no explicit choice, so site assignments and isolate mode come before it (V24).
+        auto inherited_session = action.opener_tab_id.has_value()
+            ? view_of_tab(*action.opener_tab_id)->session_key()
+            : session_key_for(opener.has_value() ? opener->is_private() : IsPrivate::No);
+        auto session_key = named_session.value_or(inherited_session);
         if (opener.has_value() && is_private(session_key) != opener->is_private()) {
             reject(is_private(session_key) == IsPrivate::Yes ? "Illegal to set private cookieStoreId in a non-private window"_string : "Illegal to set non-private cookieStoreId in a private window"_string);
             return;

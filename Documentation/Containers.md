@@ -90,7 +90,7 @@ For a new page in a tab, the first of these that applies decides:
 1. **The user's choice.** The user picked a container from a menu, with a shortcut or on the confirmation page, or an extension named one. The choice holds for that navigation and its redirects.
 2. **A site assignment.** The site is assigned to a container.
 3. **Isolated mode.** The tab is in an isolated container and the site is assigned to no container. The page opens in the default session.
-4. **The opener.** A page that is opened from another one gets the session of that page.
+4. **The opener.** A page that is opened from another one gets the session of that page. So does a tab that an extension opens with an `openerTabId`.
 5. **The default session.**
 
 A page never moves between sessions. To change the session, the browser opens the URL in a new view and closes the old tab, so the history of the tab is not carried over.
