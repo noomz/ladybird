@@ -138,6 +138,32 @@ Optional<i32> CanonicalTraversable::step_at_delta(int delta, u64 sequence_number
     return m_session_history.step_at_delta(delta);
 }
 
+void ViewImplementation::did_move_to_history_step()
+{
+    auto const& history = traversable().session_history();
+    auto previous_step = exchange(m_last_history_step, history.current_step());
+    if (previous_step == m_last_history_step)
+        return;
+    if (auto* confirmation = Application::the().container_confirmations().find(view_id(), history.current_entry().url))
+        confirmation->previous_step = previous_step;
+}
+
+// Where a view that stays goes once the user has answered, as a delta to traverse the history by. That is the page that
+// the user came from, or else the one before. There is none if the history holds nothing else.
+Optional<i32> ViewImplementation::delta_from_container_confirmation() const
+{
+    auto const* confirmation = Application::the().container_confirmations().find(view_id(), url());
+    if (!confirmation)
+        return {};
+    auto const& history = traversable().session_history();
+    auto index = static_cast<i32>(history.current_used_step_index());
+    if (confirmation->previous_step.has_value()) {
+        if (auto previous_index = history.used_steps().find_first_index(*confirmation->previous_step); previous_index.has_value())
+            return static_cast<i32>(*previous_index) - index;
+    }
+    return index > 0 ? Optional<i32> { -1 } : Optional<i32> {};
+}
+
 ContainerConfirmation const* ViewImplementation::container_confirmation() const
 {
     auto const* confirmation = Application::the().container_confirmations().find(view_id(), url());

@@ -195,10 +195,10 @@ void HubConnection::view_release_input(u64 view_id, u64 input_id)
         view->release_input(input_id);
 }
 
-void HubConnection::view_replace_tab(u64 view_id, u64 new_view_id)
+void HubConnection::view_replace_tab(u64 view_id, u64 new_view_id, Optional<i32> delta_to_previous_page)
 {
     auto* view = RemoteView::find(view_id);
-    if (!view || !view->on_replace_tab || !view->on_replace_tab(new_view_id))
+    if (!view || !view->on_replace_tab || !view->on_replace_tab(new_view_id, delta_to_previous_page))
         async_destroy_view(new_view_id);
 }
 

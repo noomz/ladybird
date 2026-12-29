@@ -371,6 +371,7 @@ public:
     // Shown by about:container-confirm when a site is to open in its container only once the user confirms it.
     void ask_to_open_in_container(Badge<NavigationParamsCreation>, URL::URL, SiteAssignment, ContainerNavigation, Optional<Utf16String> navigation_id, Web::Bindings::NavigationHistoryBehavior, RefPtr<CanonicalSessionHistoryEntry> traversed_entry);
     ContainerConfirmation const* container_confirmation() const;
+    Optional<i32> delta_from_container_confirmation() const;
     void answer_container_confirmation(Badge<ContainerConfirmUI>, StringView token, ContainerConfirmationAnswer, bool remember);
     bool has_declined(URL::URL const&, ContainerId const&) const;
 
@@ -1095,6 +1096,8 @@ protected:
     URL::URL url_to_restore(URL::URL const&) const;
     void replace_container_confirmations(Vector<Web::HTML::SessionHistoryEntryDescriptor>&) const;
     void replace_container_confirmations(TraversableSessionHistory&) const;
+    void did_move_to_history_step();
+    Optional<i32> m_last_history_step;
     enum class SessionHistoryDumpMode {
         IfDebuggingEnabled,
         Always,

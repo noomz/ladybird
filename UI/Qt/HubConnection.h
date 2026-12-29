@@ -191,7 +191,7 @@ private:
     virtual void view_show_passkey_message(u64 view_id, WebView::PasskeyMessage message, String rp_id) override;
     virtual void view_request_date_picker(u64 view_id, Utf16String input_type, Utf16String value, Utf16String minimum, Utf16String maximum, IPC::Reply<Optional<Utf16String>> reply) override;
     virtual void view_request_dictionary_lookup(u64 view_id, WebView::DictionaryLookup lookup, Gfx::IntPoint position) override;
-    virtual void view_replace_tab(u64 view_id, u64 new_view_id) override;
+    virtual void view_replace_tab(u64 view_id, u64 new_view_id, Optional<i32> delta_to_previous_page) override;
     virtual void view_open_new_view(u64 view_id, u64 new_view_id, Hub::ViewState new_view_state, Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints hints) override;
     virtual void view_update_zoom(u64 view_id) override;
     virtual void view_navigation_load_start(u64 view_id, URL::URL url) override;

@@ -192,15 +192,15 @@ void ExtensionWindow::connect_view()
 
     // A site that is assigned to a container opens in a tab of a browser window, as nothing in this window tells which
     // container its page is in.
-    m_view->on_replace_tab = [this](u64 new_view_id) {
+    m_view->on_replace_tab = [this](u64 new_view_id, Optional<i32> delta_to_previous_page) {
         auto shows_confirm_page = WebView::ContainerConfirmations::token_in(m_view->url()).has_value();
         Application::the().open_view_in_new_tab(new_view_id, m_view->view_id(), WebView::DefaultSession {}, Web::HTML::ActivateTab::Yes);
         if (auto* view = RemoteView::find(new_view_id); view && view->on_activate_tab_and_window)
             view->on_activate_tab_and_window();
-        // NB: The page that asked the user about the container has its answer, so the window goes back to what it showed
-        //     before, or closes if there was nothing.
-        if (shows_confirm_page && m_view->can_navigate_back()) {
-            m_view->traverse_the_history_by_delta(-1);
+        // NB: The page that asked the user about the container has its answer, so the window returns to what it showed
+        //     before, which can be on either side in the history, or closes if there was nothing.
+        if (shows_confirm_page && delta_to_previous_page.has_value()) {
+            m_view->traverse_the_history_by_delta(*delta_to_previous_page);
         } else if (shows_confirm_page) {
             m_page_is_closed = true;
             close();

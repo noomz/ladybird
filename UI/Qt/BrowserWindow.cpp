@@ -1363,7 +1363,7 @@ void BrowserWindow::initialize_tab_view(Tab* tab)
         }
     });
 
-    tab->view().on_replace_tab = [this, tab](u64 new_view_id) {
+    tab->view().on_replace_tab = [this, tab](u64 new_view_id, auto) {
         if (m_is_private == WebView::IsPrivate::Yes)
             return false;
         return replace_tab(*tab, [&](auto activate, auto location) -> Tab& {

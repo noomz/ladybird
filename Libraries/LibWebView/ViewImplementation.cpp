@@ -1765,6 +1765,7 @@ void ViewImplementation::did_commit_history_step()
     if (m_certificate_warning.has_value() && !url().equals(URL::about_certificate(), URL::ExcludeFragment::Yes))
         m_certificate_warning.clear();
 
+    did_move_to_history_step();
     did_update_url();
     update_navigation_action_state();
 }

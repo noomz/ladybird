@@ -28,6 +28,8 @@ struct ContainerConfirmation {
     URL::URL url;
     SiteAssignment assignment;
     ContainerNavigation chain;
+    // The step that the tab was at before it came to the page, unless the page took the place of that one.
+    Optional<i32> previous_step {};
     // NB: An answered confirmation is kept for its view, whose history may still hold the page.
     bool is_answered { false };
 };

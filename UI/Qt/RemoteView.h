@@ -404,7 +404,7 @@ public:
     decltype(Hub::View::on_ready_to_paint) on_ready_to_paint;
     decltype(Hub::View::on_performance_stats) on_performance_stats;
     decltype(Hub::View::on_compositor_layers_change) on_compositor_layers_change;
-    Function<bool(u64 new_view_id)> on_replace_tab;
+    Function<bool(u64 new_view_id, Optional<i32> delta_to_previous_page)> on_replace_tab;
     Function<void(Web::HTML::ActivateTab, Web::HTML::WebViewHints, u64 view_id)> on_open_new_view;
     decltype(Hub::View::on_activate_tab) on_activate_tab;
     decltype(Hub::View::on_activate_tab_and_window) on_activate_tab_and_window;

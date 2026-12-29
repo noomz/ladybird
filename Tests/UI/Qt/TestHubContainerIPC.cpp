@@ -53,12 +53,16 @@ static WebView::Container test_container()
     return { .id = WebView::ContainerId::generate(), .name = "Work"_string, .color = WebView::ContainerColor::Purple, .icon = WebView::ContainerIcon::Briefcase, .is_isolated = true };
 }
 
-TEST_CASE(v11_hub_replaces_only_the_source_tab)
+// NB: That the UI replaces only that tab is checked with real tabs, in TestBrowserUI.
+TEST_CASE(hub_ipc_view_replace_tab_names_both_views_and_the_way_back)
 {
     using Message = Messages::HubClient::ViewReplaceTab;
-    auto message = receive_as<Message, HubClientEndpoint>(bytes_of(MUST(Message::static_encode(17, 42))));
-    EXPECT_EQ(message->view_id(), 17u);
-    EXPECT_EQ(message->new_view_id(), 42u);
+    for (auto delta : { Optional<i32> {}, Optional<i32> { -1 }, Optional<i32> { 2 } }) {
+        auto message = receive_as<Message, HubClientEndpoint>(bytes_of(MUST(Message::static_encode(17, 42, delta))));
+        EXPECT_EQ(message->view_id(), 17u);
+        EXPECT_EQ(message->new_view_id(), 42u);
+        EXPECT_EQ(message->delta_to_previous_page(), delta);
+    }
 }
 
 TEST_CASE(hub_ipc_containers_changed_carries_containers_and_sites)

@@ -391,7 +391,7 @@ void View::forward_callbacks_to_ui(bool is_tab)
                 return;
 
             // NB: The UI must learn of this view before it hears about any of its loads, including another reopen.
-            ui->send<Messages::HubClient::ViewReplaceTab>(view_id(), replacement->view_id());
+            ui->send<Messages::HubClient::ViewReplaceTab>(view_id(), replacement->view_id(), delta_from_container_confirmation());
             replacement->load_from_browser_ui(url, Web::Bindings::NavigationHistoryBehavior::Auto, move(chain));
         };
 
