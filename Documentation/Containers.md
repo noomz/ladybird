@@ -31,7 +31,7 @@ Each session has its own:
 
 `sessionStorage` belongs to a tab, and a tab never changes its session.
 
-History, bookmarks, favicons, settings, zoom levels and the list of downloads are shared by the default session and all containers. A download still uses the cookies and **RequestServer** of the session it was started in. Only downloads of the default session are saved to disk, so an unfinished download of a container does not survive a restart.
+History, bookmarks, favicons, settings, zoom levels, passkeys and the list of downloads are shared by the default session and all containers. A download still uses the cookies and **RequestServer** of the session it was started in. Only downloads of the default session are saved to disk, so an unfinished download of a container does not survive a restart.
 
 ## Files on disk
 
