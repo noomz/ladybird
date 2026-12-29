@@ -37,8 +37,13 @@ Optional<StringView> ContainerConfirmations::token_in(URL::URL const& page_url)
 
 bool ContainerConfirmations::takes_over_a_navigation(CanonicalNavigation const& navigation)
 {
-    // NB: The user can enter the URL of the page too, which is a navigation of its own.
-    return token_in(navigation.url).has_value() && navigation.retry.has_value() && navigation.retry->initiator.has<WebContentPage::UserAgent>();
+    // NB: The user can enter the URL of the page too, or load it again after a stop. Those are navigations of their own.
+    auto token = token_in(navigation.url);
+    if (!token.has_value())
+        return false;
+    auto const& confirmations = Application::the().container_confirmations().m_confirmations;
+    auto it = confirmations.find(*token);
+    return it != confirmations.end() && it->value.navigation_id == navigation.navigation_id;
 }
 
 String ContainerConfirmations::add(ContainerConfirmation confirmation)
@@ -82,11 +87,15 @@ void ViewImplementation::ask_to_open_in_container(Badge<NavigationParamsCreation
         // A navigation that started meanwhile is what the user wants now.
         if (auto navigation = view->traversable().uncommitted_navigation(); navigation && navigation->navigation_id != navigation_id)
             return;
-        auto page_url = ContainerConfirmations::page_url(Application::the().container_confirmations().add(move(confirmation)));
-        if (traversed_entry)
+        auto& confirmations = Application::the().container_confirmations();
+        auto page_url = ContainerConfirmations::page_url(confirmations.add(move(confirmation)));
+        if (traversed_entry) {
             view->traversable().load_in_place_of_canceled_traversal(traversed_entry.release_nonnull(), move(page_url));
-        else
-            view->load(view->traversable().prepare_navigation(move(page_url), {}, history_handling), WebContentPage::UserAgent {});
+            return;
+        }
+        auto navigation = view->traversable().prepare_navigation(page_url, {}, history_handling);
+        confirmations.find(view->view_id(), page_url)->navigation_id = navigation.navigation_id;
+        view->load(move(navigation), WebContentPage::UserAgent {});
     });
 }
 
@@ -102,6 +111,7 @@ void CanonicalTraversable::load_in_place_of_canceled_traversal(NonnullRefPtr<Can
             promise->resolve({});
             return;
         }
+        auto target_step = m_canceled_traversal->target_step;
         m_canceled_traversal.clear();
 
         // NB: The page gets nothing that the site left in its entry.
@@ -122,7 +132,10 @@ void CanonicalTraversable::load_in_place_of_canceled_traversal(NonnullRefPtr<Can
         }
 
         set_current_session_history_entry({});
-        run_browser_history_traversal_at_queue_position(entry->step, false, next_sequence_number(), nullptr, move(promise));
+        // NB: The step can be that of a frame, which is still there if another entry shares the document.
+        if (!m_session_history.used_steps().contains_slow(target_step))
+            target_step = entry->step;
+        run_browser_history_traversal_at_queue_position(target_step, false, next_sequence_number(), nullptr, move(promise));
     });
 }
 
@@ -142,7 +155,7 @@ void ViewImplementation::did_move_to_history_step()
 {
     auto const& history = traversable().session_history();
     auto previous_step = exchange(m_last_history_step, history.current_step());
-    if (previous_step == m_last_history_step)
+    if (previous_step == m_last_history_step || (previous_step.has_value() && history.top_level_entry_for_step(*previous_step) == &history.current_entry()))
         return;
     if (auto* confirmation = Application::the().container_confirmations().find(view_id(), history.current_entry().url))
         confirmation->previous_step = previous_step;
@@ -161,7 +174,9 @@ Optional<i32> ViewImplementation::delta_from_container_confirmation() const
         if (auto previous_index = history.used_steps().find_first_index(*confirmation->previous_step); previous_index.has_value())
             return static_cast<i32>(*previous_index) - index;
     }
-    return index > 0 ? Optional<i32> { -1 } : Optional<i32> {};
+    // NB: The steps from that of the entry on, which frames can add, show the same page.
+    auto index_of_entry = static_cast<i32>(history.used_steps().find_first_index(history.current_entry().step).value_or(index));
+    return index_of_entry > 0 ? Optional<i32> { index_of_entry - 1 - index } : Optional<i32> {};
 }
 
 ContainerConfirmation const* ViewImplementation::container_confirmation() const

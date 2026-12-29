@@ -30,6 +30,8 @@ struct ContainerConfirmation {
     ContainerNavigation chain;
     // The step that the tab was at before it came to the page, unless the page took the place of that one.
     Optional<i32> previous_step {};
+    // The navigation that shows the page, unless a traversal does.
+    Optional<Utf16String> navigation_id {};
     // NB: An answered confirmation is kept for its view, whose history may still hold the page.
     bool is_answered { false };
 };

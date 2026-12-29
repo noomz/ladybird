@@ -886,6 +886,73 @@ TEST_CASE(v24_leaving_a_page_for_an_assigned_site_asks_once_whether_to_leave)
     }
 }
 
+// A frame of the assigned page has a step of its own, which comes after that of the page.
+TEST_CASE(v24_going_back_to_a_step_of_a_frame_asks_at_that_step)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+
+    for (auto reloads : { false, true }) {
+        Sites sites;
+        MUST(Application::remove_assignment(sites.host_key));
+        auto tab = Tab::create();
+        auto run = [&](StringView script, StringView title) {
+            tab->run_javascript(MUST(String::from_utf8(script)));
+            EXPECT(Test::spin_until([&] { return tab->title() == title && !tab->is_loading(); }));
+        };
+        tab->load_from_browser_ui(sites.target);
+        tab->wait_until_at(sites.target);
+        run("const frame = document.createElement('iframe'); frame.onload = () => { document.title = 'first'; }; frame.src = '/frame'; document.body.append(frame);"sv, "first"sv);
+        run("history.pushState(null, '', '/pushed'); const pushed = document.querySelector('iframe'); pushed.onload = () => { document.title = 'second'; }; pushed.contentWindow.location.href = '/other-frame';"sv, "second"sv);
+        EXPECT_EQ(tab->history_length(), 3u);
+        tab->load_from_browser_ui(sites.start);
+        tab->wait_until_at(sites.start);
+
+        auto pushed_url = sites.assigned.url("127.0.0.1"sv, "/pushed"sv);
+        if (reloads) {
+            tab->traverse_the_history_by_delta(-1);
+            tab->wait_until_at(pushed_url);
+        }
+        MUST(Application::set_assignment(sites.host_key, sites.container, false, "/pushed"_string));
+        if (reloads)
+            tab->reload();
+        else
+            tab->traverse_the_history_by_delta(-1);
+        EXPECT(Test::spin_until([&] { return tab->asks() && tab->title() == "Open in Container"sv; }));
+        EXPECT_EQ(tab->traversable().session_history().current_used_step_index(), 2u);
+        // The step before is of the page that asks too, so a view that stays goes past it.
+        EXPECT_EQ(tab->delta_from_container_confirmation(), Optional<i32> { reloads ? -2 : 1 });
+        tab->traverse_the_history_by_delta(1);
+        tab->wait_until_at(sites.start);
+    }
+}
+
+// The user stops the page that asks before it is there, goes on with the old one, and then has the load made again.
+TEST_CASE(v24_loading_a_stopped_question_again_asks_whether_to_leave)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    HistoryWithAssignedPage history { TabKind::Live, false, false };
+    auto& tab = *history.tab;
+    size_t prompts = 0;
+    tab.on_request_before_unload = [&](auto const&, auto on_complete) {
+        ++prompts;
+        on_complete(true);
+    };
+    tab.load_from_browser_ui(history.sites.target);
+    EXPECT(history.wait_until([&] {
+        auto navigation = tab.traversable().uncommitted_navigation();
+        return navigation && ContainerConfirmations::token_in(navigation->url).has_value();
+    }));
+    tab.stop_loading();
+    EXPECT(history.wait_until([&] { return tab.is_at(history.page); }));
+    make_page_ask_before_unload(history);
+    EXPECT_EQ(prompts, 0u);
+    tab.reload();
+    EXPECT(history.wait_until([&] { return tab.asks() && tab.title() == "Open in Container"sv; }));
+    EXPECT_EQ(prompts, 1u);
+}
+
 // The first traversal leads to the assigned site and the second one past it.
 TEST_CASE(v24_going_back_twice_at_once_passes_an_assigned_site)
 {
