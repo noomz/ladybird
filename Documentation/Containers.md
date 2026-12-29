@@ -164,7 +164,7 @@ An edit never changes whether a container is temporary.
 
 A container with a proxy uses it for all of its HTTP and WebSocket connections, instead of the proxy settings of the browser. If the proxy cannot be reached, the load fails. It never falls back to a direct connection. Only hosts that are the computer itself, such as `localhost` and 127.0.0.1, connect directly, as with the proxy settings of the browser. WebRTC could not go through the proxy, so it gets no network access in such a container.
 
-Proxies with a user name or password are refused, because `Containers.json` would hold them as plain text. Search suggestions for the address bar come from the default session, so they do not use the proxy of the container.
+Proxies with a user name or password are refused, because `Containers.json` would hold them as plain text. Search suggestions for the address bar come from the default session, so they do not use the proxy of the container. `dns.resolve` of extensions uses the default session too, so it gives an error to an extension page in a container with a proxy.
 
 ## Extensions
 

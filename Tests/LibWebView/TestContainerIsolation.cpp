@@ -1564,6 +1564,51 @@ TEST_CASE(v24_assignments_and_isolate_mode_come_before_the_opener_that_an_extens
         EXPECT(tab->session_key() == NamingExtension::work());
 }
 
+// The browser looks up names in the default session, which would go around the proxy.
+TEST_CASE(v31_extension_page_resolves_no_names_in_a_container_with_a_proxy)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    Test::TemporaryDirectory directory { "TestContainerIsolation"sv };
+    write_file(directory.path().append("manifest.json"sv), R"json({
+        "manifest_version": 2,
+        "name": "Resolves names",
+        "version": "1.0",
+        "permissions": ["dns"],
+        "options_ui": { "page": "page.html" }
+    })json"sv);
+    write_file(directory.path().append("page.html"sv), "<!DOCTYPE html><title>ready</title>"sv);
+    auto extension = TRY_OR_FAIL(app->load_extension_with_new_id_for_testing(directory.path().string()));
+    auto page_url = extension->options_url().value();
+
+    auto containers = WebView::Application::containers();
+    auto proxied = open_tab(load_test_theme(), containers[0].id, page_url);
+    auto unproxied = open_tab(load_test_theme(), containers[1].id, page_url);
+    auto without_container = open_tab(load_test_theme(), WebView::DefaultSession {}, page_url);
+    // NB: No server is needed for a name that ends in .localhost.
+    auto result_of_resolving = [](WebView::HeadlessWebView& tab, StringView host) {
+        tab.run_javascript(MUST(String::formatted("document.title = 'waits'; browser.dns.resolve('{}').then(() => 'resolved', error => error.message).then(result => {{ document.title = result; }});", host)));
+        wait_for_title(tab, [](auto const& title) { return title != "waits"sv && title != "ready"sv; });
+        auto result = tab.title().to_byte_string();
+        tab.run_javascript("document.title = 'ready';"_string);
+        wait_for_title(tab, [](auto const& title) { return title == "ready"sv; });
+        return result;
+    };
+    EXPECT_EQ(result_of_resolving(*proxied, "name.localhost"sv), "resolved"sv);
+
+    auto container = containers[0];
+    container.proxy = HTTP::Proxy::parse("http://127.0.0.1:1"sv);
+    TRY_OR_FAIL(WebView::Application::update_container(container));
+    for (auto host : { "name.localhost"sv, "127.0.0.1"sv })
+        EXPECT_EQ(result_of_resolving(*proxied, host), "dns is not available in a container with a proxy"sv);
+    EXPECT_EQ(result_of_resolving(*unproxied, "name.localhost"sv), "resolved"sv);
+    EXPECT_EQ(result_of_resolving(*without_container, "name.localhost"sv), "resolved"sv);
+
+    container.proxy = {};
+    TRY_OR_FAIL(WebView::Application::update_container(container));
+    EXPECT_EQ(result_of_resolving(*proxied, "name.localhost"sv), "resolved"sv);
+}
+
 // Two containers show the same URL, and a capture of either tab has the page of that one.
 TEST_CASE(v22_capture_shows_the_tab_of_the_container_that_the_extension_named)
 {

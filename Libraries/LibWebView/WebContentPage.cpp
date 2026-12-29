@@ -1882,6 +1882,11 @@ void WebContentPage::did_send_extension_api_request(Web::HTML::CrossProcessId do
         reply("dns is not available in private browsing"_string, {});
         return;
     }
+    // NB: That session does not use the proxy of a container either (V31).
+    if (client().session().proxy.has_value() && namespace_name == "dns"sv) {
+        reply("dns is not available in a container with a proxy"_string, {});
+        return;
+    }
 
     if (namespace_name == "idle"sv) {
         ExtensionIdle::handle_request(*extension, document_id, move(reply), function_name, arguments_json);
