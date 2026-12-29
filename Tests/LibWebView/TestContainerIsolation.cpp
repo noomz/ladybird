@@ -1165,6 +1165,115 @@ TEST_CASE(v22_extension_makes_uses_and_removes_a_container)
     EXPECT_EQ(WebView::Application::containers().size(), 4u);
 }
 
+constexpr auto keeping_extension_background = R"js(const log = {};
+const loaded = async id => {
+    for (;;) {
+        const tab = await browser.tabs.get(id);
+        if (tab.status === "complete" && tab.title === "ready")
+            return tab.cookieStoreId;
+        await new Promise(resolve => setTimeout(resolve, 20));
+    }
+};
+const run = async () => {
+    const [{ cookieStoreId }] = await browser.contextualIdentities.query({ name: "Work" });
+    log.store = cookieStoreId;
+    const tab = await browser.tabs.create({ url: server + "page", cookieStoreId });
+    log.created = await loaded(tab.id);
+    log.duplicated = await loaded((await browser.tabs.duplicate(tab.id)).id);
+    const discarded = await browser.tabs.create({ url: server + "discarded", cookieStoreId, active: false, discarded: true });
+    log.discarded = discarded.discarded && discarded.cookieStoreId;
+    const copy = await browser.tabs.duplicate(discarded.id);
+    log.copyOfDiscarded = await loaded(copy.id);
+    await browser.tabs.update(discarded.id, { active: true });
+    log.activated = await loaded(discarded.id);
+    const [emptyStore] = [await browser.tabs.create({ url: server + "none", cookieStoreId: "" })];
+    log.unnamed = emptyStore.cookieStoreId;
+};
+run().catch(error => (log.error = error.message)).then(() => fetch(server + "report?" + encodeURIComponent(JSON.stringify(log))));
+)js"sv;
+
+// The site is assigned to another container, which an extension overrides by naming a store.
+TEST_CASE(v22_v24_duplicated_and_discarded_tabs_keep_the_container_that_the_extension_named)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExtensionTabsApplication>());
+    auto reopenings = 0u;
+    app->on_tab_opened = [&](auto& tab) {
+        if (!tab.session_key().template has<WebView::DefaultSession>())
+            tab.on_reopen_in_container = [&](auto const&, auto const&, auto) { ++reopenings; };
+    };
+
+    Optional<JsonObject> log;
+    Vector<ByteString> cookies;
+    Test::PageServer server { [&](StringView path) -> Test::PageResponse {
+        if (auto report = reported_log(path); report.has_value())
+            log = report.release_value();
+        return { .body = "<!DOCTYPE html><title>ready</title>"sv };
+    } };
+    server.on_request = [&](StringView request) {
+        for (auto line : request.split_view("\r\n"sv)) {
+            if (line.starts_with("Cookie: "sv, CaseSensitivity::CaseInsensitive))
+                cookies.append(line.substring_view("Cookie: "sv.length()));
+        }
+    };
+    auto url = server.url("127.0.0.1"sv, "/"sv);
+    auto const& containers = WebView::Application::containers();
+    auto cookie = HTTP::Cookie::parse_cookie(url, "owner=work"sv).release_value();
+    MUST(WebView::Application::session_for(containers[1].id))->cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+    TRY_OR_FAIL(WebView::Application::set_assignment(*WebView::host_key_for_url(url), containers[0].id, true));
+
+    Test::TemporaryDirectory directory { "TestContainerIsolation"sv };
+    load_reporting_extension(*app, directory, server, changing_extension_manifest, keeping_extension_background);
+    Core::EventLoop::current().spin_until([&] { return log.has_value() || reopenings != 0; });
+    EXPECT_EQ(reopenings, 0u);
+    VERIFY(log.has_value());
+    expect_logged(*log, "error"sv, "(none)"sv);
+    auto store = WebView::ExtensionCookieStores::id_of(containers[1].id);
+    for (auto key : { "store"sv, "created"sv, "duplicated"sv, "discarded"sv, "copyOfDiscarded"sv, "activated"sv })
+        expect_logged(*log, key, store);
+    expect_logged(*log, "unnamed"sv, "firefox-default"sv);
+    // Each of the four loads in the container had its cookies.
+    EXPECT(cookies.size() >= 4);
+    for (auto const& sent : cookies)
+        EXPECT_EQ(sent, "owner=work"sv);
+}
+
+// tabs.discard() ends the page of a tab and leaves the tab in place.
+TEST_CASE(v6_tab_that_an_extension_discards_loads_again_in_its_container)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    Vector<ByteString> cookies;
+    Test::PageServer server { [](StringView) -> Test::PageResponse { return { .headers = "Set-Cookie: owner=work\r\n"sv, .body = "<!DOCTYPE html><title>ready</title>"sv }; } };
+    server.on_request = [&](StringView request) {
+        cookies.append({});
+        for (auto line : request.split_view("\r\n"sv)) {
+            if (line.starts_with("Cookie: "sv, CaseSensitivity::CaseInsensitive))
+                cookies.last() = line.substring_view("Cookie: "sv.length());
+        }
+    };
+    WebView::SessionKey const work { WebView::Application::containers()[1].id };
+    auto tab = WebView::HeadlessWebView::create(load_test_theme(), { 800, 600 }, work);
+    tab->load_from_browser_ui(server.url("127.0.0.1"sv, "/page"sv));
+    wait_for_title(*tab, [](auto const& title) { return title == "ready"sv; });
+    Core::EventLoop::current().spin_until([&] { return !tab->is_loading(); });
+
+    tab->set_current_tab_of_window(false);
+    tab->set_system_visibility_state(Web::HTML::VisibilityState::Hidden);
+    auto is_done = false;
+    tab->discard_for_extension([&] { is_done = true; });
+    Core::EventLoop::current().spin_until([&] { return is_done; });
+    VERIFY(tab->has_discarded_document());
+    EXPECT(tab->session_key() == work);
+
+    auto requests = cookies.size();
+    tab->load_if_deferred();
+    Core::EventLoop::current().spin_until([&] { return cookies.size() > requests && !tab->is_discarded() && !tab->is_loading(); });
+    EXPECT_EQ(cookies.last(), "owner=work"sv);
+    EXPECT(tab->session_key() == work);
+    EXPECT(&tab->page().client().session() == &tab->session());
+}
+
 TEST_CASE(v35_extension_reads_and_changes_site_associations)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };

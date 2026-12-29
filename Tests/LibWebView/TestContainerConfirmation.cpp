@@ -279,6 +279,41 @@ TEST_CASE(v24_explicit_pick_holds_when_a_stopped_or_crashed_load_is_retried)
     }
 }
 
+// As tabs.duplicate() of an extension does.
+TEST_CASE(v20_v24_copied_history_has_no_confirm_page_and_keeps_its_session)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    Sites sites;
+    auto tab = Tab::create();
+    tab->load_from_browser_ui(sites.target);
+    tab->wait_until_asked();
+    tab->load_from_browser_ui(sites.start);
+    tab->wait_until_at(sites.start);
+
+    auto copy = Tab::create();
+    EXPECT(copy->copy_session_history_from(*tab));
+    copy->wait_until_at(sites.start);
+    EXPECT_EQ(copy->saved_urls(), (Vector { sites.target, sites.start }));
+    expect_no_page_is_saved(*copy);
+
+    // The copy of a page that is assigned elsewhere stays if its session was picked for it.
+    tab->load_from_browser_ui(sites.target);
+    tab->wait_until_asked();
+    tab->answer("stay"sv);
+    tab->wait_until_at(sites.target);
+    TRY_OR_FAIL(Application::set_assignment(sites.host_key, sites.container, true));
+    for (auto is_picked : { true, false }) {
+        auto other_copy = Tab::create();
+        Optional<ContainerNavigation> chain;
+        if (is_picked)
+            chain = ContainerNavigation { .chain_id = {}, .explicit_session = true };
+        EXPECT(other_copy->copy_session_history_from(*tab, chain));
+        Core::EventLoop::current().spin_until([&] { return other_copy->is_at(sites.target) || !other_copy->reopenings.is_empty(); });
+        EXPECT_EQ(other_copy->reopenings.is_empty(), is_picked);
+    }
+}
+
 TEST_CASE(v24_assigned_answer_reopens_once_and_remembers_only_if_asked_to)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };

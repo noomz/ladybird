@@ -1626,6 +1626,37 @@ TEST_CASE(v9_v15_paused_download_ends_with_the_data_of_its_container)
     }
 }
 
+TEST_CASE(v21_redirected_download_uses_container_cookies)
+{
+    Test::HeadlessTestEnvironment environment { "TestFileDownloader"sv, 120 };
+    signal(SIGPIPE, SIG_IGN);
+    auto app = TRY_OR_FAIL(environment.create_application());
+    auto body = make_body(64 * KiB);
+    auto container = WebView::SessionKey { WebView::Application::containers()[0].id };
+
+    TestHttpServer other_server { body, RangeSupport::No };
+    auto other_url = ByteString::formatted("http://localhost:{}/file", other_server.port());
+    auto parsed_other_url = URL::Parser::basic_parse(other_url).release_value();
+    set_cookie(MUST(WebView::Application::session_for(WebView::DefaultSession {})), parsed_other_url, "owner=default"sv);
+    set_cookie(MUST(WebView::Application::session_for(container)), parsed_other_url, "owner=container"sv);
+
+    for (auto const& key : { WebView::SessionKey { WebView::DefaultSession {} }, container }) {
+        TestHttpServer server { body, RangeSupport::No };
+        // The download is redirected at first, and again once it is retried.
+        auto redirect = ByteString::formatted("HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", other_url);
+        server.answer_next_request_with(redirect);
+        other_server.answer_next_request_with("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"sv);
+        auto path = run_download(server, environment.directory(), key == container ? "container.bin"sv : "default.bin"sv, [&](u64 id, DownloadWatcher& watcher) {
+            Core::EventLoop::current().spin_until([&] { return watcher.is_finished(); });
+            VERIFY(watcher.status() == WebView::FileDownloader::DownloadStatus::Failed);
+            server.answer_next_request_with(redirect);
+            retry_download(id); },
+            key);
+        expect_file_matches(path, body.bytes());
+    }
+    EXPECT_EQ(other_server.request_cookies(), (Vector<ByteString> { "owner=default", "owner=default", "owner=container", "owner=container" }));
+}
+
 // The store keeps the downloads of the default session only, so quitting loses one of a container.
 TEST_CASE(v21_container_download_does_not_count_as_resumable_after_quitting)
 {
