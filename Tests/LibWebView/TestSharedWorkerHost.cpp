@@ -6,10 +6,12 @@
 
 #include "HeadlessTest.h"
 #include "PageServer.h"
+#include <AK/Array.h>
 #include <AK/ByteString.h>
 #include <AK/HashMap.h>
 #include <AK/LexicalPath.h>
 #include <AK/NonnullOwnPtr.h>
+#include <AK/ScopeGuard.h>
 #include <LibCore/EventLoop.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibTest/TestCase.h>
@@ -63,6 +65,13 @@ onconnect = event => {
 };
 )js"sv;
 
+constexpr auto service_worker_script = R"js(
+onfetch = event => {
+    if (new URL(event.request.url).pathname === "/worker-probe.js")
+        event.respondWith(new Response("onconnect = event => event.ports[0].postMessage('service worker');", { headers: { "Content-Type": "text/javascript" } }));
+};
+)js"sv;
+
 constexpr auto cross_origin_isolation_headers = "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\n"sv;
 
 enum class HeldScript {
@@ -73,6 +82,8 @@ enum class HeldScript {
 
 Test::PageResponse respond(StringView path, HeldScript held_script)
 {
+    if (path == "/service-worker.js"sv)
+        return { .content_type = "text/javascript"sv, .body = service_worker_script };
     auto is_script = path.starts_with("/worker"sv) || path.starts_with("/isolated-worker"sv);
     auto is_isolated = path.starts_with("/isolated"sv);
     auto is_held = path == "/worker-held.js"sv;
@@ -366,6 +377,72 @@ static void v7_same_url_stays_apart_in_two_containers(Browser& browser)
     browser.wait_for_no_workers();
 }
 
+static void v2_script_is_fetched_in_the_session_of_its_owner(Browser& browser)
+{
+    struct Owner {
+        WebView::SessionKey key;
+        StringView cookie;
+    };
+    auto const& containers = WebView::Application::containers();
+    Array owners {
+        Owner { containers[0].id, "owner=first"sv },
+        Owner { containers[1].id, "owner=second"sv },
+        Owner { WebView::DefaultSession {}, "owner=default"sv },
+        Owner { WebView::PrivateSession {}, "owner=private"sv },
+    };
+
+    Vector<ByteString> script_requests;
+    browser.server().on_request = [&](StringView request) {
+        if (request.starts_with("GET /worker-probe.js"sv))
+            script_requests.append(request);
+    };
+    ScopeGuard stop_listening = [&] { browser.server().on_request = nullptr; };
+
+    auto wait_for_title = [](WebView::HeadlessWebView const& tab, Utf16View title) {
+        Core::EventLoop::current().spin_until([&] { return tab.title() == title; });
+    };
+    auto start_probe = [&](WebView::HeadlessWebView& tab, StringView name) {
+        tab.run_javascript(MUST(String::formatted(R"js(
+            document.title = "starting";
+            new SharedWorker("/worker-probe.js", {{ name: "{}" }}).port.onmessage = event => {{ document.title = event.data; }};
+        )js",
+            name)));
+    };
+
+    Vector<Browser::Tab> tabs;
+    for (auto const& owner : owners) {
+        auto tab = browser.open(browser.server().url("127.0.0.1"sv, "/page?name=script-session"sv), owner.key);
+        tab->run_javascript(MUST(String::formatted("clearInterval(pings); worker.port.onmessage = null; document.cookie = '{}';", owner.cookie)));
+        tabs.append(move(tab));
+    }
+
+    // Each script request has the cookies of its owner's session, and those of no other.
+    for (size_t i = 0; i < owners.size(); ++i) {
+        start_probe(*tabs[i], "cookies"sv);
+        Core::EventLoop::current().spin_until([&] { return script_requests.size() == i + 1; });
+        EXPECT(script_requests[i].contains(ByteString::formatted("Cookie: {}\r\n", owners[i].cookie), CaseSensitivity::CaseInsensitive));
+    }
+
+    // Only the service worker of the owner's session answers for its script.
+    tabs[0]->run_javascript(R"js(
+        navigator.serviceWorker.register("/service-worker.js").then(() => navigator.serviceWorker.ready).then(() => { document.title = "registered"; });
+    )js"_string);
+    wait_for_title(*tabs[0], u"registered"sv);
+    script_requests.clear();
+    start_probe(*tabs[0], "service-worker"sv);
+    wait_for_title(*tabs[0], u"service worker"sv);
+    EXPECT(script_requests.is_empty());
+    for (size_t i = 1; i < owners.size(); ++i) {
+        start_probe(*tabs[i], "service-worker"sv);
+        Core::EventLoop::current().spin_until([&] { return script_requests.size() == i || tabs[i]->title() == u"service worker"sv; });
+        EXPECT_EQ(script_requests.size(), i);
+    }
+
+    for (auto& tab : tabs)
+        browser.close(move(tab));
+    browser.wait_for_no_workers();
+}
+
 static void same_url_stays_apart_in_private_sessions_either_side_of_a_restart(Browser& browser)
 {
     auto url = browser.server().url("127.0.0.1"sv, "/page?name=restart"sv);
@@ -544,4 +621,5 @@ TEST_CASE(shared_worker_host)
     process_without_a_page_for_a_worker_has_the_session_of_its_owner(browser);
     extended_lifetime_ends_with_the_private_session(browser);
     extended_lifetime_outlives_the_last_tab(browser);
+    v2_script_is_fetched_in_the_session_of_its_owner(browser);
 }
