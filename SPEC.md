@@ -87,6 +87,7 @@ This is a Ladybird fork with containers for each tab. A container is a named, co
   - **File > New Container Tab** is a submenu.
   - A long press or right-click on the new-tab button shows the container menu. A plain click does too if the setting is on (V33).
   - The link context menu has **Open Link in New Container Tab**, and the tab context menu has **Reopen in Container**. Both are submenus.
+  - **New Tab to the Right** and **New Tab Below** in the tab context menu open the new tab in the container of the tab that was clicked, as in Firefox (V6).
   - The URL bar has a container label and "Always open this site in…". This item toggles only the exact whole-host rule. If the winning rule for the page is a wildcard or path rule to this container, the item is checked and disabled, and its text names the rule, as in "Opens in Work: github.com/opendream". Such rules are edited in about:containers.
   - Ctrl+Shift+1…9,0 opens a new tab in container n.
   - Container tabs have a color line.
@@ -128,6 +129,7 @@ V5: For every view, `&view.session() == &client.session()`. This compares identi
 
 V6: A new view that comes from a page or the app has the same SessionKey as its opener, parent or source, unless a higher rule of V24 picks another. [test: v6_*]
 - This covers window.open, target=_blank, a link opened in a new tab or window, a child frame process, Hub `initial_state_for_related_view`, a notification click, and `open_blank_new_tab` from a container tab. It also covers several tabs opened at once from a container tab: every link of a drop, a bookmark folder, and several selected bookmarks.
+- It also covers **New Tab to the Right** and **New Tab Below** in the context menu of a container tab, whichever tab is selected, as in Firefox (user decision 2026-12-29). The new tab is an explicit pick (V24), as one from **New Container Tab** is.
 - A tab that an extension opens with `openerTabId` and no `cookieStoreId` has the SessionKey of that opener, also if it is discarded or has no URL, as in Firefox (user decision 2026-12-29). An opener that a tab gets later does not change its session.
 - Child frames and popups with an opener always have the same SessionKey. V24 does not override this.
 
@@ -285,7 +287,7 @@ V33: The setting `chooseContainerForNewTab` makes the new-tab button ask for a c
 - If it is off, a click on the new-tab button opens a default tab, unchanged.
 - If it is on, a click shows the container menu, and no tab opens until the user picks. The menu starts with No Container, which means the default session. Each pick is explicit (V24). If the user dismisses the menu, no tab opens.
 - In a private window (V10), or with 0 containers, a click opens a tab as before.
-- Ctrl+T, **File > New Tab** and **New Tab** in the tab context menu are not affected, as in Firefox.
+- Ctrl+T, **File > New Tab** and the new tab items of the tab context menu are not affected, as in Firefox.
 - A change applies to open windows at once. A read-only Containers.json does not block the setting.
 
 V34: A temporary container is removed, with its data, once it is unused. [test: v34_*]
@@ -411,6 +413,7 @@ T58|x|The startup scan for removed extensions loads a dormant container only if 
 T59|x|Two browsers on one profile: a clear that fails must not take back the `pending_clear` mark that the other browser relies on. Test|V15,V14
 T60|x|A containers file that becomes unreadable during a run: a clear of a container whose session is first loaded after that, and Clear Browsing Data, give an error for the data on disk that they do not reach. Clear Browsing Data also covers stored tabs that wait for their containers (V18). Test|V14,V15,V19
 T61|x|**Manage Containers…** in the New Container Tab menu and in the menu of the container label. Test|I.ui-qt,I.webui,V10
+T62|x|**New Tab to the Right** and **New Tab Below** in the tab context menu keep the container of the clicked tab. Test|V6,V24,I.ui-qt
 
 ## §B bugs
 
