@@ -631,6 +631,8 @@ ViewState View::current_state() const
     state.url = url();
     state.displayed_url = displayed_url();
     state.deferred_first_load = deferred_first_load();
+    if (auto target = url_to_restore(state.url); target != state.url)
+        state.container_confirmation_target = move(target);
     state.title = title();
     state.handle = handle();
     state.is_loading = is_loading();

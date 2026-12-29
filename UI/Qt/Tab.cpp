@@ -15,7 +15,6 @@
 #include <LibURL/URL.h>
 #include <LibWakeLock/DisplaySleepInhibitor.h>
 #include <LibWebView/Application.h>
-#include <LibWebView/ContainerConfirmation.h>
 #include <LibWebView/PageTranslation.h>
 #include <LibWebView/URL.h>
 #include <LibWebView/Utilities.h>
@@ -801,15 +800,9 @@ bool Tab::is_new_tab_page() const
 
 URL::URL Tab::url_to_reopen() const
 {
-    // NB: The token of a confirm page ends with its view. The history holds the site that it asked about instead.
-    if (is_loaded() && WebView::ContainerConfirmations::token_in(url()).has_value()) {
-        if (auto history = view().session_history_snapshot(); history.has_value()) {
-            auto step = history->used_steps[history->current_used_step_index];
-            auto entry = history->entries.last_matching([&](auto const& entry) { return entry.step <= step; });
-            if (entry.has_value())
-                return entry->url;
-        }
-    }
+    // NB: The token of a confirm page ends with its view.
+    if (is_loaded() && view().container_confirmation_target().has_value())
+        return *view().container_confirmation_target();
     return url();
 }
 

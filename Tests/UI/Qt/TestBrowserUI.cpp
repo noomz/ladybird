@@ -1762,6 +1762,7 @@ TEST_CASE(v20_v24_confirm_page_replaces_the_tab_only_with_the_answer)
     auto asks = [&] { return window.tab_at(index)->is_loaded() && window.tab_at(index)->title() == "Open in Container" && !window.tab_at(index)->view().is_loading(); };
     VERIFY(QTest::qWaitFor(asks));
     auto page_url = window.current_tab()->view().url();
+    EXPECT(window.current_tab()->url_to_reopen() == target);
     window.activate_tab(0);
     window.tab_at(index)->view().unload_by_user();
     VERIFY(QTest::qWaitFor([&] { return !window.tab_at(index)->is_loaded(); }));
