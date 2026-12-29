@@ -8,12 +8,14 @@
 #include "PageServer.h"
 #include <AK/LexicalPath.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/System.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibTest/TestCase.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/ContainerConfirmation.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/Utilities.h>
+#include <signal.h>
 
 namespace {
 
@@ -138,6 +140,23 @@ struct Sites {
     String host_key { *WebView::host_key_for_url(target) };
 };
 
+// Shows the crash page of a tab, as the browser with windows does.
+class ApplicationWithCrashPage : public Test::HeadlessApplication {
+    WEB_VIEW_APPLICATION(ApplicationWithCrashPage)
+
+public:
+    explicit ApplicationWithCrashPage(Optional<ByteString> ladybird_binary_path)
+        : Test::HeadlessApplication(move(ladybird_binary_path))
+    {
+    }
+
+    virtual void create_platform_options(WebView::BrowserOptions& browser_options, WebView::RequestServerOptions& request_server_options, WebView::WebContentOptions& web_content_options) override
+    {
+        Test::HeadlessApplication::create_platform_options(browser_options, request_server_options, web_content_options);
+        browser_options.headless_mode.clear();
+    }
+};
+
 void expect_no_page_is_saved(Tab const& tab)
 {
     for (auto const& url : tab.saved_urls())
@@ -218,6 +237,46 @@ TEST_CASE(v24_staying_holds_for_a_tab_that_was_discarded)
     TRY_OR_FAIL(loaded_again->restore_session_history_from_snapshot(tab->session_history_snapshot()));
     loaded_again->wait_until_at(sites.target);
     EXPECT_EQ(sites.requests, 2u);
+}
+
+TEST_CASE(v24_explicit_pick_holds_when_a_stopped_or_crashed_load_is_retried)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ApplicationWithCrashPage>());
+    Sites sites;
+    auto holds = true;
+    Test::PageServer server { [&](StringView) { return Test::PageResponse { .hold = holds }; } };
+    auto url = server.url("127.0.0.1"sv, "/slow"sv);
+    TRY_OR_FAIL(Application::set_assignment(*WebView::host_key_for_url(url), sites.container, true));
+
+    for (auto crashes : { false, true }) {
+        holds = true;
+        auto tab = Tab::create();
+        tab->load_from_browser_ui(sites.start);
+        tab->wait_until_at(sites.start);
+        tab->load_from_browser_ui(url, Web::Bindings::NavigationHistoryBehavior::Auto, ContainerNavigation { .chain_id = {}, .explicit_session = true });
+        Core::EventLoop::current().spin_until([&] { return server.holds_a_response(); });
+        if (crashes) {
+            MUST(Core::System::kill(tab->web_content_pid(), SIGKILL));
+            Core::EventLoop::current().spin_until([&] { return tab->crash_overlay_active(); });
+        } else {
+            tab->stop_loading();
+        }
+        server.drop_held_responses();
+
+        holds = false;
+        tab->reload();
+        Core::EventLoop::current().spin_until([&] { return tab->is_at(url) || !tab->reopenings.is_empty(); });
+        EXPECT(tab->reopenings.is_empty());
+        EXPECT(tab->is_at(url));
+
+        // The pick was for that load only.
+        tab->load_from_browser_ui(sites.start);
+        tab->wait_until_at(sites.start);
+        tab->load_from_browser_ui(url);
+        Core::EventLoop::current().spin_until([&] { return tab->is_at(url) || !tab->reopenings.is_empty(); });
+        EXPECT_EQ(tab->reopenings.size(), 1u);
+    }
 }
 
 TEST_CASE(v24_assigned_answer_reopens_once_and_remembers_only_if_asked_to)

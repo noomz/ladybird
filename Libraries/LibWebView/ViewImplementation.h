@@ -1161,7 +1161,7 @@ protected:
     [[nodiscard]] bool respawn_web_content_process_after_crash();
     [[nodiscard]] bool create_page_for_lost_document();
     [[nodiscard]] bool prepare_for_navigation();
-    void prepare_for_navigation_after_crash(Web::HTML::PreparedNavigationDescriptor const&, WebContentPage::NavigationInitiator const&, ShowPendingURL);
+    void prepare_for_navigation_after_crash(Web::HTML::PreparedNavigationDescriptor const&, WebContentPage::NavigationInitiator const&, ShowPendingURL, Optional<ContainerNavigation> const& = {});
     void set_crash_state(Optional<CrashState>);
 
     virtual void languages_changed() override;

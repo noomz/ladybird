@@ -45,6 +45,8 @@ struct NavigationToRetry {
     // The first attempt's, as the document of a source can be gone by the time of the retry.
     WebContentPage::NavigationInitiator initiator;
     ShowPendingURL show_pending_url { ShowPendingURL::No };
+    // The choice of a session that the first attempt was made with, which the retry follows as well.
+    Optional<ContainerNavigation> container_navigation {};
 };
 
 // https://html.spec.whatwg.org/multipage/browsing-the-web.html#navigate

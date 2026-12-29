@@ -1407,7 +1407,7 @@ void ViewImplementation::load(Web::HTML::PreparedNavigationDescriptor navigation
     }
     m_last_stopped_navigation.clear();
     if (navigation.url.scheme() != "javascript"sv) {
-        prepare_for_navigation_after_crash(navigation, initiator, show_pending_url);
+        prepare_for_navigation_after_crash(navigation, initiator, show_pending_url, chain);
         if (navigation.url.fragment().has_value() && navigation.url.fragment()->contains(":~:"sv))
             m_text_fragment_indication_is_visible = true;
         auto replaces_shown_url = show_pending_url == ShowPendingURL::No && m_browser_ui_load.has_value()
@@ -6424,13 +6424,15 @@ Optional<NavigationToRetry> ViewImplementation::navigation_to_retry_for(Canonica
     auto retry = navigation.retry;
     if (retry.has_value() && m_browser_ui_load.has_value() && m_browser_ui_load->navigation_id == navigation.navigation_id)
         retry->show_pending_url = m_browser_ui_load->show_pending_url;
+    if (retry.has_value())
+        retry->container_navigation = navigation.container_navigation;
     return retry;
 }
 
 void ViewImplementation::retry_navigation(NavigationToRetry retry, Web::Bindings::NavigationHistoryBehavior history_handling)
 {
     retry.descriptor.history_handling = history_handling;
-    load(move(retry.descriptor), move(retry.initiator), retry.show_pending_url);
+    load(move(retry.descriptor), move(retry.initiator), retry.show_pending_url, move(retry.container_navigation));
 }
 
 bool ViewImplementation::ensure_page_for_discarded_tab()
@@ -6451,12 +6453,12 @@ bool ViewImplementation::prepare_for_navigation()
     return true;
 }
 
-void ViewImplementation::prepare_for_navigation_after_crash(Web::HTML::PreparedNavigationDescriptor const& navigation, WebContentPage::NavigationInitiator const& initiator, ShowPendingURL show_pending_url)
+void ViewImplementation::prepare_for_navigation_after_crash(Web::HTML::PreparedNavigationDescriptor const& navigation, WebContentPage::NavigationInitiator const& initiator, ShowPendingURL show_pending_url, Optional<ContainerNavigation> const& chain)
 {
     if (!m_crash_state.has_value())
         return;
 
-    m_crash_state->navigation_to_retry = NavigationToRetry { prepare_navigation_to_retry(navigation), initiator, show_pending_url };
+    m_crash_state->navigation_to_retry = NavigationToRetry { prepare_navigation_to_retry(navigation), initiator, show_pending_url, chain };
     m_crash_state->recovery_started = true;
 }
 
