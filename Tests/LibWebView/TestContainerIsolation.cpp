@@ -27,6 +27,7 @@
 #include <LibURL/Parser.h>
 #include <LibWebCommon/FileSystem/FileSystemRequest.h>
 #include <LibWebCommon/HTML/Scripting/EnvironmentId.h>
+#include <LibWebCommon/WebExtensions/DocumentId.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/BrowsingSession.h>
 #include <LibWebView/CanonicalTraversable.h>
@@ -37,6 +38,7 @@
 #include <LibWebView/ExtensionBackgroundPage.h>
 #include <LibWebView/ExtensionRegistry.h>
 #include <LibWebView/ExtensionCookieStores.h>
+#include <LibWebView/ExtensionMenus.h>
 #include <LibWebView/ExtensionSidebar.h>
 #include <LibWebView/ExtensionTabs.h>
 #include <LibWebView/FileSystemStore.h>
@@ -1272,6 +1274,323 @@ TEST_CASE(v6_tab_that_an_extension_discards_loads_again_in_its_container)
     EXPECT_EQ(cookies.last(), "owner=work"sv);
     EXPECT(tab->session_key() == work);
     EXPECT(&tab->page().client().session() == &tab->session());
+}
+
+// The page shows the color of the cookie of its session, so that a capture tells whose page it is.
+constexpr auto page_colored_by_its_cookie = R"html(<!DOCTYPE html><script>
+document.documentElement.style.background = document.cookie === "owner=work" ? "rgb(255, 0, 0)" : "rgb(0, 0, 255)";
+document.title = "ready";
+</script>)html"sv;
+
+constexpr auto naming_extension_manifest = R"json({
+    "manifest_version": 2,
+    "name": "Names tabs and documents of containers",
+    "version": "1.0",
+    "permissions": ["bookmarks", "contextualIdentities", "cookies", "menus", "menus.overrideContext", "scripting", "tabs", "webNavigation", "<all_urls>"],
+    "background": { "scripts": ["background.js"] },
+    "content_scripts": [{ "matches": ["<all_urls>"], "js": ["content.js"] }]
+})json"sv;
+
+constexpr auto naming_extension_content_script = R"js(browser.runtime.onMessage.addListener(() => Promise.resolve(document.cookie));
+browser.runtime.onConnect.addListener(port => port.postMessage(document.cookie));
+)js"sv;
+
+// NB: The background script of each test follows this.
+constexpr auto naming_extension_prelude = R"js(const log = {};
+const messageOf = promise => promise.then(() => "no error", error => error.message);
+const storeOf = async name => (await browser.contextualIdentities.query({ name }))[0].cookieStoreId;
+const loaded = async id => {
+    for (;;) {
+        const tab = await browser.tabs.get(id);
+        if (tab.status === "complete" && tab.title === "ready")
+            return tab;
+        await new Promise(resolve => setTimeout(resolve, 20));
+    }
+};
+const open = async (path, cookieStoreId, properties = {}) =>
+    loaded((await browser.tabs.create({ url: server + path, cookieStoreId, ...properties })).id);
+const report = () => fetch(server + "report?" + encodeURIComponent(JSON.stringify(log)));
+const start = run => run().catch(error => (log.error = error.message)).then(report);
+)js"sv;
+
+// An extension that acts on tabs of two containers, "Work" and "Personal", whose pages have a cookie that names their
+// container, and what the extension told of it.
+struct NamingExtension {
+    explicit NamingExtension(ExtensionTabsApplication& app, StringView background, Function<Test::PageResponse(StringView path)> respond = {})
+        : server([this, respond = move(respond)](StringView path) -> Test::PageResponse {
+            if (auto report = reported_log(path); report.has_value()) {
+                log = report.release_value();
+                return {};
+            }
+            if (respond) {
+                if (auto response = respond(path); !response.body.is_empty())
+                    return response;
+            }
+            return { .body = page_colored_by_its_cookie };
+        })
+    {
+        app.on_tab_opened = [this](auto& tab) { tabs.append(&tab); };
+        auto url = server.url("127.0.0.1"sv, "/"sv);
+        auto set_cookie = [&](WebView::SessionKey const& key, StringView value) {
+            auto cookie = HTTP::Cookie::parse_cookie(url, value).release_value();
+            MUST(WebView::Application::session_for(key))->cookie_jar->set_cookie(url, cookie, HTTP::Cookie::Source::Http, {}, HTTP::Cookie::SameSiteContext::same_site());
+        };
+        set_cookie(personal(), "owner=personal"sv);
+        set_cookie(work(), "owner=work"sv);
+        set_cookie(WebView::DefaultSession {}, "owner=default"sv);
+        write_file(directory.path().append("content.js"sv), naming_extension_content_script);
+        write_file(directory.path().append("override.html"sv), "<!DOCTYPE html><title>ready</title><script src=\"override.js\"></script>"sv);
+        write_file(directory.path().append("override.js"sv), "addEventListener(\"contextmenu\", () => browser.menus.overrideContext({ context: \"tab\", tabId: Number(location.search.slice(1)) }));"sv);
+        load_reporting_extension(app, directory, server, naming_extension_manifest, ByteString::formatted("{}{}", naming_extension_prelude, background));
+    }
+
+    static WebView::SessionKey personal() { return WebView::Application::containers()[0].id; }
+    static WebView::SessionKey work() { return WebView::Application::containers()[1].id; }
+
+    void wait_for_log()
+    {
+        Core::EventLoop::current().spin_until([&] { return log.has_value(); });
+        expect_logged(*log, "error"sv, "(none)"sv);
+    }
+
+    Test::TemporaryDirectory directory { "TestContainerIsolation"sv };
+    Optional<JsonObject> log;
+    Vector<WebView::HeadlessWebView*> tabs;
+    Test::PageServer server;
+};
+
+// A message, a port and a script that name a document reach that one alone, and only in the tab that they name.
+TEST_CASE(v22_v25_extension_reaches_a_document_of_a_container_by_its_id_alone)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExtensionTabsApplication>());
+    // NB: The tab is there before the extension, which asks for its ID.
+    Test::PageServer private_server { [](StringView) -> Test::PageResponse { return { .body = page_colored_by_its_cookie }; } };
+    auto private_tab = open_tab(load_test_theme(), WebView::PrivateSession {}, private_server.url("127.0.0.1"sv, "/"sv));
+    auto private_ids = ByteString::formatted("{} {}", private_tab->view_id(), Web::WebExtensions::document_id_for_api(private_tab->traversable().active_document().id()));
+    NamingExtension extension {
+        *app, R"js(const documentOf = async tabId => (await browser.webNavigation.getFrame({ tabId, frameId: 0 })).documentId;
+const answerOfPort = (tabId, documentId) => new Promise(resolve => {
+    const port = browser.tabs.connect(tabId, { documentId });
+    port.onMessage.addListener(resolve);
+    port.onDisconnect.addListener(() => resolve("disconnected"));
+});
+const inject = (tabId, documentId) => browser.scripting.executeScript({ target: { tabId, documentIds: [documentId] }, func: () => document.cookie });
+start(async () => {
+    const work = (await open("work", await storeOf("Work"))).id;
+    const personal = (await open("personal", await storeOf("Personal"))).id;
+    const workDocument = await documentOf(work);
+    const personalDocument = await documentOf(personal);
+
+    log.message = await browser.tabs.sendMessage(work, "who", { documentId: workDocument });
+    log.otherMessage = await browser.tabs.sendMessage(personal, "who", { documentId: personalDocument });
+    log.crossedMessage = await messageOf(browser.tabs.sendMessage(work, "who", { documentId: personalDocument }));
+    log.port = await answerOfPort(work, workDocument);
+    log.crossedPort = await answerOfPort(work, personalDocument);
+    log.script = (await inject(work, workDocument))[0].result;
+    log.crossedScript = await messageOf(inject(work, personalDocument)) === "Invalid documentId: " + personalDocument ? "refused" : "not refused";
+    log.frameStore = (await browser.tabs.get((await browser.webNavigation.getFrame({ documentId: personalDocument })).tabId)).cookieStoreId;
+
+    const [privateTab, privateDocument] = (await (await fetch(server + "private-ids")).text()).split(" ");
+    log.privateFrame = String(await browser.webNavigation.getFrame({ documentId: privateDocument }));
+    log.privateMessage = await messageOf(browser.tabs.sendMessage(Number(privateTab), "who", { documentId: privateDocument }));
+    log.privateScript = await messageOf(inject(work, privateDocument)) === "Invalid documentId: " + privateDocument ? "refused" : "not refused";
+});
+)js"sv,
+        [&](StringView path) -> Test::PageResponse {
+            if (path == "/private-ids"sv)
+                return { .content_type = "text/plain"sv, .body = private_ids };
+            return {};
+        }
+    };
+    extension.wait_for_log();
+
+    auto expect = [&](StringView key, StringView expected) { expect_logged(*extension.log, key, expected); };
+    for (auto key : { "message"sv, "port"sv, "script"sv })
+        expect(key, "owner=work"sv);
+    expect("otherMessage"sv, "owner=personal"sv);
+    expect("crossedMessage"sv, WebView::Extension::no_message_receiver_error);
+    expect("crossedPort"sv, "disconnected"sv);
+    expect("crossedScript"sv, "refused"sv);
+    expect("frameStore"sv, WebView::ExtensionCookieStores::id_of(NamingExtension::personal()));
+    expect("privateFrame"sv, "null"sv);
+    expect("privateMessage"sv, ByteString::formatted("Invalid tab ID: {}", private_tab->view_id()));
+    expect("privateScript"sv, "refused"sv);
+}
+
+// The opener that an extension gives a tab says where the tab belongs in the strip, not which session it is in.
+TEST_CASE(v6_v22_opener_that_an_extension_names_changes_no_container)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExtensionTabsApplication>());
+    Vector<ByteString> cookies;
+    NamingExtension* self = nullptr;
+    NamingExtension extension {
+        *app, R"js(start(async () => {
+    const work = await storeOf("Work");
+    const personal = await storeOf("Personal");
+    const opener = await open("opener", work);
+    const child = await open("child", personal, { openerTabId: opener.id });
+    log.child = child.cookieStoreId === personal && child.openerTabId === opener.id ? "personal" : JSON.stringify(child);
+    const other = await open("other", "firefox-default");
+
+    await fetch(server + "together");
+    await browser.tabs.update(other.id, { openerTabId: opener.id, url: server + "updated" });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const updated = await loaded(other.id);
+    log.updated = updated.openerTabId === opener.id ? updated.cookieStoreId : JSON.stringify(updated);
+    // The child lost its opener as the UI moved it to the window that it reported.
+    const opened = await browser.tabs.query({ openerTabId: opener.id });
+    log.opened = opened.length === 1 && opened[0].id === other.id ? opened[0].cookieStoreId : JSON.stringify(opened);
+    log.openedInWork = String((await browser.tabs.query({ openerTabId: opener.id, cookieStoreId: work })).length);
+});
+)js"sv,
+        [&](StringView path) -> Test::PageResponse {
+            // A tab can only get an opener of its own window, so the UI reports all of the tabs in one.
+            if (path == "/together"sv) {
+                Vector<Optional<u64>> view_ids;
+                for (auto const* tab : self->tabs)
+                    view_ids.append(tab->view_id());
+                VERIFY(WebView::ExtensionTabs::window_did_report({ .window_key = 42, .bounds = {}, .view_ids = move(view_ids), .current_index = 0, .moved_view_id = {} }));
+                return { .body = "together"sv };
+            }
+            return {};
+        }
+    };
+    self = &extension;
+    extension.server.on_request = [&](StringView request) {
+        auto path = request.split_view(' ')[1];
+        for (auto line : request.split_view("\r\n"sv)) {
+            if (path.is_one_of("/child"sv, "/updated"sv) && line.starts_with("Cookie: "sv, CaseSensitivity::CaseInsensitive))
+                cookies.append(ByteString::formatted("{} {}", path, line.substring_view("Cookie: "sv.length())));
+        }
+    };
+    extension.wait_for_log();
+
+    expect_logged(*extension.log, "child"sv, "personal"sv);
+    expect_logged(*extension.log, "updated"sv, "firefox-default"sv);
+    expect_logged(*extension.log, "opened"sv, "firefox-default"sv);
+    expect_logged(*extension.log, "openedInWork"sv, "0"sv);
+    EXPECT_EQ(cookies, (Vector<ByteString> { "/child owner=personal"sv, "/updated owner=default"sv }));
+    VERIFY(extension.tabs.size() == 3);
+    EXPECT(extension.tabs[0]->session_key() == NamingExtension::work());
+    EXPECT(extension.tabs[1]->session_key() == NamingExtension::personal());
+    EXPECT(extension.tabs[2]->session_key() == WebView::SessionKey { WebView::DefaultSession {} });
+}
+
+// Two containers show the same URL, and a capture of either tab has the page of that one.
+TEST_CASE(v22_capture_shows_the_tab_of_the_container_that_the_extension_named)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExtensionTabsApplication>());
+    // NB: The tab is there before the extension, which asks for its ID.
+    Test::PageServer private_server { [](StringView) -> Test::PageResponse { return { .body = page_colored_by_its_cookie }; } };
+    auto private_tab = open_tab(load_test_theme(), WebView::PrivateSession {}, private_server.url("127.0.0.1"sv, "/"sv));
+    auto private_id = ByteString::number(private_tab->view_id());
+    NamingExtension extension {
+        *app, R"js(const colorOf = async tab => {
+    const image = new Image();
+    image.src = await browser.tabs.captureTab(tab.id);
+    await image.decode();
+    const context = document.createElement("canvas").getContext("2d");
+    context.drawImage(image, 0, 0);
+    return context.getImageData(12, 12, 1, 1).data.join();
+};
+start(async () => {
+    const work = await open("same", await storeOf("Work"));
+    const personal = await open("same", await storeOf("Personal"));
+    log.work = await colorOf(work);
+    log.personal = await colorOf(personal);
+    log.private = await messageOf(browser.tabs.captureTab(Number(await (await fetch(server + "private-id")).text())));
+});
+)js"sv,
+        [&](StringView path) -> Test::PageResponse {
+            if (path == "/private-id"sv)
+                return { .content_type = "text/plain"sv, .body = private_id };
+            return {};
+        }
+    };
+    extension.wait_for_log();
+
+    expect_logged(*extension.log, "work"sv, "255,0,0,255"sv);
+    expect_logged(*extension.log, "personal"sv, "0,0,255,255"sv);
+    expect_logged(*extension.log, "private"sv, ByteString::formatted("Invalid tab ID: {}", private_id));
+}
+
+// The menu of a tab, of a bookmark, and the one that a page of the extension opens for another tab: what the extension
+// hears of each names the tab with the store of its own container, and none is for a private tab.
+TEST_CASE(v22_v25_menus_of_an_extension_name_the_container_of_their_tab)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerIsolation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<ExtensionTabsApplication>());
+    // NB: The tab is there before the extension, which asks for its ID.
+    Test::PageServer private_server { [](StringView) -> Test::PageResponse { return { .body = page_colored_by_its_cookie }; } };
+    auto private_tab = open_tab(load_test_theme(), WebView::PrivateSession {}, private_server.url("127.0.0.1"sv, "/"sv));
+    auto private_id = ByteString::number(private_tab->view_id());
+    NamingExtension extension { *app, R"js(browser.menus.create({ id: "item", title: "Item", contexts: ["tab", "bookmark"] });
+const heard = event => (info, tab) => {
+    log[event] = (tab ? tab.cookieStoreId + " " + tab.id : "no tab") + (info.bookmarkId ? " " + info.bookmarkId : "");
+    if (event === "clicked")
+        report();
+};
+browser.menus.onShown.addListener(heard("shown"));
+browser.menus.onClicked.addListener(heard("clicked"));
+start(async () => {
+    const work = await open("work", await storeOf("Work"));
+    await open("personal", await storeOf("Personal"));
+    const overridePage = "override.html?" + work.id;
+    await loaded((await browser.tabs.create({ url: browser.runtime.getURL(overridePage) })).id);
+    await loaded((await browser.tabs.create({ url: browser.runtime.getURL(overridePage), cookieStoreId: await storeOf("Personal") })).id);
+    const privateTab = await (await fetch(server + "private-id")).text();
+    await loaded((await browser.tabs.create({ url: browser.runtime.getURL("override.html?" + privateTab) })).id);
+});
+)js"sv,
+        [&](StringView path) -> Test::PageResponse {
+            if (path == "/private-id"sv)
+                return { .content_type = "text/plain"sv, .body = private_id };
+            return {};
+        } };
+    extension.wait_for_log();
+    VERIFY(extension.tabs.size() == 5);
+    auto& work = *extension.tabs[0];
+    auto& personal = *extension.tabs[1];
+
+    auto named = [](WebView::HeadlessWebView const& tab) { return ByteString::formatted("{} {}", WebView::ExtensionCookieStores::id_of(tab.session_key()), tab.view_id()); };
+    auto expect_click = [&](WebView::HeadlessWebView& view, Vector<WebView::ExtensionMenu> const& menus, StringView expected) {
+        VERIFY(menus.size() == 1);
+        VERIFY(menus[0].items.size() == 1);
+        extension.log.clear();
+        WebView::ExtensionMenus::click(view, menus[0].items[0].id, 0);
+        extension.wait_for_log();
+        expect_logged(*extension.log, "shown"sv, expected);
+        expect_logged(*extension.log, "clicked"sv, expected);
+    };
+    expect_click(work, WebView::ExtensionMenus::tab_menu_for(work, 1), named(work));
+    expect_click(personal, WebView::ExtensionMenus::tab_menu_for(personal, 2), named(personal));
+    expect_click(work, WebView::ExtensionMenus::bookmark_menu_for(work, 3, "toolbar_____"sv), "no tab toolbar_____"sv);
+
+    auto menus_of_page = [](WebView::HeadlessWebView& view) {
+        Optional<Vector<WebView::ExtensionMenu>> menus;
+        view.on_request_context_menu = [&](auto const& request) { menus = request.extension_menus; };
+        for (auto type : { Web::MouseEvent::Type::MouseDown, Web::MouseEvent::Type::MouseUp }) {
+            view.enqueue_input_event(Web::MouseEvent {
+                .type = type,
+                .position = { 50, 50 },
+                .screen_position = { 50, 50 },
+                .button = Web::UIEvents::MouseButton::Secondary,
+                .buttons = type == Web::MouseEvent::Type::MouseDown ? Web::UIEvents::MouseButton::Secondary : Web::UIEvents::MouseButton::None,
+                .click_count = 1,
+                .browser_data = nullptr,
+            });
+        }
+        Core::EventLoop::current().spin_until([&] { return menus.has_value(); });
+        view.on_request_context_menu = nullptr;
+        return menus.release_value();
+    };
+    // The page of the extension is in the default session, then in the other container.
+    expect_click(*extension.tabs[2], menus_of_page(*extension.tabs[2]), named(work));
+    expect_click(*extension.tabs[3], menus_of_page(*extension.tabs[3]), named(work));
+    EXPECT(menus_of_page(*extension.tabs[4]).is_empty());
 }
 
 TEST_CASE(v35_extension_reads_and_changes_site_associations)
