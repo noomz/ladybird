@@ -1383,6 +1383,44 @@ static QAction& container_site_action(Tab& tab)
     return *actions.first();
 }
 
+TEST_CASE(v6_new_tab_from_the_menu_of_a_tab_keeps_its_container)
+{
+    auto open_beside = [](BrowserWindow& window, Tab& tab) -> Tab& {
+        auto* menu = tab.context_menu();
+        VERIFY(menu);
+        menu->popup(window.mapToGlobal(QPoint {}));
+        menu->hide();
+        auto actions = menu->actions();
+        auto action = AK::find_if(actions.begin(), actions.end(), [](auto const* action) {
+            return action->text().remove('&') == "New Tab to the Right" || action->text().remove('&') == "New Tab Below";
+        });
+        VERIFY(action != actions.end());
+        auto tab_count = window.tab_count();
+        (*action)->trigger();
+        VERIFY(window.tab_count() == tab_count + 1);
+        EXPECT_EQ(window.tab_index(window.current_tab()), window.tab_index(&tab) + 1);
+        return *window.current_tab();
+    };
+
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    auto& ordinary_tab = *window.tab_at(0);
+    auto& container_tab = window.new_tab_from_url(URL::about_blank(), Web::HTML::ActivateTab::No, BrowserWindow::TabLocation::end(), container);
+
+    // The clicked tab counts, not the selected one.
+    EXPECT_EQ(window.current_tab(), &ordinary_tab);
+    auto& beside_container_tab = open_beside(window, container_tab);
+    EXPECT(beside_container_tab.session_key() == container);
+    EXPECT(session_in_hub(beside_container_tab) == container);
+
+    auto& beside_ordinary_tab = open_beside(window, ordinary_tab);
+    EXPECT(session_in_hub(beside_ordinary_tab) == WebView::SessionKey { WebView::DefaultSession {} });
+
+    auto& private_window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+    auto& beside_private_tab = open_beside(private_window, *private_window.tab_at(0));
+    EXPECT(session_in_hub(beside_private_tab) == WebView::SessionKey { WebView::PrivateSession {} });
+}
+
 TEST_CASE(container_menus_lead_to_the_containers_page)
 {
     // NB: An extension supplies about:newtab here, so another page of the browser is the new tab page.

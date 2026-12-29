@@ -556,7 +556,9 @@ void Tab::create_tab_context_menu()
 
     auto* new_tab_action = new QAction(this);
     QObject::connect(new_tab_action, &QAction::triggered, this, [this]() {
-        m_window->open_new_tab(BrowserWindow::TabLocation::after_tab(*this));
+        // NB: The tab of a container leads to another one of it, as in Firefox.
+        auto key = m_session_key.has<WebView::ContainerId>() ? Optional<WebView::SessionKey> { m_session_key } : Optional<WebView::SessionKey> {};
+        m_window->open_new_tab(BrowserWindow::TabLocation::after_tab(*this), AK::move(key));
     });
 
     auto* mute_tab_action = new QAction("&Mute Tab", this);
