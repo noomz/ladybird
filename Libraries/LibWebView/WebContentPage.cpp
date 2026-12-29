@@ -43,6 +43,7 @@
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/CanonicalWindow.h>
 #include <LibWebView/CaptureAuthorizer.h>
+#include <LibWebView/ContainerConfirmation.h>
 #include <LibWebView/CookieJar.h>
 #include <LibWebView/DisplayCaptureManager.h>
 #include <LibWebView/ExtensionActions.h>
@@ -3751,7 +3752,7 @@ void WebContentPage::begin_navigation_unload_check(CanonicalNavigable& target_na
     };
     // NB: The navigating process checks this itself where no document could show an unload prompt.
     if (auto navigation = target_navigable.navigation_with_id(navigation_id)) {
-        if (auto const* checking = navigation->state.get_pointer<CanonicalNavigation::CheckingIfUnloadingIsCanceled>(); checking && checking->start_request.checked_if_unloading_is_canceled) {
+        if (auto const* checking = navigation->state.get_pointer<CanonicalNavigation::CheckingIfUnloadingIsCanceled>(); checking && (checking->start_request.checked_if_unloading_is_canceled || ContainerConfirmations::takes_over_a_navigation(*navigation))) {
             on_complete(Web::HTML::CheckIfUnloadingIsCanceledResult::Continue);
             return;
         }

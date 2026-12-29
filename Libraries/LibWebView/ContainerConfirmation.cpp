@@ -35,6 +35,12 @@ Optional<StringView> ContainerConfirmations::token_in(URL::URL const& page_url)
     return query->substring_view(s_token_parameter.length());
 }
 
+bool ContainerConfirmations::takes_over_a_navigation(CanonicalNavigation const& navigation)
+{
+    // NB: The user can enter the URL of the page too, which is a navigation of its own.
+    return token_in(navigation.url).has_value() && navigation.retry.has_value() && navigation.retry->initiator.has<WebContentPage::UserAgent>();
+}
+
 String ContainerConfirmations::add(ContainerConfirmation confirmation)
 {
     auto token = generate_random_uuid();

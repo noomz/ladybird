@@ -36,6 +36,8 @@ class WEBVIEW_API ContainerConfirmations {
 public:
     static URL::URL page_url(StringView token);
     static Optional<StringView> token_in(URL::URL const& page_url);
+    // Whether the navigation shows the page that asks, in place of one that the user has let the document go for.
+    static bool takes_over_a_navigation(CanonicalNavigation const&);
 
     String add(ContainerConfirmation);
     // The confirmation a page URL names, unless it belongs to another view.
