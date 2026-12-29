@@ -281,6 +281,7 @@ private:
     void run_browser_ui_traversal_at_queue_position(Function<Optional<i32>()> select_target_step, Function<void()> on_ready, NonnullRefPtr<Core::Promise<Empty>>);
     void supersede_browser_history_traversal(HistoryOperation&, i32 target_step, Function<void()> on_ready);
     void abandon_browser_traversal_load();
+    Optional<i32> step_at_delta(int delta, u64 sequence_number);
 
     RefPtr<CanonicalSessionHistoryEntry> session_history_entry_named(CanonicalNavigable const&, Function<bool(CanonicalSessionHistoryEntry const&)> const& matches);
     RefPtr<CanonicalSessionHistoryEntry> session_history_entry_named(CanonicalNavigable const&, Web::HTML::SessionHistoryEntryIdentity const&);

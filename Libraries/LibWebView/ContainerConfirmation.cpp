@@ -120,6 +120,18 @@ void CanonicalTraversable::load_in_place_of_canceled_traversal(NonnullRefPtr<Can
     });
 }
 
+// A traversal that was asked for before the one ahead of it was canceled counts from where that one was to lead.
+Optional<i32> CanonicalTraversable::step_at_delta(int delta, u64 sequence_number)
+{
+    if (m_canceled_traversal.has_value() && sequence_number < m_canceled_traversal->sequence_number && m_canceled_traversal->current_step == m_session_history.current_step()) {
+        auto step = m_session_history.step_at_delta_from(m_canceled_traversal->target_step, delta);
+        if (step.has_value())
+            m_canceled_traversal.clear();
+        return step;
+    }
+    return m_session_history.step_at_delta(delta);
+}
+
 ContainerConfirmation const* ViewImplementation::container_confirmation() const
 {
     auto const* confirmation = Application::the().container_confirmations().find(view_id(), url());

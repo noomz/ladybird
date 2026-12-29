@@ -1182,8 +1182,8 @@ void CanonicalTraversable::traverse_the_history_by_delta(int delta, Function<voi
     // 2. Let userInvolvement be "browser UI".
     // 4. Append the following session history traversal steps to traversable:
     // NB: step_at_delta() runs the first four of them, and the traversal of the step it selects runs the fifth.
-    m_history_traversal_queue.append_session_history_traversal_steps([this, delta, on_ready = move(on_ready)](NonnullRefPtr<Core::Promise<Empty>> promise) mutable {
-        run_browser_ui_traversal_at_queue_position([this, delta] { return m_session_history.step_at_delta(delta); },
+    m_history_traversal_queue.append_session_history_traversal_steps([this, delta, sequence_number = next_sequence_number(), on_ready = move(on_ready)](NonnullRefPtr<Core::Promise<Empty>> promise) mutable {
+        run_browser_ui_traversal_at_queue_position([this, delta, sequence_number] { return step_at_delta(delta, sequence_number); },
             move(on_ready), move(promise));
     });
 }
@@ -2516,7 +2516,7 @@ void CanonicalTraversable::update_for_navigable_creation_or_destruction(HistoryO
 void CanonicalTraversable::traverse_the_history_by_a_delta_at_queue_position(HistoryOperation& operation, Web::TraverseByDeltaHistoryOperationParameters const& request)
 {
     // NB: step_at_delta() runs steps 1 to 4.
-    auto target_step = m_session_history.step_at_delta(request.delta);
+    auto target_step = step_at_delta(request.delta, operation.sequence_number);
     if (!target_step.has_value()) {
         finish_history_operation(operation.operation_id);
         return;
