@@ -6403,6 +6403,87 @@ TEST_CASE(v9_removal_that_the_user_refuses_for_a_download_closes_no_tab)
 }
 
 // The Hub lists the tabs a moment before the UI closes them. One that loads meanwhile has a view that was not listed.
+TEST_CASE(v9_v15_container_is_neither_removed_nor_cleared_while_its_window_asks_about_a_download)
+{
+    auto id = create_container("Asking"sv);
+    QPointer<BrowserWindow> window = &Application::the().new_window({ URL::about_blank() });
+    QPointer<Tab> tab = &add_tab(*window, id);
+    close_tab_and_wait(*window, *window->tab_at(0));
+    VERIFY(QTest::qWaitFor([&] { return !tab->view().is_loading(); }));
+
+    {
+        DownloadInLastWindow download { *window };
+        Optional<String> clear_error;
+        Optional<String> removal_error;
+        auto was_asked = false;
+        // NB: The window has not decided until this returns, also if the question was answered meanwhile.
+        QTimer while_asking;
+        QObject::connect(&while_asking, &QTimer::timeout, [&] {
+            if (was_asked || !window || !window->is_deciding_on_downloads())
+                return;
+            was_asked = true;
+            clear_error = clear_and_wait(id);
+            removal_error = remove_and_wait(id);
+        });
+        while_asking.start(0);
+        window->close();
+        VERIFY(QTest::qWaitFor([&] { return was_asked && (!window || !window->is_deciding_on_downloads()); }, 30000));
+
+        EXPECT(clear_error.has_value());
+        EXPECT(removal_error.has_value());
+        VERIFY(window);
+        EXPECT_EQ(window->tab_count(), 1);
+        EXPECT(tab);
+        EXPECT(is_listed(id));
+        // Only the closing of the window asked.
+        EXPECT_EQ(download.questions(), 1);
+    }
+    EXPECT_EQ(remove_and_wait(id), Optional<String> {});
+    EXPECT(QTest::qWaitFor([&] { return !window; }));
+}
+
+TEST_CASE(v5_v10_container_tab_that_an_extension_moves_between_windows_keeps_its_session)
+{
+    auto id = create_container("Moving"sv);
+    WebView::SessionKey const container { id };
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto& target = Application::the().new_window({ URL::about_blank() });
+    auto& private_window = Application::the().new_window({ URL::about_blank() }, {}, BrowserWindow::IsPopupWindow::No, WebView::IsPrivate::Yes);
+    QPointer<Tab> tab = &add_tab(window, id);
+    auto view_id = tab->view().view_id();
+    auto expect_tab_in = [&](BrowserWindow& expected) {
+        VERIFY(tab);
+        EXPECT(expected.tab_index(tab) >= 0);
+        EXPECT_EQ(tab->view().view_id(), view_id);
+        EXPECT(tab->session_key() == container);
+        EXPECT(session_in_hub(*tab) == container);
+    };
+    auto move_to = [&](BrowserWindow& to) {
+        WebView::WindowRequest request;
+        request.kind = WebView::WindowRequest::Kind::MoveTabs;
+        request.moves.append({ view_id, to.hub_window_key(), 0 });
+        return do_window_request(request);
+    };
+
+    EXPECT(!move_to(target).has_value());
+    expect_tab_in(target);
+    EXPECT(move_to(private_window).has_value());
+    expect_tab_in(target);
+
+    WebView::WindowRequest open;
+    open.kind = WebView::WindowRequest::Kind::OpenWindow;
+    open.view_id = view_id;
+    open.is_private = true;
+    EXPECT(do_window_request(open).has_value());
+    expect_tab_in(target);
+    open.is_private = false;
+    EXPECT(!do_window_request(open).has_value());
+    auto* new_window = as_if<BrowserWindow>(tab->window());
+    VERIFY(new_window && new_window != &target);
+    expect_tab_in(*new_window);
+    EXPECT_EQ(remove_and_wait(id), Optional<String> {});
+}
+
 TEST_CASE(v9_v15_tab_that_has_loaded_since_the_hub_listed_it_keeps_every_tab_open)
 {
     auto& window = Application::the().new_window({ URL::about_blank() });
