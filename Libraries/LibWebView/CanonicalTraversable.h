@@ -205,6 +205,7 @@ public:
     void traverse_the_history_by_delta(int delta, Function<void()> on_ready = nullptr);
     void traverse_the_history_to_step(i32 step, Function<void()> on_ready = nullptr);
     void reconstruct_the_history_to_step(i32 step);
+    void load_in_place_of_canceled_traversal(NonnullRefPtr<CanonicalSessionHistoryEntry> target_entry, URL::URL);
     ErrorOr<URL::URL> restore_session_history_from_ui_snapshot(SessionHistorySnapshot);
     void copy_session_history_from(CanonicalTraversable const&, Function<void(TraversableSessionHistory&)> const& change_copy);
     void recover_from_web_content_process_crash();
@@ -305,6 +306,14 @@ private:
     HashMap<Web::HTML::CrossProcessId, ReloadNavigation> m_reload_navigation_ids;
     // The traversal from the browser's UI among the operations, if any.
     HistoryOperation* m_browser_history_traversal { nullptr };
+    // The last traversal or reload whose load the embedder canceled, and the step that the tab stayed at.
+    struct CanceledTraversal {
+        NonnullRefPtr<CanonicalSessionHistoryEntry> target_entry;
+        i32 target_step { 0 };
+        i32 current_step { 0 };
+        u64 sequence_number { 0 };
+    };
+    Optional<CanceledTraversal> m_canceled_traversal;
     RefPtr<WebContentPage> m_page_standing_in_for_lost_document;
 
     // Pages that hold this tab, and host none of it, in a process holding part of a tab of its group.

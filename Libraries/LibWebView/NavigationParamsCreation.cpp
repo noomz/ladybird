@@ -371,12 +371,12 @@ bool NavigationParamsCreation::continue_in_another_session()
         chain.chain_id = Utf16String::from_utf8(generate_random_uuid());
 
     if (assignment.has_value() && !assignment->never_ask) {
-        // NB: The page takes the place in the history that the navigation was to have. A reload or traversal has no
-        //     such place of its own: the page replaces the entry it was for.
-        auto replaces = !m_population_request.navigation_id.has_value()
-            || m_population_request.history_handling == Web::HTML::HistoryHandlingBehavior::Replace;
+        // NB: The page takes the place in the history that the navigation was to have, which for a reload or traversal is
+        //     that of the entry it is for.
+        auto replaces = m_population_request.history_handling == Web::HTML::HistoryHandlingBehavior::Replace;
         view->ask_to_open_in_container({}, m_current_url, assignment.release_value(), move(chain), m_population_request.navigation_id,
-            replaces ? Web::Bindings::NavigationHistoryBehavior::Replace : Web::Bindings::NavigationHistoryBehavior::Auto);
+            replaces ? Web::Bindings::NavigationHistoryBehavior::Replace : Web::Bindings::NavigationHistoryBehavior::Auto,
+            m_population_request.navigation_id.has_value() ? nullptr : m_navigable.current_session_history_entry());
         return true;
     }
 
@@ -385,12 +385,6 @@ bool NavigationParamsCreation::continue_in_another_session()
         target = assignment->container;
     chain.reopened_in.append(target);
     view->on_reopen_in_container(m_current_url, target, move(chain));
-
-    // NB: A view that is not replaced goes on showing its document, so a traversal goes back to the step of that one.
-    auto& traversable = m_navigable.top_level_traversable();
-    auto const& history = traversable.session_history();
-    if (!m_population_request.navigation_id.has_value() && traversable.active_session_history_entry() == &history.current_entry())
-        traversable.reconstruct_the_history_to_step(history.current_step());
     return true;
 }
 

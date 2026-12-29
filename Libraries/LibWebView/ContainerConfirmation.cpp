@@ -58,7 +58,7 @@ void ContainerConfirmations::remove_view(u64 view_id)
     m_confirmations.remove_all_matching([&](auto const&, auto const& confirmation) { return confirmation.view_id == view_id; });
 }
 
-void ViewImplementation::ask_to_open_in_container(Badge<NavigationParamsCreation>, URL::URL url, SiteAssignment assignment, ContainerNavigation chain, Optional<Utf16String> navigation_id, Web::Bindings::NavigationHistoryBehavior history_handling)
+void ViewImplementation::ask_to_open_in_container(Badge<NavigationParamsCreation>, URL::URL url, SiteAssignment assignment, ContainerNavigation chain, Optional<Utf16String> navigation_id, Web::Bindings::NavigationHistoryBehavior history_handling, RefPtr<CanonicalSessionHistoryEntry> traversed_entry)
 {
     ContainerConfirmation confirmation {
         .view_id = view_id(),
@@ -69,15 +69,54 @@ void ViewImplementation::ask_to_open_in_container(Badge<NavigationParamsCreation
     };
 
     // NB: The navigation that asks is still ending. Loading the page right away would destroy it while it runs.
-    Core::deferred_invoke([weak_this = make_weak_ptr(), confirmation = move(confirmation), navigation_id = move(navigation_id), history_handling] mutable {
+    Core::deferred_invoke([weak_this = make_weak_ptr(), confirmation = move(confirmation), navigation_id = move(navigation_id), history_handling, traversed_entry = move(traversed_entry)] mutable {
         auto* view = weak_this.ptr();
         if (!view)
             return;
         // A navigation that started meanwhile is what the user wants now.
         if (auto navigation = view->traversable().uncommitted_navigation(); navigation && navigation->navigation_id != navigation_id)
             return;
-        auto token = Application::the().container_confirmations().add(move(confirmation));
-        view->load(view->traversable().prepare_navigation(ContainerConfirmations::page_url(token), {}, history_handling), WebContentPage::UserAgent {});
+        auto page_url = ContainerConfirmations::page_url(Application::the().container_confirmations().add(move(confirmation)));
+        if (traversed_entry)
+            view->traversable().load_in_place_of_canceled_traversal(traversed_entry.release_nonnull(), move(page_url));
+        else
+            view->load(view->traversable().prepare_navigation(move(page_url), {}, history_handling), WebContentPage::UserAgent {});
+    });
+}
+
+// Loads the URL in a new entry that replaces the one that the traversal was for, and moves the tab to its step. The user
+// has let the page go for the traversal already, so this does not ask again.
+void CanonicalTraversable::load_in_place_of_canceled_traversal(NonnullRefPtr<CanonicalSessionHistoryEntry> target_entry, URL::URL url)
+{
+    append_history_queue_steps([this, target_entry = move(target_entry), url = move(url)](NonnullRefPtr<Core::Promise<Empty>> promise) mutable {
+        // A navigation or another traversal that came meanwhile is what the user wants now.
+        auto is_last_traversal = m_canceled_traversal.has_value() && m_canceled_traversal->target_entry == target_entry
+            && m_canceled_traversal->current_step == m_session_history.current_step();
+        if (!is_last_traversal || has_uncommitted_navigation()) {
+            promise->resolve({});
+            return;
+        }
+        m_canceled_traversal.clear();
+
+        // NB: The page gets nothing that the site left in its entry.
+        auto document_state = CanonicalDocumentState::create(Application::the().allocate_ui_process_cross_process_id());
+        document_state->initiator_origin = URL::Origin::create_opaque();
+        document_state->user_agent_initiated = Web::HTML::UserAgentInitiated::Yes;
+        document_state->navigable_target_name = target_entry->document_state->navigable_target_name;
+        auto entry = CanonicalSessionHistoryEntry::create(document_state);
+        entry->url = move(url);
+        entry->classic_history_api_state = Web::HTML::storage_serialization_record_for_null();
+        entry->navigation_api_state = Web::HTML::storage_serialization_record_for_undefined();
+        entry->navigation_api_key = Utf16String::from_utf8(generate_random_uuid());
+        entry->navigation_api_id = Utf16String::from_utf8(generate_random_uuid());
+        entry->directive_state_id = document_state->id;
+        if (!m_session_history.replace_session_history_entry(*this, target_entry, entry)) {
+            promise->resolve({});
+            return;
+        }
+
+        set_current_session_history_entry({});
+        run_browser_history_traversal_at_queue_position(entry->step, false, next_sequence_number(), nullptr, move(promise));
     });
 }
 

@@ -131,6 +131,7 @@ public:
     Web::HTML::HistoryEntryUpdates const& history_entry_updates() const { return result().history_entry_updates; }
     // The URL that the response came from after redirects, once it has one.
     Optional<URL::URL> response_url() const { return m_result.has_value() ? m_result->history_entry_updates.url : Optional<URL::URL> {}; }
+    bool was_canceled_by_embedder() const { return m_result.has_value() && m_result->was_canceled_by_embedder; }
     bool was_redirected() const;
     Web::HTML::NavigationPopulation take_population();
     // A host that refused the population before adopting its response body leaves the response's end to the loader.

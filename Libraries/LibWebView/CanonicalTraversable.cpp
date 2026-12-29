@@ -1517,6 +1517,13 @@ void CanonicalTraversable::continue_history_navigation_population(Web::HTML::Cro
     auto* populating = changing_navigable ? changing_navigable->population.get_pointer<ChangingNavigable::Populating>() : nullptr;
     if (!populating)
         return;
+    // NB: The tab keeps its document if the embedder canceled the load, so its history stays at the step of that one.
+    if (!host && changing_navigable->navigable().is_top_level_traversable() && populating->loader->was_canceled_by_embedder()) {
+        m_canceled_traversal = CanceledTraversal { changing_navigable->target_entry, operation->algorithm->target_step(), m_session_history.current_step(), next_sequence_number() };
+        set_current_session_history_entry(active_session_history_entry());
+        finish_history_operation(operation_id);
+        return;
+    }
     if (!host) {
         did_fail_history_navigation_population(*operation, *changing_navigable);
         return;
@@ -2917,10 +2924,12 @@ void CanonicalTraversable::finalize_a_cross_document_navigation(HistoryOperation
         return;
     }
 
-    // NB: A traversal whose load was canceled leaves the tab with a document that is not that of its current entry: the
-    //     one before it, or the initial about:blank of a restored tab. The next navigation replaces the current entry.
-    if (entry_to_replace && navigable->is_top_level_traversable())
+    // NB: A restored tab displays its initial about:blank, which its restored history does not hold, until one of its
+    //     entries is loaded. If that load was canceled, the next navigation replaces the entry the tab was to display.
+    if (entry_to_replace && navigable->is_top_level_traversable() && navigable->active_document().is_initial_about_blank()
+        && !any_of(*target_entries, [&](auto const& entry) { return entry.ptr() == entry_to_replace.ptr(); })) {
         entry_to_replace = m_session_history.current_entry();
+    }
 
     // 9. If entryToReplace is null:
     if (!entry_to_replace) {

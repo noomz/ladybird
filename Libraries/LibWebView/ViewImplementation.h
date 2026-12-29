@@ -369,7 +369,7 @@ public:
     void answer_certificate_warning(Badge<CertificateUI>, URL::URL const& url, StringView fingerprint, bool trust);
 
     // Shown by about:container-confirm when a site is to open in its container only once the user confirms it.
-    void ask_to_open_in_container(Badge<NavigationParamsCreation>, URL::URL, SiteAssignment, ContainerNavigation, Optional<Utf16String> navigation_id, Web::Bindings::NavigationHistoryBehavior);
+    void ask_to_open_in_container(Badge<NavigationParamsCreation>, URL::URL, SiteAssignment, ContainerNavigation, Optional<Utf16String> navigation_id, Web::Bindings::NavigationHistoryBehavior, RefPtr<CanonicalSessionHistoryEntry> traversed_entry);
     ContainerConfirmation const* container_confirmation() const;
     void answer_container_confirmation(Badge<ContainerConfirmUI>, StringView token, ContainerConfirmationAnswer, bool remember);
     bool has_declined(URL::URL const&, ContainerId const&) const;
