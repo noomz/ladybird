@@ -261,6 +261,52 @@ TEST_CASE(v31_only_the_container_connects_through_its_proxy)
     EXPECT_EQ(proxied.size(), proxied_so_far);
 }
 
+// The Hub fetches the script of a shared worker itself, and the worker fetches the rest.
+TEST_CASE(v31_shared_worker_and_its_script_go_through_the_proxy_of_the_container)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerProxy"sv };
+    auto app = TRY_OR_FAIL(environment.create_application<DirectApplication>());
+    auto containers = Application::containers();
+    auto theme = load_theme();
+
+    // The proxy answers with the same pages as the server.
+    auto respond = [](StringView path) {
+        if (path.ends_with("/worker.js"sv))
+            return Test::PageResponse { .content_type = "text/javascript"sv, .body = "const answer = fetch('/data').then(response => response.text()); onconnect = event => answer.then(text => event.ports[0].postMessage(text));"sv };
+        if (path.ends_with("/data"sv))
+            return Test::PageResponse { .content_type = "text/plain"sv, .body = "answered"sv };
+        return Test::PageResponse { .body = "<!DOCTYPE html><link rel=icon href=data:,><script>const worker = new SharedWorker('/worker.js'); worker.port.onmessage = event => { document.title = event.data; }; worker.onerror = () => { document.title = 'failed'; };</script>"sv };
+    };
+    Vector<ByteString> direct;
+    Vector<ByteString> proxied;
+    Test::PageServer origin { [&](StringView path) {
+        direct.append(path);
+        return respond(path);
+    } };
+    Test::PageServer proxy { [&](StringView path) {
+        proxied.append(path);
+        return respond(path);
+    } };
+    set_proxy(containers[0].id, proxy_at(proxy));
+
+    auto load_worker = [&](WebView::SessionKey const& key) {
+        auto view = WebView::HeadlessWebView::create(theme, { 800, 600 }, key);
+        // NB: This address reaches the server too, but is no loopback one, which would be reached directly.
+        view->load_from_browser_ui(origin.url("0.0.0.0"sv, "/page"sv));
+        Core::EventLoop::current().spin_until([&] { return view->title().is_one_of(u"answered"sv, u"failed"sv); });
+        EXPECT_EQ(view->title(), u"answered"sv);
+    };
+    load_worker(containers[0].id);
+    for (auto path : { "/page"sv, "/worker.js"sv, "/data"sv })
+        EXPECT(proxied.contains_slow(origin.url("0.0.0.0"sv, path).to_byte_string()));
+    EXPECT(direct.is_empty());
+
+    auto proxied_so_far = proxied.size();
+    load_worker(containers[1].id);
+    EXPECT(direct.contains_slow("/worker.js"sv));
+    EXPECT_EQ(proxied.size(), proxied_so_far);
+}
+
 TEST_CASE(v31_unreachable_proxy_never_falls_back_to_a_direct_connection)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerProxy"sv };
