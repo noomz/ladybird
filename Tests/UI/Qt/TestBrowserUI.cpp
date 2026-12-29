@@ -4274,6 +4274,70 @@ TEST_CASE(v11_v12_extension_window_opens_an_assigned_site_in_a_tab)
     EXPECT(QTest::qWaitFor([&] { return browser_window.container_state().site_assignments.is_empty(); }));
 }
 
+TEST_CASE(v11_v24_going_back_to_an_assigned_site_replaces_the_tab_but_no_extension_window)
+{
+    auto respond = [](StringView) { return Test::PageResponse { .body = "<!DOCTYPE html><title>page</title>"sv }; };
+    Test::PageServer assigned { [&](StringView path) { return respond(path); } };
+    Test::PageServer other { [&](StringView path) { return respond(path); } };
+    auto target = assigned.url("127.0.0.1"sv, "/target"sv);
+    auto page = other.url("127.0.0.1"sv, "/page"sv);
+    auto host_key = *WebView::host_key_for_url(target);
+    auto& window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(window);
+    auto& hub = HubConnection::the();
+    auto assign = [&](bool never_ask) {
+        WebView::SiteAssignment assignment { .host_key = host_key, .container = container.get<WebView::ContainerId>(), .never_ask = never_ask };
+        hub.async_set_site_assignment(host_key, {}, assignment.container, never_ask);
+        VERIFY(QTest::qWaitFor([&] { return window.container_state().site_assignments.contains_slow(assignment); }));
+    };
+    auto unassign = [&] {
+        hub.async_remove_site_assignment(host_key, {});
+        VERIFY(QTest::qWaitFor([&] { return window.container_state().site_assignments.is_empty(); }));
+    };
+    auto shows = [](auto& view, URL::URL const& url) { return view.url() == url && view.title() == u"page"sv && !view.is_loading(); };
+    auto load_both = [&](auto& view) {
+        for (auto const& url : { target, page }) {
+            view.load(url);
+            VERIFY(QTest::qWaitFor([&] { return shows(view, url); }));
+        }
+    };
+
+    for (auto never_ask : { true, false }) {
+        window.open_new_tab(BrowserWindow::TabLocation::end(), WebView::DefaultSession {});
+        QPointer<Tab> tab = window.current_tab();
+        auto tab_count = window.tab_count();
+        load_both(tab->view());
+        assign(never_ask);
+        tab->view().traverse_the_history_by_delta(-1);
+        if (!never_ask) {
+            VERIFY(QTest::qWaitFor([&] { return tab && tab->title() == "Open in Container" && !tab->view().is_loading(); }));
+            EXPECT(tab->view().can_navigate_forward());
+            tab->view().load(URL::Parser::basic_parse("javascript:void setInterval(() => { if (!document.querySelector('main').hidden) document.querySelector('%23assigned').click(); }, 10)"sv).release_value());
+        }
+        VERIFY(QTest::qWaitFor([&] { return !tab && shows(window.view(), target); }));
+        EXPECT_EQ(window.tab_count(), tab_count);
+        EXPECT(session_in_hub(*window.current_tab()) == container);
+        unassign();
+    }
+
+    auto extension_window = open_extension_window();
+    VERIFY(extension_window);
+    VERIFY(QTest::qWaitFor([&] { return !extension_window->view().is_loading(); }));
+    load_both(extension_window->view());
+    assign(true);
+    auto tab_count = window.tab_count();
+    extension_window->view().traverse_the_history_by_delta(-1);
+    VERIFY(QTest::qWaitFor([&] { return window.tab_count() == tab_count + 1 && shows(window.view(), target); }));
+    EXPECT(session_in_hub(*window.current_tab()) == container);
+    VERIFY(extension_window);
+    EXPECT(QTest::qWaitFor([&] { return shows(extension_window->view(), page) && extension_window->view().can_navigate_back() && !extension_window->view().can_navigate_forward(); }));
+    unassign();
+    extension_window->view().traverse_the_history_by_delta(-1);
+    EXPECT(QTest::qWaitFor([&] { return shows(extension_window->view(), target); }));
+    extension_window->close();
+    EXPECT(QTest::qWaitFor([&] { return !extension_window; }));
+}
+
 TEST_CASE(extension_window_tells_what_its_page_uses)
 {
     auto window = open_extension_window();

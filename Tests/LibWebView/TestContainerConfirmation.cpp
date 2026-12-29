@@ -558,6 +558,218 @@ TEST_CASE(v20_restored_tab_asks_again_and_keeps_its_history)
     expect_no_page_is_saved(*restored);
 }
 
+namespace {
+
+enum class TabKind {
+    Live,
+    Restored,
+    Duplicated,
+};
+
+enum class GoesBackBy {
+    Button,
+    Script,
+};
+
+// A tab whose history has a page that was assigned to a container after the tab showed it. The tab is at the page after
+// that one, on the same origin or on another one.
+struct HistoryWithAssignedPage {
+    HistoryWithAssignedPage(TabKind kind, bool same_origin, bool never_ask)
+        : page(same_origin ? sites.next : sites.start)
+    {
+        MUST(Application::remove_assignment(sites.host_key));
+        auto source = Tab::create();
+        for (auto const& url : { first, sites.target, page, last }) {
+            source->load_from_browser_ui(url);
+            source->wait_until_at(url);
+        }
+        source->traverse_the_history_by_delta(-1);
+        source->wait_until_at(page);
+
+        // NB: The path keeps the page on the same host in the session it is in.
+        MUST(Application::set_assignment(sites.host_key, sites.container, never_ask, "/target"_string));
+
+        if (kind == TabKind::Live) {
+            tab = move(source);
+        } else {
+            tab = Tab::create();
+            if (kind == TabKind::Restored)
+                MUST(tab->restore_session_history_from_snapshot(source->session_history_snapshot()));
+            else
+                VERIFY(tab->copy_session_history_from(*source));
+            tab->wait_until_at(page);
+        }
+        tab->on_web_content_crashed = [this](auto) { crashed = true; };
+        requests = sites.requests;
+    }
+
+    bool wait_until(Function<bool()> condition)
+    {
+        return Test::spin_until([&] { return crashed || condition(); }) && !crashed;
+    }
+
+    void go_back(GoesBackBy by)
+    {
+        if (by == GoesBackBy::Button)
+            tab->traverse_the_history_by_delta(-1);
+        else
+            tab->run_javascript("history.back();"_string);
+    }
+
+    bool goes_to(int delta, URL::URL const& url)
+    {
+        tab->traverse_the_history_by_delta(delta);
+        return wait_until([&] { return tab->is_at(url); }) && page_runs_scripts();
+    }
+
+    bool page_runs_scripts()
+    {
+        auto title = MUST(String::formatted("script {}", ++scripts));
+        tab->run_javascript(MUST(String::formatted("document.title = '{}';", title)));
+        return wait_until([&] { return tab->title() == title.bytes_as_string_view(); });
+    }
+
+    size_t step_index() const { return tab->traversable().session_history().current_used_step_index(); }
+    Vector<URL::URL> urls() const { return { first, sites.target, page, last }; }
+
+    Sites sites;
+    URL::URL first { sites.other.url("127.0.0.1"sv, "/first"sv) };
+    URL::URL page;
+    URL::URL last { sites.other.url("127.0.0.1"sv, "/last"sv) };
+    OwnPtr<Tab> tab;
+    size_t requests { 0 };
+    size_t scripts { 0 };
+    bool crashed { false };
+};
+
+void for_each_way_back(Function<void(TabKind, bool same_origin, GoesBackBy)> const& test)
+{
+    for (auto kind : { TabKind::Live, TabKind::Restored, TabKind::Duplicated }) {
+        for (auto same_origin : { false, true }) {
+            for (auto by : { GoesBackBy::Button, GoesBackBy::Script })
+                test(kind, same_origin, by);
+        }
+    }
+}
+
+}
+
+TEST_CASE(v20_v24_going_back_to_an_assigned_site_asks_in_its_place_in_the_history)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv, 240 };
+    auto app = TRY_OR_FAIL(environment.create_application());
+
+    for_each_way_back([](auto kind, auto same_origin, auto by) {
+        HistoryWithAssignedPage history { kind, same_origin, false };
+        auto& tab = *history.tab;
+        history.go_back(by);
+        EXPECT(history.wait_until([&] { return tab.asks() && tab.title() == "Open in Container"sv; }));
+        if (!tab.asks())
+            return;
+        EXPECT_EQ(history.step_index(), 1u);
+        EXPECT_EQ(tab.saved_urls(), history.urls());
+        EXPECT(tab.can_navigate_back());
+        EXPECT(tab.can_navigate_forward());
+        EXPECT_EQ(history.sites.requests, history.requests);
+
+        // The page that the user came from still works, and going back from it leads to the question again.
+        EXPECT(history.goes_to(1, history.page));
+        EXPECT_EQ(history.step_index(), 2u);
+        history.go_back(by);
+        EXPECT(history.wait_until([&] { return tab.asks() && tab.title() == "Open in Container"sv; }));
+
+        tab.answer("stay"sv);
+        EXPECT(history.wait_until([&] { return tab.is_at(history.sites.target); }));
+        EXPECT_EQ(history.step_index(), 1u);
+        EXPECT_EQ(tab.saved_urls(), history.urls());
+        EXPECT(tab.reopenings.is_empty());
+        EXPECT(history.goes_to(1, history.page));
+        EXPECT(history.goes_to(1, history.last));
+        EXPECT(history.goes_to(-3, history.first));
+        EXPECT(history.goes_to(1, history.sites.target));
+        expect_no_page_is_saved(tab);
+    });
+}
+
+TEST_CASE(v24_each_answer_works_after_going_back_to_an_assigned_site)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv, 240 };
+    auto app = TRY_OR_FAIL(environment.create_application());
+
+    for (auto remember : { false, true }) {
+        for_each_way_back([&](auto kind, auto same_origin, auto by) {
+            HistoryWithAssignedPage history { kind, same_origin, false };
+            auto& tab = *history.tab;
+            history.go_back(by);
+            EXPECT(history.wait_until([&] { return tab.asks(); }));
+            if (!tab.asks())
+                return;
+            tab.answer("assigned"sv, remember);
+            EXPECT(history.wait_until([&] { return !tab.reopenings.is_empty(); }));
+            EXPECT_EQ(tab.reopenings.size(), 1u);
+            if (tab.reopenings.is_empty())
+                return;
+            EXPECT_EQ(tab.reopenings[0].url, history.sites.target);
+            EXPECT(tab.reopenings[0].key == SessionKey { history.sites.container });
+            EXPECT_EQ(Application::assignment_for(history.sites.target)->never_ask, remember);
+        });
+    }
+}
+
+// The page stays where the tab is not replaced, as in a window that an extension opened.
+TEST_CASE(v24_going_back_to_a_site_that_does_not_ask_reopens_it_and_leaves_the_page)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv, 240 };
+    auto app = TRY_OR_FAIL(environment.create_application());
+
+    for_each_way_back([](auto kind, auto same_origin, auto by) {
+        HistoryWithAssignedPage history { kind, same_origin, true };
+        auto& tab = *history.tab;
+        for (size_t count = 1; count <= 2; ++count) {
+            history.go_back(by);
+            EXPECT(history.wait_until([&] { return tab.reopenings.size() == count; }));
+            EXPECT(history.wait_until([&] { return tab.is_at(history.page) && history.step_index() == 2; }));
+            if (history.crashed)
+                return;
+            EXPECT_EQ(tab.reopenings.last().url, history.sites.target);
+            EXPECT(tab.reopenings.last().key == SessionKey { history.sites.container });
+            EXPECT(history.page_runs_scripts());
+            EXPECT(history.wait_until([&] { return history.step_index() == 2; }));
+            EXPECT(tab.can_navigate_back());
+            EXPECT(tab.can_navigate_forward());
+            EXPECT_EQ(tab.saved_urls(), history.urls());
+        }
+        EXPECT_EQ(history.sites.requests, history.requests);
+        EXPECT(history.goes_to(1, history.last));
+        EXPECT(history.goes_to(-1, history.page));
+        EXPECT(history.goes_to(-2, history.first));
+        EXPECT_EQ(tab.reopenings.size(), 2u);
+    });
+}
+
+// A reload has no place of its own in the history either.
+TEST_CASE(v20_v24_reloading_a_page_that_was_assigned_meanwhile_keeps_the_history)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+
+    for (auto never_ask : { false, true }) {
+        HistoryWithAssignedPage history { TabKind::Live, true, never_ask };
+        auto& tab = *history.tab;
+        MUST(Application::set_assignment(history.sites.host_key, history.sites.container, never_ask, "/next"_string));
+        tab.reload();
+        if (never_ask) {
+            EXPECT(history.wait_until([&] { return tab.reopenings.size() == 1 && tab.is_at(history.page); }));
+            EXPECT(history.page_runs_scripts());
+        } else {
+            EXPECT(history.wait_until([&] { return tab.asks(); }));
+        }
+        EXPECT_EQ(history.step_index(), 2u);
+        EXPECT_EQ(tab.saved_urls(), history.urls());
+        EXPECT(history.goes_to(1, history.last));
+    }
+}
+
 TEST_CASE(v24_answer_follows_the_assignment_as_it_is_now)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };

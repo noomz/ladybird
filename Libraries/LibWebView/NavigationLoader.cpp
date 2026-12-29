@@ -359,7 +359,8 @@ void NavigationLoader::process_navigation_response()
         //          frame still gets the error page, whose load event the container's page may wait for.
         if (m_result->was_canceled_by_embedder && m_navigable->is_top_level_traversable()) {
             report_navigation_failed(m_result->failed_url.value_or(m_request.history_entry.url));
-            complete_population(m_population_page);
+            // NB: A traversal ends here. The page would apply the entry to its own document, which is not the entry's.
+            complete_population(m_request.navigation_id.has_value() ? m_population_page : nullptr);
             return;
         }
         populate_document(Web::HTML::NavigationErrorPage {
