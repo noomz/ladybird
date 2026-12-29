@@ -8,6 +8,7 @@
 #include "PageServer.h"
 #include <AK/JsonValue.h>
 #include <AK/LexicalPath.h>
+#include <AK/ScopeGuard.h>
 #include <AK/Time.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/TCPServer.h>
@@ -23,6 +24,9 @@
 #include <LibWebView/ProcessManager.h>
 #include <LibWebView/SessionKey.h>
 #include <LibWebView/Utilities.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netinet/in.h>
 
 using WebView::Application;
 
@@ -333,6 +337,19 @@ TEST_CASE(v31_unreachable_proxy_never_falls_back_to_a_direct_connection)
     EXPECT_EQ(requests, 0u);
 }
 
+// Whether this machine has an address that WebRTC would tell a page of.
+static bool has_address_on_a_network()
+{
+    ifaddrs* interfaces = nullptr;
+    VERIFY(getifaddrs(&interfaces) == 0);
+    ScopeGuard free_interfaces = [&] { freeifaddrs(interfaces); };
+    for (auto const* interface = interfaces; interface; interface = interface->ifa_next) {
+        if (interface->ifa_addr && interface->ifa_addr->sa_family == AF_INET && (interface->ifa_flags & IFF_UP) && !(interface->ifa_flags & IFF_LOOPBACK))
+            return true;
+    }
+    return false;
+}
+
 TEST_CASE(v31_webrtc_finds_no_addresses_in_a_container_with_a_proxy)
 {
     Test::HeadlessTestEnvironment environment { "TestContainerProxy"sv };
@@ -368,8 +385,12 @@ TEST_CASE(v31_webrtc_finds_no_addresses_in_a_container_with_a_proxy)
     auto direct = candidates_in(containers[1].id);
     set_proxy(containers[0].id, proxy_at(server));
     auto proxied = candidates_in(containers[0].id);
-    // NB: How many addresses there are without a proxy depends on the machine.
+    // Without a proxy the page finds the addresses of the machine, if it is on a network at all.
     EXPECT(direct.starts_with("found "sv));
+    if (has_address_on_a_network())
+        EXPECT_NE(direct, "found 0"sv);
+    else
+        warnln("This machine is on no network, so nothing shows that the page would find an address without a proxy");
     EXPECT_EQ(proxied, "found 0"sv);
 }
 

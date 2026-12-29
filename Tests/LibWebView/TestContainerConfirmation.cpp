@@ -7,12 +7,18 @@
 #include "HeadlessTest.h"
 #include "PageServer.h"
 #include <AK/LexicalPath.h>
+#include <AK/ScopeGuard.h>
 #include <LibCore/EventLoop.h>
+#include <LibCore/File.h>
 #include <LibCore/System.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibTest/TemporaryDirectory.h>
 #include <LibTest/TestCase.h>
+#include <LibWeb/UIEvents/InputEvent.h>
 #include <LibWebView/Application.h>
 #include <LibWebView/ContainerConfirmation.h>
+#include <LibWebView/Extension.h>
+#include <LibWebView/ExtensionBackgroundPage.h>
 #include <LibWebView/HeadlessWebView.h>
 #include <LibWebView/Utilities.h>
 #include <signal.h>
@@ -768,6 +774,284 @@ TEST_CASE(v20_v24_reloading_a_page_that_was_assigned_meanwhile_keeps_the_history
         EXPECT_EQ(tab.saved_urls(), history.urls());
         EXPECT(history.goes_to(1, history.last));
     }
+}
+
+namespace {
+
+// Gives the page user input and a beforeunload handler, so that leaving it asks the user.
+void make_page_ask_before_unload(HistoryWithAssignedPage& history)
+{
+    auto& tab = *history.tab;
+    tab.run_javascript("onbeforeunload = event => event.preventDefault(); onmousedown = () => document.title = 'clicked'; document.title = 'armed';"_string);
+    EXPECT(history.wait_until([&] { return tab.title() == "armed"sv; }));
+    tab.enqueue_input_event(Web::MouseEvent {
+        .type = Web::MouseEvent::Type::MouseDown,
+        .position = { 10, 10 },
+        .screen_position = { 10, 10 },
+        .button = Web::UIEvents::MouseButton::Primary,
+        .buttons = Web::UIEvents::MouseButton::Primary,
+        .click_count = 1,
+        .browser_data = nullptr,
+    });
+    EXPECT(history.wait_until([&] { return tab.title() == "clicked"sv; }));
+}
+
+// Whether the page loads again and works, both when the user and when the page asks for it.
+bool page_reloads(HistoryWithAssignedPage& history)
+{
+    auto& tab = *history.tab;
+    auto url = tab.url();
+    for (auto by_script : { false, true }) {
+        if (!history.page_runs_scripts())
+            return false;
+        auto title = tab.title();
+        if (by_script)
+            tab.run_javascript("location.reload();"_string);
+        else
+            tab.reload();
+        if (!history.wait_until([&] { return tab.is_at(url) && tab.title() != title; }))
+            return false;
+    }
+    return history.page_runs_scripts();
+}
+
+}
+
+TEST_CASE(v24_leaving_a_page_for_an_assigned_site_asks_once_whether_to_leave)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv, 240 };
+    auto app = TRY_OR_FAIL(environment.create_application());
+
+    enum class Way {
+        BackButton,
+        BackScript,
+        AddressBar,
+        Link,
+    };
+    for (auto way : { Way::BackButton, Way::BackScript, Way::AddressBar, Way::Link }) {
+        for (auto same_origin : { false, true }) {
+            HistoryWithAssignedPage history { TabKind::Live, same_origin, false };
+            auto& tab = *history.tab;
+            auto is_load = way == Way::AddressBar || way == Way::Link;
+            size_t target_requests = 0;
+            history.sites.assigned.on_request = [&](StringView request) {
+                if (request.starts_with("GET /target"sv))
+                    ++target_requests;
+            };
+            size_t prompts = 0;
+            bool leaves = false;
+            tab.on_request_before_unload = [&](auto const&, auto on_complete) {
+                ++prompts;
+                on_complete(leaves);
+            };
+            auto go = [&] {
+                if (way == Way::AddressBar)
+                    tab.load_from_browser_ui(history.sites.target);
+                else if (way == Way::Link)
+                    tab.run_javascript(MUST(String::formatted("location.href = '{}';", history.sites.target)));
+                else
+                    history.go_back(way == Way::BackButton ? GoesBackBy::Button : GoesBackBy::Script);
+            };
+
+            // The user stays, and nothing has changed for the page.
+            make_page_ask_before_unload(history);
+            go();
+            EXPECT(history.wait_until([&] { return prompts > 0 && !tab.is_loading(); }));
+            EXPECT(history.page_runs_scripts());
+            EXPECT_EQ(prompts, 1u);
+            EXPECT(tab.is_at(history.page));
+            EXPECT_EQ(history.step_index(), 2u);
+            EXPECT_EQ(tab.saved_urls(), history.urls());
+            leaves = true;
+            EXPECT(page_reloads(history));
+            EXPECT_EQ(history.step_index(), 2u);
+
+            // The user leaves, and has said so for the page that asks about the container too.
+            make_page_ask_before_unload(history);
+            prompts = 0;
+            go();
+            EXPECT(history.wait_until([&] { return tab.asks() && tab.title() == "Open in Container"sv; }));
+            EXPECT_EQ(prompts, 1u);
+            if (is_load) {
+                EXPECT_EQ(history.step_index(), 3u);
+                EXPECT_EQ(tab.saved_urls(), (Vector { history.first, history.sites.target, history.page, history.sites.target }));
+                EXPECT(history.goes_to(-1, history.page));
+            } else {
+                EXPECT_EQ(history.step_index(), 1u);
+                EXPECT_EQ(tab.saved_urls(), history.urls());
+                EXPECT(history.goes_to(1, history.page));
+            }
+            EXPECT_EQ(target_requests, 0u);
+        }
+    }
+}
+
+// The first traversal leads to the assigned site and the second one past it.
+TEST_CASE(v24_going_back_twice_at_once_passes_an_assigned_site)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv, 240 };
+    auto app = TRY_OR_FAIL(environment.create_application());
+
+    for (auto never_ask : { true, false }) {
+        for_each_way_back([&](auto kind, auto same_origin, auto by) {
+            HistoryWithAssignedPage history { kind, same_origin, never_ask };
+            auto& tab = *history.tab;
+            auto go = [&](StringView direction, int delta) {
+                if (by == GoesBackBy::Script) {
+                    tab.run_javascript(MUST(String::formatted("history.{0}(); history.{0}();", direction)));
+                } else {
+                    tab.traverse_the_history_by_delta(delta);
+                    tab.traverse_the_history_by_delta(delta);
+                }
+            };
+
+            // NB: A second press of the button changes where the first one leads, so the tab may never reach the site.
+            //     Two calls of a script lead to one page after the other.
+            auto expect_reopenings = [&](size_t passes) {
+                if (!never_ask)
+                    EXPECT(tab.reopenings.is_empty());
+                else if (by == GoesBackBy::Script)
+                    EXPECT_EQ(tab.reopenings.size(), passes);
+                else
+                    EXPECT(tab.reopenings.size() <= passes);
+            };
+
+            go("back"sv, -1);
+            EXPECT(history.wait_until([&] { return tab.is_at(history.first); }));
+            EXPECT(history.page_runs_scripts());
+            EXPECT(tab.is_at(history.first));
+            EXPECT_EQ(history.step_index(), 0u);
+            expect_reopenings(1);
+
+            go("forward"sv, 1);
+            EXPECT(history.wait_until([&] { return tab.is_at(history.page); }));
+            EXPECT(history.page_runs_scripts());
+            EXPECT(tab.is_at(history.page));
+            EXPECT_EQ(history.step_index(), 2u);
+            expect_reopenings(2);
+            EXPECT_EQ(tab.saved_urls(), history.urls());
+            EXPECT(history.goes_to(1, history.last));
+        });
+    }
+}
+
+namespace {
+
+// An extension that cancels every request for the page /target, and tells the server of each one.
+NonnullRefPtr<WebView::Extension> load_extension_that_cancels_the_target(Application& app, Test::TemporaryDirectory const& directory, URL::URL const& report_url)
+{
+    auto write_file = [&](StringView name, StringView contents) {
+        auto file = MUST(Core::File::open(directory.path().append(name).string(), Core::File::OpenMode::Write | Core::File::OpenMode::Truncate));
+        MUST(file->write_until_depleted(contents.bytes()));
+    };
+    write_file("manifest.json"sv, R"json({
+        "manifest_version": 2,
+        "name": "Cancels a page",
+        "version": "1.0",
+        "permissions": ["webRequest", "webRequestBlocking", "<all_urls>"],
+        "background": { "scripts": ["background.js"] }
+    })json"sv);
+    write_file("background.js"sv, MUST(String::formatted(R"js(browser.webRequest.onBeforeRequest.addListener(({{ url }}) => {{
+        if (new URL(url).pathname !== "/target")
+            return {{}};
+        fetch("{}");
+        return {{ cancel: true }};
+    }}, {{ urls: ["<all_urls>"], types: ["main_frame"] }}, ["blocking"]);)js",
+                                      report_url)));
+    auto extension = MUST(app.load_extension_with_new_id_for_testing(directory.path().string()));
+    Core::EventLoop::current().spin_until([&] {
+        auto* background_page = extension->background_page();
+        return background_page && background_page->has_finished_loading();
+    });
+    return extension;
+}
+
+}
+
+TEST_CASE(traversal_that_an_extension_cancels_leaves_the_page_and_its_history)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv, 240 };
+    auto app = TRY_OR_FAIL(environment.create_application());
+
+    for_each_way_back([&](auto kind, auto same_origin, auto by) {
+        HistoryWithAssignedPage history { kind, same_origin, false };
+        auto& tab = *history.tab;
+        MUST(Application::remove_assignment(history.sites.host_key, "/target"_string));
+        size_t canceled = 0;
+        history.sites.other.on_request = [&](StringView request) {
+            if (request.starts_with("GET /canceled "sv))
+                ++canceled;
+        };
+        Test::TemporaryDirectory directory { "TestContainerConfirmation"sv };
+        auto extension = load_extension_that_cancels_the_target(*app, directory, history.sites.other.url("127.0.0.1"sv, "/canceled"sv));
+        ScopeGuard unload = [&] { MUST(app->unload_extension(extension->id())); };
+
+        history.go_back(by);
+        EXPECT(history.wait_until([&] { return canceled == 1 && !tab.is_loading(); }));
+        EXPECT(tab.is_at(history.page));
+        EXPECT(page_reloads(history));
+        EXPECT_EQ(history.step_index(), 2u);
+        EXPECT_EQ(tab.saved_urls(), history.urls());
+        EXPECT(tab.can_navigate_back());
+        EXPECT(tab.can_navigate_forward());
+        EXPECT(history.goes_to(1, history.last));
+        EXPECT(history.goes_to(-1, history.page));
+        EXPECT(history.goes_to(-2, history.first));
+
+        // Going forward to it is no different.
+        canceled = 0;
+        if (by == GoesBackBy::Button)
+            tab.traverse_the_history_by_delta(1);
+        else
+            tab.run_javascript("history.forward();"_string);
+        EXPECT(history.wait_until([&] { return canceled == 1 && !tab.is_loading(); }));
+        EXPECT(tab.is_at(history.first));
+        EXPECT(page_reloads(history));
+        EXPECT_EQ(history.step_index(), 0u);
+        EXPECT(!tab.can_navigate_back());
+        EXPECT(history.goes_to(2, history.page));
+
+        // A page that the tab loads instead of a canceled one takes the place of the page that is shown.
+        canceled = 0;
+        history.go_back(by);
+        EXPECT(history.wait_until([&] { return canceled == 1 && !tab.is_loading(); }));
+        auto replacement = history.sites.other.url("127.0.0.1"sv, "/replacement"sv);
+        tab.run_javascript(MUST(String::formatted("location.replace('{}');", replacement)));
+        EXPECT(history.wait_until([&] { return tab.is_at(replacement); }));
+        EXPECT_EQ(tab.saved_urls(), (Vector { history.first, history.sites.target, replacement, history.last }));
+        EXPECT_EQ(history.step_index(), 2u);
+    });
+}
+
+// The tab shows its initial about:blank, which its history does not hold.
+TEST_CASE(restored_tab_whose_page_an_extension_cancels_loads_another_one_in_its_place)
+{
+    Test::HeadlessTestEnvironment environment { "TestContainerConfirmation"sv };
+    auto app = TRY_OR_FAIL(environment.create_application());
+    HistoryWithAssignedPage history { TabKind::Live, false, false };
+    MUST(Application::remove_assignment(history.sites.host_key, "/target"_string));
+    EXPECT(history.goes_to(-1, history.sites.target));
+    auto snapshot = history.tab->session_history_snapshot();
+
+    size_t canceled = 0;
+    history.sites.other.on_request = [&](StringView request) {
+        if (request.starts_with("GET /canceled "sv))
+            ++canceled;
+    };
+    Test::TemporaryDirectory directory { "TestContainerConfirmation"sv };
+    auto extension = load_extension_that_cancels_the_target(*app, directory, history.sites.other.url("127.0.0.1"sv, "/canceled"sv));
+    history.tab = Tab::create();
+    auto& tab = *history.tab;
+    TRY_OR_FAIL(tab.restore_session_history_from_snapshot(move(snapshot)));
+    EXPECT(history.wait_until([&] { return canceled == 1 && !tab.is_loading(); }));
+    EXPECT_EQ(tab.saved_urls(), history.urls());
+    EXPECT_EQ(history.step_index(), 1u);
+
+    tab.load_from_browser_ui(history.last);
+    EXPECT(history.wait_until([&] { return tab.is_at(history.last); }));
+    EXPECT_EQ(tab.saved_urls(), (Vector { history.first, history.last, history.page, history.last }));
+    EXPECT(history.goes_to(1, history.page));
+    EXPECT(history.goes_to(-2, history.first));
 }
 
 TEST_CASE(v24_answer_follows_the_assignment_as_it_is_now)

@@ -4302,9 +4302,19 @@ TEST_CASE(v11_v24_going_back_to_an_assigned_site_replaces_the_tab_but_no_extensi
         }
     };
 
+    auto answer_with_assigned = URL::Parser::basic_parse("javascript:void setInterval(() => { if (!document.querySelector('main').hidden) document.querySelector('%23assigned').click(); }, 10)"sv).release_value();
     for (auto never_ask : { true, false }) {
+        // The tabs on both sides show the page too, so the one that goes back is the only one to be replaced.
+        window.open_new_tab(BrowserWindow::TabLocation::end(), WebView::DefaultSession {});
+        QPointer<Tab> tab_before = window.current_tab();
+        load_both(tab_before->view());
         window.open_new_tab(BrowserWindow::TabLocation::end(), WebView::DefaultSession {});
         QPointer<Tab> tab = window.current_tab();
+        window.open_new_tab(BrowserWindow::TabLocation::end(), WebView::DefaultSession {});
+        QPointer<Tab> tab_after = window.current_tab();
+        load_both(tab_after->view());
+        window.activate_tab(window.tab_index(tab));
+        auto index = window.tab_index(tab);
         auto tab_count = window.tab_count();
         load_both(tab->view());
         assign(never_ask);
@@ -4312,30 +4322,130 @@ TEST_CASE(v11_v24_going_back_to_an_assigned_site_replaces_the_tab_but_no_extensi
         if (!never_ask) {
             VERIFY(QTest::qWaitFor([&] { return tab && tab->title() == "Open in Container" && !tab->view().is_loading(); }));
             EXPECT(tab->view().can_navigate_forward());
-            tab->view().load(URL::Parser::basic_parse("javascript:void setInterval(() => { if (!document.querySelector('main').hidden) document.querySelector('%23assigned').click(); }, 10)"sv).release_value());
+            tab->view().load(answer_with_assigned);
         }
         VERIFY(QTest::qWaitFor([&] { return !tab && shows(window.view(), target); }));
         EXPECT_EQ(window.tab_count(), tab_count);
         EXPECT(session_in_hub(*window.current_tab()) == container);
+        EXPECT_EQ(window.tab_index(window.current_tab()), index);
+        EXPECT_EQ(window.tab_at(index - 1), tab_before.data());
+        EXPECT_EQ(window.tab_at(index + 1), tab_after.data());
+        for (auto const& neighbor : { tab_before, tab_after })
+            EXPECT(neighbor && shows(neighbor->view(), page));
         unassign();
     }
 
-    auto extension_window = open_extension_window();
-    VERIFY(extension_window);
-    VERIFY(QTest::qWaitFor([&] { return !extension_window->view().is_loading(); }));
-    load_both(extension_window->view());
-    assign(true);
-    auto tab_count = window.tab_count();
-    extension_window->view().traverse_the_history_by_delta(-1);
-    VERIFY(QTest::qWaitFor([&] { return window.tab_count() == tab_count + 1 && shows(window.view(), target); }));
-    EXPECT(session_in_hub(*window.current_tab()) == container);
-    VERIFY(extension_window);
-    EXPECT(QTest::qWaitFor([&] { return shows(extension_window->view(), page) && extension_window->view().can_navigate_back() && !extension_window->view().can_navigate_forward(); }));
-    unassign();
-    extension_window->view().traverse_the_history_by_delta(-1);
-    EXPECT(QTest::qWaitFor([&] { return shows(extension_window->view(), target); }));
-    extension_window->close();
-    EXPECT(QTest::qWaitFor([&] { return !extension_window; }));
+    for (auto never_ask : { true, false }) {
+        auto extension_window = open_extension_window();
+        VERIFY(extension_window);
+        VERIFY(QTest::qWaitFor([&] { return !extension_window->view().is_loading(); }));
+        load_both(extension_window->view());
+        assign(never_ask);
+        auto tab_count = window.tab_count();
+        extension_window->view().traverse_the_history_by_delta(-1);
+        if (!never_ask) {
+            VERIFY(QTest::qWaitFor([&] { return WebView::ContainerConfirmations::token_in(extension_window->view().url()).has_value() && !extension_window->view().is_loading(); }));
+            extension_window->view().load(answer_with_assigned);
+        }
+        VERIFY(QTest::qWaitFor([&] { return window.tab_count() == tab_count + 1 && shows(window.view(), target); }));
+        EXPECT(session_in_hub(*window.current_tab()) == container);
+        VERIFY(extension_window);
+        EXPECT(QTest::qWaitFor([&] { return shows(extension_window->view(), page) && extension_window->view().can_navigate_back() && !extension_window->view().can_navigate_forward(); }));
+        unassign();
+        // NB: The entry of a site that asked holds the answered question.
+        if (never_ask) {
+            extension_window->view().traverse_the_history_by_delta(-1);
+            EXPECT(QTest::qWaitFor([&] { return shows(extension_window->view(), target); }));
+        }
+        extension_window->close();
+        EXPECT(QTest::qWaitFor([&] { return !extension_window; }));
+    }
+}
+
+// The window stays, so it returns to the page that the user came from, on whichever side of the site that page is.
+TEST_CASE(v11_v24_extension_window_returns_to_the_page_it_had_after_the_question)
+{
+    auto respond = [](StringView) { return Test::PageResponse { .body = "<!DOCTYPE html><title>page</title>"sv }; };
+    Test::PageServer assigned { [&](StringView path) { return respond(path); } };
+    Test::PageServer other { [&](StringView path) { return respond(path); } };
+    auto first = other.url("127.0.0.1"sv, "/first"sv);
+    auto target = assigned.url("127.0.0.1"sv, "/target"sv);
+    auto page = other.url("127.0.0.1"sv, "/page"sv);
+    auto last = other.url("127.0.0.1"sv, "/last"sv);
+    auto host_key = *WebView::host_key_for_url(target);
+    auto& browser_window = Application::the().new_window({ URL::about_blank() });
+    auto container = first_container(browser_window);
+    auto& hub = HubConnection::the();
+    auto shows = [](auto& view, URL::URL const& url) { return view.url() == url && view.title() == u"page"sv && !view.is_loading(); };
+    auto run = [](ExtensionWindow& window, String const& script) {
+        window.view().load(URL::Parser::basic_parse(MUST(String::formatted("javascript:void {}", script))).release_value());
+    };
+    auto asks = [](ExtensionWindow& window) { return WebView::ContainerConfirmations::token_in(window.view().url()).has_value() && window.view().title() == u"Open in Container"sv && !window.view().is_loading(); };
+
+    enum class By {
+        Button,
+        Script,
+    };
+    struct Way {
+        // The pages of the history are first, target, page and last.
+        int from;
+        int delta;
+        By by;
+        // Whether the user leaves the question for the first page and comes back to it before the answer.
+        bool returns_to_question { false };
+    };
+    for (auto way : { Way { 2, -1, By::Button }, Way { 2, -1, By::Script }, Way { 0, 1, By::Button }, Way { 0, 1, By::Script }, Way { 3, -2, By::Script }, Way { 2, -1, By::Button, true } }) {
+        auto window = open_extension_window();
+        VERIFY(window);
+        VERIFY(QTest::qWaitFor([&] { return !window->view().is_loading(); }));
+        auto& view = window->view();
+        Array urls { first, target, page, last };
+        // NB: The page that the window opened with is not to count as one that it can go back to.
+        run(*window, MUST(String::formatted("location.replace('{}')", first)));
+        VERIFY(QTest::qWaitFor([&] { return shows(view, first); }));
+        for (auto const& url : { target, page, last }) {
+            view.load(url);
+            VERIFY(QTest::qWaitFor([&] { return shows(view, url); }));
+        }
+        if (way.from != 3) {
+            view.traverse_the_history_by_delta(way.from - 3);
+            VERIFY(QTest::qWaitFor([&] { return shows(view, urls[way.from]); }));
+        }
+
+        WebView::SiteAssignment assignment { .host_key = host_key, .container = container.get<WebView::ContainerId>(), .never_ask = false };
+        hub.async_set_site_assignment(host_key, {}, assignment.container, false);
+        VERIFY(QTest::qWaitFor([&] { return browser_window.container_state().site_assignments.contains_slow(assignment); }));
+
+        if (way.by == By::Button)
+            view.traverse_the_history_by_delta(way.delta);
+        else
+            run(*window, MUST(String::formatted("history.go({})", way.delta)));
+        VERIFY(QTest::qWaitFor([&] { return asks(*window); }));
+        EXPECT(view.can_navigate_back());
+        EXPECT(view.can_navigate_forward());
+        auto returns_to = way.from;
+        if (way.returns_to_question) {
+            view.traverse_the_history_by_delta(-1);
+            VERIFY(QTest::qWaitFor([&] { return shows(view, first); }));
+            view.traverse_the_history_by_delta(1);
+            VERIFY(QTest::qWaitFor([&] { return asks(*window); }));
+            returns_to = 0;
+        }
+
+        auto tab_count = browser_window.tab_count();
+        run(*window, "setInterval(() => { if (!document.querySelector('main').hidden) document.querySelector('%23assigned').click(); }, 10)"_string);
+        EXPECT(QTest::qWaitFor([&] { return browser_window.tab_count() == tab_count + 1 && shows(browser_window.view(), target); }));
+        EXPECT(session_in_hub(*browser_window.current_tab()) == container);
+        EXPECT(QTest::qWaitFor([&] { return window && shows(window->view(), urls[returns_to]); }));
+        if (window) {
+            EXPECT_EQ(window->view().can_navigate_back(), returns_to != 0);
+            EXPECT_EQ(window->view().can_navigate_forward(), returns_to != 3);
+            window->close();
+        }
+        EXPECT(QTest::qWaitFor([&] { return !window; }));
+        hub.async_remove_site_assignment(host_key, {});
+        VERIFY(QTest::qWaitFor([&] { return browser_window.container_state().site_assignments.is_empty(); }));
+    }
 }
 
 TEST_CASE(extension_window_tells_what_its_page_uses)

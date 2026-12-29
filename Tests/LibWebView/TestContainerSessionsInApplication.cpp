@@ -745,12 +745,38 @@ TEST_CASE(v19_clear_browsing_data_gives_an_error_for_containers_out_of_reach)
     }
 }
 
+// Whether the start loaded the session of the first container. A session reads its permissions once, as it is loaded, so
+// one that is loaded only now has a decision that is saved now.
+static bool start_loaded_the_container(WebView::Profile const& profile)
+{
+    auto origin = URL::Parser::basic_parse("https://saved-after-the-start.example.test/"sv)->origin();
+    auto id = WebView::Application::containers()[0].id;
+    {
+        WebView::ContainerSessions other_run {
+            WebView::ContainerRegistry::load(profile.paths().config),
+            profile.paths().data,
+            { .disable_sql_database = WebView::DisableSQLDatabase::No, .might_share_profile = true, .previous_session_cookies = WebView::CookieJar::PreviousSessionCookies::Discard },
+        };
+        MUST(other_run.session_for(id))->permission_manager->set_decision(Web::Permissions::PermissionName::Camera, origin, WebView::PermissionDecision::Allow);
+    }
+    auto session = MUST(WebView::Application::session_for(id));
+    return !session->permission_manager->site_permission(Web::Permissions::PermissionName::Camera, origin).decision.has_value();
+}
+
 // NB: The container has data of an extension that the list leaves out, which a start that looked there would delete.
 TEST_CASE(v19_ordinary_start_loads_no_dormant_container)
 {
+    // Without a list, the start has to look into the container.
+    {
+        Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
+        auto app = TRY_OR_FAIL(environment.create_application<ProfileOwnerTestApplication>());
+        EXPECT(start_loaded_the_container(app->profile()));
+    }
+
     TemporaryChange listed_origins { s_listed_extension_origins, Optional<Vector<String>> { Vector<String> {} } };
     Test::HeadlessTestEnvironment environment { "TestContainerSessionsInApplication"sv };
     auto app = TRY_OR_FAIL(environment.create_application<ProfileOwnerTestApplication>());
+    EXPECT(!start_loaded_the_container(app->profile()));
     EXPECT(dormant_container_has_data(app->profile(), URL::Parser::basic_parse(forgotten_extension_url)->origin()));
 
     // An extension that loads is listed, as it can leave data in a container from then on.
