@@ -123,7 +123,9 @@ Paths have one exception. If a container has a path on a host, a tab of that con
 
 An assignment asks first, unless its `never_ask` is set. The tab then shows `about:container-confirm`. The URL of that page has only a random token, so it does not give away the site. The history and the saved session hold the URL of the site instead of this page.
 
-If the user goes back or forward to an assigned site, the page takes the place of that site in the history, so Back and Forward lead where they did before. `NavigationLoader` ends such a traversal in **Hub**, because the page that is shown has no use for the history entry of another one.
+If the user goes back or forward to an assigned site, the page takes the place of that site in the history, so Back and Forward lead where they did before. **Hub** ends such a traversal without moving the history, as the tab still shows the page that it had. `CanonicalTraversable::load_in_place_of_canceled_traversal()` then puts the confirm page in the entry of the site and goes there. A page with unsaved input asks only once whether to leave it.
+
+A window that an extension opened stays when the site opens in a container tab. After the answer it returns to the page that the user came from, which can be before or after the site in the history. `ViewReplaceTab` tells **UI** how far that is.
 
 If the user declines, the tab does not ask again about that host and container until it closes. If the user opens the container and has that remembered, `never_ask` is set for that exact host only. When a wildcard matched, this adds a new assignment and the wildcard keeps asking for other subdomains.
 
